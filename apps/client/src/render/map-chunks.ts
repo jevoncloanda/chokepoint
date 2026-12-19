@@ -23,9 +23,10 @@ function hash2(ix: number, iy: number, salt = 0): number {
 }
 
 /**
- * Bakes static map geometry into 512x512 (+bleed) offscreen tiles once per map: organic grass,
- * weathered asphalt, concrete sidewalks & curbs, plank/tile floors, cutaway interior dressing,
- * vehicles and walls, all lit from the top-left with bottom-right cast shadows.
+ * Bakes static map geometry into 512x512 (+bleed) offscreen tiles once per map using a gritty,
+ * Darkwood-inspired weathered survival palette: dark-walnut timber planks, scuffed institutional
+ * stone tiles, cracked charcoal asphalt, muddy forest-olive turf, heavy cutaway concrete walls
+ * with room-corner AO, distinct timber/steel doorframes, and detailed grounded interior props.
  */
 export function bakeMapChunks(map: MapDef): BakedMapChunks {
   const cols = Math.ceil(map.width / CHUNK_SIZE);
@@ -64,7 +65,7 @@ interface View {
   h: number;
 }
 
-function overlaps(x: number, y: number, w: number, h: number, v: View, pad = 48): boolean {
+function overlaps(x: number, y: number, w: number, h: number, v: View, pad = 52): boolean {
   return x < v.x + v.w + pad && x + w > v.x - pad && y < v.y + v.h + pad && y + h > v.y - pad;
 }
 
@@ -94,104 +95,138 @@ function clipRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number
   ctx.clip();
 }
 
-// ------------------------------------------------------------------ Ground surfaces
+// ------------------------------------------------------------------ Ground surfaces (Darkwood palette)
 
 function drawGrass(ctx: CanvasRenderingContext2D, z: View, v: View, precinct: boolean): void {
-  ctx.fillStyle = precinct ? '#5f6a4e' : '#66704f';
+  // Deep muted forest-olive / damp earth base (#2b3426 - #343c2c)
+  ctx.fillStyle = precinct ? '#2b3326' : '#2f3828';
   ctx.fillRect(z.x, z.y, z.w, z.h);
   ctx.save();
   clipRect(ctx, z.x, z.y, z.w, z.h);
-  // Large soft olive / sage / dry patches (world-space blobs, no stripes)
+
+  // Organic damp moss, muddy earth, and dead scrub patches
   const tones = precinct
-    ? ['rgba(84, 96, 66, 0.55)', 'rgba(110, 116, 80, 0.4)', 'rgba(74, 86, 60, 0.5)', 'rgba(124, 120, 86, 0.32)']
-    : ['rgba(90, 104, 70, 0.55)', 'rgba(118, 124, 84, 0.42)', 'rgba(78, 92, 62, 0.5)', 'rgba(134, 128, 90, 0.3)'];
+    ? [
+        'rgba(36, 44, 30, 0.65)',
+        'rgba(52, 58, 42, 0.45)',
+        'rgba(48, 40, 30, 0.48)', // muddy earth
+        'rgba(24, 30, 22, 0.52)',
+      ]
+    : [
+        'rgba(40, 49, 34, 0.62)',
+        'rgba(58, 64, 46, 0.44)',
+        'rgba(56, 46, 33, 0.46)', // muddy earth
+        'rgba(28, 34, 24, 0.5)',
+      ];
   forCells(z.x, z.y, z.w, z.h, v, 96, 120, (cx, cy) => {
     const h = hash2(cx, cy, 11);
-    if (h > 0.62) return;
-    const r = 40 + hash2(cx, cy, 12) * 70;
+    if (h > 0.68) return;
+    const r = 38 + hash2(cx, cy, 12) * 74;
     ctx.fillStyle = tones[Math.floor(hash2(cx, cy, 13) * tones.length)];
     ctx.beginPath();
-    ctx.ellipse(cx + hash2(cx, cy, 14) * 96, cy + hash2(cx, cy, 15) * 96, r, r * (0.6 + h * 0.6), h * 6, 0, Math.PI * 2);
+    ctx.ellipse(
+      cx + hash2(cx, cy, 14) * 96,
+      cy + hash2(cx, cy, 15) * 96,
+      r,
+      r * (0.58 + h * 0.55),
+      h * 6,
+      0,
+      Math.PI * 2
+    );
     ctx.fill();
   });
-  // Grass tufts / blades: one batched path per tone keeps the one-time bake cheap.
-  const bladeTones = ['rgba(40, 52, 30, 0.45)', 'rgba(150, 156, 104, 0.32)', 'rgba(58, 72, 42, 0.4)'];
+
+  // Shadowed grass tufts & dry scrub blades (batched per tone)
+  const bladeTones = ['rgba(18, 24, 15, 0.62)', 'rgba(86, 92, 62, 0.34)', 'rgba(34, 44, 28, 0.52)'];
   ctx.lineWidth = 1.2;
   for (let tone = 0; tone < bladeTones.length; tone++) {
     ctx.strokeStyle = bladeTones[tone];
     ctx.beginPath();
-    forCells(z.x, z.y, z.w, z.h, v, 14, 10, (cx, cy) => {
+    forCells(z.x, z.y, z.w, z.h, v, 15, 10, (cx, cy) => {
       const h = hash2(cx, cy, 21);
-      if (h > 0.34 || Math.min(2, Math.floor(h / 0.12)) !== tone) return;
-      const px = cx + hash2(cx, cy, 22) * 14;
-      const py = cy + hash2(cx, cy, 23) * 14;
+      if (h > 0.36 || Math.min(2, Math.floor(h / 0.12)) !== tone) return;
+      const px = cx + hash2(cx, cy, 22) * 15;
+      const py = cy + hash2(cx, cy, 23) * 15;
       ctx.moveTo(px, py);
-      ctx.lineTo(px - 1.5 + h * 6, py - 4 - h * 6);
+      ctx.lineTo(px - 1.5 + h * 6, py - 4 - h * 5.5);
       ctx.moveTo(px + 2, py);
-      ctx.lineTo(px + 3 + h * 4, py - 3 - h * 5);
+      ctx.lineTo(px + 3 + h * 4, py - 3 - h * 4.5);
     });
     ctx.stroke();
   }
-  // Seeded grit / pebbles
-  forCells(z.x, z.y, z.w, z.h, v, 22, 4, (cx, cy) => {
+
+  // Scattered pebbles and fallen dead leaves
+  forCells(z.x, z.y, z.w, z.h, v, 24, 4, (cx, cy) => {
     const h = hash2(cx, cy, 31);
-    if (h > 0.08) return;
-    ctx.fillStyle = 'rgba(160, 150, 120, 0.35)';
-    ctx.fillRect(cx + hash2(cx, cy, 32) * 22, cy + hash2(cx, cy, 33) * 22, 2, 2);
+    if (h > 0.14) return;
+    const px = cx + hash2(cx, cy, 32) * 24;
+    const py = cy + hash2(cx, cy, 33) * 24;
+    if (h < 0.06) {
+      // Dead brown/ochre leaf
+      ctx.fillStyle = h < 0.03 ? 'rgba(98, 68, 38, 0.55)' : 'rgba(116, 84, 44, 0.45)';
+      ctx.fillRect(px, py, 3.2, 2);
+    } else {
+      // Damp pebble / grit
+      ctx.fillStyle = 'rgba(115, 112, 98, 0.34)';
+      ctx.fillRect(px, py, 2.2, 2);
+    }
   });
   ctx.restore();
 }
 
-function drawAsphalt(ctx: CanvasRenderingContext2D, z: View & { label?: string }, v: View, lot: boolean): void {
-  ctx.fillStyle = lot ? '#43474c' : '#46494e';
+function drawAsphalt(ctx: CanvasRenderingContext2D, z: View, v: View, lot: boolean): void {
+  // Deep weathered charcoal asphalt (#26292c)
+  ctx.fillStyle = lot ? '#23262a' : '#26292c';
   ctx.fillRect(z.x, z.y, z.w, z.h);
   ctx.save();
   clipRect(ctx, z.x, z.y, z.w, z.h);
-  // Worn lighter patches & dark oil stains
-  forCells(z.x, z.y, z.w, z.h, v, 80, 90, (cx, cy) => {
+
+  // Worn lighter tire-wear patches, dark oil stains, and branching asphalt cracks
+  forCells(z.x, z.y, z.w, z.h, v, 76, 90, (cx, cy) => {
     const h = hash2(cx, cy, 41);
-    const px = cx + hash2(cx, cy, 42) * 80;
-    const py = cy + hash2(cx, cy, 43) * 80;
-    if (h < 0.35) {
-      ctx.fillStyle = 'rgba(120, 120, 116, 0.12)';
+    const px = cx + hash2(cx, cy, 42) * 76;
+    const py = cy + hash2(cx, cy, 43) * 76;
+    if (h < 0.34) {
+      ctx.fillStyle = 'rgba(95, 98, 102, 0.11)';
       ctx.beginPath();
-      ctx.ellipse(px, py, 30 + h * 80, 18 + h * 40, h * 9, 0, Math.PI * 2);
+      ctx.ellipse(px, py, 28 + h * 76, 16 + h * 36, h * 9, 0, Math.PI * 2);
       ctx.fill();
-    } else if (h < 0.47) {
-      ctx.fillStyle = 'rgba(16, 18, 20, 0.22)';
+    } else if (h < 0.5) {
+      // Dark oil stain
+      ctx.fillStyle = 'rgba(8, 10, 12, 0.36)';
       ctx.beginPath();
-      ctx.ellipse(px, py, 10 + h * 18, 7 + h * 12, h * 7, 0, Math.PI * 2);
+      ctx.ellipse(px, py, 10 + h * 18, 7 + h * 13, h * 7, 0, Math.PI * 2);
       ctx.fill();
-    } else if (h < 0.55) {
-      // Hairline crack
-      ctx.strokeStyle = 'rgba(22, 24, 26, 0.5)';
-      ctx.lineWidth = 1.2;
+    } else if (h < 0.64) {
+      // Weathered jagged crack
+      ctx.strokeStyle = 'rgba(10, 12, 14, 0.72)';
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
       ctx.moveTo(px, py);
       let ax = px;
       let ay = py;
       for (let i = 0; i < 4; i++) {
-        ax += (hash2(cx + i, cy, 44) - 0.5) * 40;
-        ay += (hash2(cx, cy + i, 45) - 0.5) * 40;
+        ax += (hash2(cx + i, cy, 44) - 0.5) * 42;
+        ay += (hash2(cx, cy + i, 45) - 0.5) * 42;
         ctx.lineTo(ax, ay);
       }
       ctx.stroke();
     }
   });
-  // Aggregate grit
-  forCells(z.x, z.y, z.w, z.h, v, 9, 2, (cx, cy) => {
-    const h = hash2(cx, cy, 51);
-    if (h > 0.22) return;
-    ctx.fillStyle = h < 0.1 ? 'rgba(0, 0, 0, 0.16)' : 'rgba(200, 200, 196, 0.09)';
-    ctx.fillRect(cx + hash2(cx, cy, 52) * 9, cy + hash2(cx, cy, 53) * 9, 1.6, 1.6);
-  });
-  ctx.restore();
 
+  // Coarse asphalt aggregate grit
+  forCells(z.x, z.y, z.w, z.h, v, 10, 2, (cx, cy) => {
+    const h = hash2(cx, cy, 51);
+    if (h > 0.24) return;
+    ctx.fillStyle = h < 0.12 ? 'rgba(0, 0, 0, 0.24)' : 'rgba(165, 168, 172, 0.08)';
+    ctx.fillRect(cx + hash2(cx, cy, 52) * 10, cy + hash2(cx, cy, 53) * 10, 1.6, 1.6);
+  });
+
+  // Faded, chipped yellow lane divider
   if (!lot) {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(196, 168, 90, 0.78)';
+    ctx.strokeStyle = 'rgba(176, 144, 66, 0.52)';
     ctx.lineWidth = 3;
-    ctx.setLineDash([26, 22]);
+    ctx.setLineDash([24, 24]);
     ctx.beginPath();
     if (z.w >= z.h) {
       ctx.moveTo(z.x + 12, z.y + z.h * 0.5);
@@ -201,38 +236,53 @@ function drawAsphalt(ctx: CanvasRenderingContext2D, z: View & { label?: string }
       ctx.lineTo(z.x + z.w * 0.5, z.y + z.h - 12);
     }
     ctx.stroke();
-    ctx.restore();
-  } else if (z.label) {
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.16)';
-    ctx.font = '700 22px monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(z.label, z.x + z.w * 0.5, z.y + z.h - 28);
+    ctx.setLineDash([]);
+    // Subtle dark asphalt scuffs breaking up the painted line
+    ctx.fillStyle = 'rgba(26, 28, 32, 0.55)';
+    forCells(z.x, z.y, z.w, z.h, v, 48, 0, (cx, cy) => {
+      const h = hash2(cx, cy, 56);
+      if (h > 0.42) return;
+      if (z.w >= z.h) ctx.fillRect(cx + h * 36, z.y + z.h * 0.5 - 2, 6, 4);
+      else ctx.fillRect(z.x + z.w * 0.5 - 2, cy + h * 36, 4, 6);
+    });
   }
+  ctx.restore();
+
+  // Gutter edge shadow
+  ctx.strokeStyle = 'rgba(10, 12, 14, 0.55)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(z.x + 1.5, z.y + 1.5, z.w - 3, z.h - 3);
 }
 
 function drawSidewalk(ctx: CanvasRenderingContext2D, z: View, v: View, precinct: boolean): void {
-  ctx.fillStyle = precinct ? '#a3a49e' : '#aaa598';
+  // Weathered muted concrete slabs
+  ctx.fillStyle = precinct ? '#5b5e5a' : '#615f58';
   ctx.fillRect(z.x, z.y, z.w, z.h);
   ctx.save();
   clipRect(ctx, z.x, z.y, z.w, z.h);
-  // Per-slab tonal variation + expansion joints (world-aligned 64 grid)
+
   forCells(z.x, z.y, z.w, z.h, v, 64, 0, (cx, cy) => {
     const h = hash2(cx, cy, 61);
-    ctx.fillStyle = h < 0.5 ? `rgba(60, 58, 50, ${(0.02 + h * 0.08).toFixed(3)})` : `rgba(255, 255, 250, ${((h - 0.5) * 0.12).toFixed(3)})`;
+    ctx.fillStyle =
+      h < 0.5
+        ? `rgba(18, 18, 16, ${(0.05 + h * 0.14).toFixed(3)})`
+        : `rgba(210, 208, 198, ${((h - 0.5) * 0.1).toFixed(3)})`;
     ctx.fillRect(cx, cy, 64, 64);
-    if (h > 0.93) {
-      ctx.strokeStyle = 'rgba(50, 48, 42, 0.35)';
-      ctx.lineWidth = 1;
+    if (h > 0.85) {
+      // Cracked concrete slab
+      ctx.strokeStyle = 'rgba(18, 18, 16, 0.52)';
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.moveTo(cx + 6, cy + hash2(cx, cy, 62) * 64);
-      ctx.lineTo(cx + 34, cy + hash2(cx, cy, 63) * 64);
+      ctx.moveTo(cx + 5, cy + hash2(cx, cy, 62) * 64);
+      ctx.lineTo(cx + 32, cy + hash2(cx, cy, 63) * 64);
       ctx.lineTo(cx + 60, cy + hash2(cx, cy, 64) * 64);
       ctx.stroke();
     }
   });
-  ctx.strokeStyle = 'rgba(60, 58, 52, 0.28)';
-  ctx.lineWidth = 1.2;
+
+  // Grout / expansion joints
+  ctx.strokeStyle = 'rgba(22, 22, 20, 0.48)';
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
   forCells(z.x, z.y, z.w, z.h, v, 64, 0, (cx, cy) => {
     ctx.moveTo(cx, cy);
@@ -241,51 +291,100 @@ function drawSidewalk(ctx: CanvasRenderingContext2D, z: View, v: View, precinct:
     ctx.lineTo(cx, cy + 64);
   });
   ctx.stroke();
-  forCells(z.x, z.y, z.w, z.h, v, 12, 2, (cx, cy) => {
+
+  // Grime / moisture blotches & grit
+  forCells(z.x, z.y, z.w, z.h, v, 14, 2, (cx, cy) => {
     const h = hash2(cx, cy, 65);
-    if (h > 0.12) return;
-    ctx.fillStyle = 'rgba(40, 38, 32, 0.12)';
-    ctx.fillRect(cx + hash2(cx, cy, 66) * 12, cy + hash2(cx, cy, 67) * 12, 2, 2);
+    if (h > 0.16) return;
+    ctx.fillStyle = 'rgba(16, 16, 14, 0.22)';
+    ctx.fillRect(cx + hash2(cx, cy, 66) * 14, cy + hash2(cx, cy, 67) * 14, 2.2, 2.2);
   });
   ctx.restore();
-  // Raised concrete curb: light top face + dark gutter line toward the road
-  ctx.strokeStyle = '#c8c3b5';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(z.x + 3, z.y + 3, z.w - 6, z.h - 6);
-  ctx.strokeStyle = 'rgba(30, 30, 28, 0.45)';
+
+  // Weathered concrete curb edge
+  ctx.strokeStyle = '#7c7970';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(z.x + 2.5, z.y + 2.5, z.w - 5, z.h - 5);
+  ctx.strokeStyle = 'rgba(12, 14, 16, 0.72)';
   ctx.lineWidth = 2;
   ctx.strokeRect(z.x + 0.5, z.y + 0.5, z.w - 1, z.h - 1);
 }
 
-function drawPlanks(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, v: View, base: string): void {
-  ctx.fillStyle = base;
+function drawPlanks(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  v: View
+): void {
+  // Deep worn dark-walnut / weathered timber (#4a3b2c - #5c4a38)
+  ctx.fillStyle = '#4e3e2f';
   ctx.fillRect(x, y, w, h);
   ctx.save();
   clipRect(ctx, x, y, w, h);
+
+  const plankShades = ['#47382a', '#524131', '#4a3b2c', '#5a4735', '#443527', '#564433'];
   const rowH = 22;
   const r0 = Math.floor((Math.max(y, v.y - 30) - y) / rowH);
   const r1 = Math.ceil((Math.min(y + h, v.y + v.h + 30) - y) / rowH);
+
   for (let r = r0; r < r1; r++) {
     const py = y + r * rowH;
-    // Board tone per row segment + staggered butt joints
     let px = x - hash2(r, 0, 71) * 120;
     let seg = 0;
     while (px < x + w) {
-      const len = 90 + hash2(r, seg, 72) * 110;
+      const len = 88 + hash2(r, seg, 72) * 116;
       const t = hash2(r, seg, 73);
-      ctx.fillStyle = t < 0.5 ? `rgba(70, 48, 26, ${(0.03 + t * 0.12).toFixed(3)})` : `rgba(255, 236, 205, ${((t - 0.5) * 0.14).toFixed(3)})`;
+      ctx.fillStyle = plankShades[Math.floor(t * plankShades.length)];
       ctx.fillRect(px, py, len, rowH);
-      ctx.fillStyle = 'rgba(60, 42, 24, 0.35)';
-      ctx.fillRect(px, py, 1.2, rowH);
-      // Wood grain streaks
-      ctx.fillStyle = 'rgba(70, 50, 30, 0.12)';
-      ctx.fillRect(px + 8, py + 6 + t * 8, len * 0.6, 1);
+
+      // Subtle wood grain streaks & occasional scuffed/splintered board
+      ctx.fillStyle = 'rgba(22, 14, 8, 0.24)';
+      ctx.fillRect(px + 6, py + 5 + t * 9, len * 0.65, 1.2);
+      if (t > 0.78) {
+        // Scuffed pale wood scratch / splinter
+        ctx.fillStyle = 'rgba(138, 114, 86, 0.2)';
+        ctx.fillRect(px + 14, py + 3 + (t - 0.78) * 40, len * 0.35, 1.5);
+      }
+
+      // Dark butt-joint gap + subtle iron nail dots at plank ends
+      ctx.fillStyle = 'rgba(16, 11, 7, 0.72)';
+      ctx.fillRect(px, py, 1.6, rowH);
+      ctx.fillStyle = 'rgba(18, 14, 10, 0.65)';
+      ctx.fillRect(px + 4, py + 5, 2, 2);
+      ctx.fillRect(px + 4, py + rowH - 7, 2, 2);
+      ctx.fillRect(px + len - 6, py + 5, 2, 2);
+      ctx.fillRect(px + len - 6, py + rowH - 7, 2, 2);
+
       px += len;
       seg += 1;
     }
-    ctx.fillStyle = 'rgba(55, 38, 22, 0.42)';
-    ctx.fillRect(x, py, w, 1.2);
+    // Deep dark horizontal seam gap between boards
+    ctx.fillStyle = 'rgba(16, 11, 7, 0.76)';
+    ctx.fillRect(x, py, w, 1.6);
   }
+
+  // Water stains & dark grime blotches across the floorboards
+  forCells(x, y, w, h, v, 88, 60, (cx, cy) => {
+    const hVal = hash2(cx, cy, 77);
+    if (hVal > 0.34) return;
+    const rx = 20 + hVal * 90;
+    const ry = 14 + hash2(cx, cy, 78) * 42;
+    ctx.fillStyle = hVal < 0.16 ? 'rgba(18, 12, 8, 0.2)' : 'rgba(32, 24, 16, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(
+      cx + hash2(cx, cy, 79) * 88,
+      cy + hash2(cx, cy, 80) * 88,
+      rx,
+      ry,
+      hVal * 5,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  });
+
   ctx.restore();
 }
 
@@ -300,24 +399,44 @@ function drawTiles(
   step: number,
   checker: boolean
 ): void {
+  // Muted scuffed institutional stone/slate (#595b58 - #6a6c68)
   ctx.fillStyle = base;
   ctx.fillRect(x, y, w, h);
   ctx.save();
   clipRect(ctx, x, y, w, h);
+
   forCells(x, y, w, h, v, step, 0, (cx, cy) => {
     const i = Math.floor(cx / step) + Math.floor(cy / step);
     const t = hash2(cx, cy, 81);
     if (checker && i % 2 === 0) {
-      ctx.fillStyle = 'rgba(30, 36, 44, 0.08)';
+      ctx.fillStyle = 'rgba(16, 20, 24, 0.15)';
       ctx.fillRect(cx, cy, step, step);
     }
-    ctx.fillStyle = t < 0.5 ? `rgba(20, 24, 30, ${(t * 0.07).toFixed(3)})` : `rgba(255, 255, 255, ${((t - 0.5) * 0.1).toFixed(3)})`;
+    ctx.fillStyle =
+      t < 0.5
+        ? `rgba(14, 16, 18, ${(0.04 + t * 0.14).toFixed(3)})`
+        : `rgba(190, 194, 188, ${((t - 0.5) * 0.09).toFixed(3)})`;
     ctx.fillRect(cx, cy, step, step);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+
+    // Subtle tile top-edge bevel
+    ctx.fillStyle = 'rgba(215, 220, 214, 0.06)';
     ctx.fillRect(cx + 1, cy + 1, step - 2, 1);
+
+    // Occasional cracked tile
+    if (t > 0.87) {
+      ctx.strokeStyle = 'rgba(18, 20, 22, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx + 3, cy + step * 0.35);
+      ctx.lineTo(cx + step * 0.52, cy + step * 0.58);
+      ctx.lineTo(cx + step - 3, cy + step * 0.78);
+      ctx.stroke();
+    }
   });
-  ctx.strokeStyle = 'rgba(30, 34, 40, 0.22)';
-  ctx.lineWidth = 1;
+
+  // Grime-darkened grout seams
+  ctx.strokeStyle = 'rgba(18, 20, 22, 0.52)';
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
   forCells(x, y, w, h, v, step, 0, (cx, cy) => {
     ctx.moveTo(cx, cy);
@@ -326,6 +445,25 @@ function drawTiles(
     ctx.lineTo(cx, cy + step);
   });
   ctx.stroke();
+
+  // Floor scuff & grime blotches
+  forCells(x, y, w, h, v, 92, 48, (cx, cy) => {
+    const hVal = hash2(cx, cy, 85);
+    if (hVal > 0.28) return;
+    ctx.fillStyle = 'rgba(16, 18, 16, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(
+      cx + hash2(cx, cy, 86) * 92,
+      cy + hash2(cx, cy, 87) * 92,
+      24 + hVal * 64,
+      16 + hVal * 34,
+      hVal * 4,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  });
+
   ctx.restore();
 }
 
@@ -341,28 +479,24 @@ type Dressing =
   | { kind: 'rack'; x: number; y: number; w: number; h: number }
   | { kind: 'seal'; x: number; y: number; r: number };
 
-/**
- * Flat, non-colliding floor dressing placed against walls and in room corners, clear of doorways,
- * spawn points and the engine's collision rects (engine geometry is untouched).
- */
 const DRESSING: Record<MapId, Dressing[]> = {
   safehouse: [
     // West bedroom
-    { kind: 'rug', x: 1168, y: 1560, w: 160, h: 120, color: '#7c3f35', trim: '#c9a46a' },
-    { kind: 'bed', x: 1132, y: 1034, w: 70, h: 112, color: '#5b6f8a' },
+    { kind: 'rug', x: 1168, y: 1560, w: 160, h: 120, color: '#582924', trim: '#92754a' },
+    { kind: 'bed', x: 1132, y: 1034, w: 70, h: 112, color: '#3b4a5e' },
     { kind: 'shelf', x: 1214, y: 1030, w: 70, h: 20 },
     { kind: 'shelf', x: 1128, y: 1666, w: 20, h: 100 },
     // Central living room / kitchen
     { kind: 'lcounter', x: 1410, y: 1030, w: 80, h: 70, leg: 22 },
     { kind: 'lcounter', x: 1710, y: 1030, w: 80, h: 70, leg: 22 },
-    { kind: 'rug', x: 1532, y: 1248, w: 136, h: 70, color: '#4a5a46', trim: '#b8a27a' },
+    { kind: 'rug', x: 1532, y: 1248, w: 136, h: 70, color: '#364433', trim: '#8b7958' },
     { kind: 'shelf', x: 1410, y: 1700, w: 80, h: 20 },
     { kind: 'shelf', x: 1710, y: 1700, w: 80, h: 20 },
     // East study
     { kind: 'desk', x: 1984, y: 1036, w: 80, h: 40, chair: 's' },
     { kind: 'shelf', x: 2050, y: 1600, w: 20, h: 150 },
-    { kind: 'rug', x: 1872, y: 1560, w: 150, h: 120, color: '#3f4a5c', trim: '#a8a29e' },
-    { kind: 'bed', x: 1830, y: 1666, w: 104, h: 64, color: '#7a5c48' },
+    { kind: 'rug', x: 1872, y: 1560, w: 150, h: 120, color: '#2f3947', trim: '#7a756d' },
+    { kind: 'bed', x: 1830, y: 1666, w: 104, h: 64, color: '#5b4434' },
     // Outbuildings
     { kind: 'shelf', x: 210, y: 190, w: 20, h: 120 },
     { kind: 'shelf', x: 2970, y: 190, w: 20, h: 120 },
@@ -379,7 +513,7 @@ const DRESSING: Record<MapId, Dressing[]> = {
     { kind: 'bunk', x: 1078, y: 1730, w: 30, h: 70 },
     { kind: 'bunk', x: 1188, y: 1730, w: 30, h: 70 },
     { kind: 'bunk', x: 1298, y: 1730, w: 30, h: 70 },
-    // Armory / evidence racks inside the tactical stripe bays
+    // Armory / evidence racks
     { kind: 'rack', x: 1846, y: 1014, w: 120, h: 20 },
     { kind: 'rack', x: 1986, y: 1014, w: 120, h: 20 },
     { kind: 'rack', x: 1846, y: 1766, w: 120, h: 20 },
@@ -400,136 +534,231 @@ const DRESSING: Record<MapId, Dressing[]> = {
   ],
 };
 
-function castShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, d = 6, a = 0.24): void {
-  ctx.fillStyle = `rgba(14, 16, 20, ${a})`;
+function castShadow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  d = 7,
+  a = 0.4
+): void {
+  ctx.fillStyle = `rgba(8, 10, 14, ${a})`;
   ctx.fillRect(x + d, y + d, w, h);
 }
 
 function drawDressing(ctx: CanvasRenderingContext2D, d: Dressing): void {
   switch (d.kind) {
     case 'rug': {
+      // Grounded edge shadow + worn woven fabric + frayed fringe
+      ctx.fillStyle = 'rgba(8, 10, 12, 0.25)';
+      ctx.fillRect(d.x + 2, d.y + 2, d.w, d.h);
       ctx.fillStyle = d.color;
       ctx.fillRect(d.x, d.y, d.w, d.h);
+      // Woven horizontal/vertical thread lines
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+      for (let yy = d.y + 4; yy < d.y + d.h - 3; yy += 6) {
+        ctx.fillRect(d.x + 2, yy, d.w - 4, 1);
+      }
       ctx.strokeStyle = d.trim;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 2.5;
       ctx.strokeRect(d.x + 7, d.y + 7, d.w - 14, d.h - 14);
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.36)';
       ctx.lineWidth = 1;
       ctx.strokeRect(d.x + 13, d.y + 13, d.w - 26, d.h - 26);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
-      for (let i = 0; i < 6; i++) ctx.fillRect(d.x + 16 + i * ((d.w - 32) / 6), d.y + 16, 2, d.h - 32);
+      // Frayed fringe ticks on left/right ends
+      ctx.strokeStyle = 'rgba(155, 138, 108, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let fy = d.y + 4; fy < d.y + d.h - 3; fy += 5) {
+        ctx.moveTo(d.x - 3, fy);
+        ctx.lineTo(d.x, fy);
+        ctx.moveTo(d.x + d.w, fy);
+        ctx.lineTo(d.x + d.w + 3, fy);
+      }
+      ctx.stroke();
+      // Subtle grime scuff across corner
+      ctx.fillStyle = 'rgba(12, 10, 8, 0.2)';
+      ctx.beginPath();
+      ctx.ellipse(d.x + d.w * 0.65, d.y + d.h * 0.6, d.w * 0.22, d.h * 0.18, 0.4, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
     case 'bed': {
-      castShadow(ctx, d.x, d.y, d.w, d.h);
-      ctx.fillStyle = '#4a3628';
+      castShadow(ctx, d.x, d.y, d.w, d.h, 7, 0.42);
+      ctx.fillStyle = '#332418';
       ctx.fillRect(d.x, d.y, d.w, d.h);
       ctx.fillStyle = d.color;
       const vertical = d.h > d.w;
       ctx.fillRect(d.x + 3, d.y + 3, d.w - 6, d.h - 6);
-      ctx.fillStyle = '#e7e2d6';
-      if (vertical) ctx.fillRect(d.x + 8, d.y + 6, d.w - 16, 18);
-      else ctx.fillRect(d.x + 6, d.y + 8, 18, d.h - 16);
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
-      if (vertical) ctx.fillRect(d.x + 3, d.y + d.h * 0.55, d.w - 6, 3);
-      else ctx.fillRect(d.x + d.w * 0.55, d.y + 3, 3, d.h - 6);
-      ctx.strokeStyle = '#231a12';
-      ctx.lineWidth = 1.5;
+      // Rumpled blanket fold shadow & crease
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.26)';
+      if (vertical) {
+        ctx.beginPath();
+        ctx.moveTo(d.x + 3, d.y + d.h * 0.42);
+        ctx.quadraticCurveTo(d.x + d.w * 0.5, d.y + d.h * 0.5, d.x + d.w - 3, d.y + d.h * 0.44);
+        ctx.lineTo(d.x + d.w - 3, d.y + d.h * 0.56);
+        ctx.lineTo(d.x + 3, d.y + d.h * 0.52);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(d.x + d.w * 0.44, d.y + 3);
+        ctx.quadraticCurveTo(d.x + d.w * 0.52, d.y + d.h * 0.5, d.x + d.w * 0.46, d.y + d.h - 3);
+        ctx.lineTo(d.x + d.w * 0.58, d.y + d.h - 3);
+        ctx.lineTo(d.x + d.w * 0.54, d.y + 3);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Weathered off-white pillows with crease shadow
+      ctx.fillStyle = '#aba69a';
+      if (vertical) {
+        ctx.fillRect(d.x + 7, d.y + 6, d.w - 14, 17);
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.fillRect(d.x + 7, d.y + 21, d.w - 14, 3);
+      } else {
+        ctx.fillRect(d.x + 6, d.y + 7, 17, d.h - 14);
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.fillRect(d.x + 21, d.y + 7, 3, d.h - 14);
+      }
+      ctx.strokeStyle = '#140f0a';
+      ctx.lineWidth = 1.8;
       ctx.strokeRect(d.x, d.y, d.w, d.h);
       break;
     }
     case 'shelf': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 5);
-      ctx.fillStyle = '#5c4a36';
+      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.42);
+      ctx.fillStyle = '#3b2e21';
       ctx.fillRect(d.x, d.y, d.w, d.h);
       const vertical = d.h > d.w;
-      const n = Math.floor((vertical ? d.h : d.w) / 16);
-      const colors = ['#8b5e3c', '#3f5f7a', '#9a8a5a', '#6b4a6a', '#4d6b4a'];
+      const n = Math.floor((vertical ? d.h : d.w) / 14);
+      const colors = ['#5c3d28', '#2d4356', '#695c3c', '#4b344a', '#354b33'];
       for (let i = 0; i < n; i++) {
         ctx.fillStyle = colors[i % colors.length];
-        if (vertical) ctx.fillRect(d.x + 3, d.y + 3 + i * 16, d.w - 6, 11);
-        else ctx.fillRect(d.x + 3 + i * 16, d.y + 3, 11, d.h - 6);
+        if (vertical) ctx.fillRect(d.x + 3, d.y + 3 + i * 14, d.w - 6, 10);
+        else ctx.fillRect(d.x + 3 + i * 14, d.y + 3, 10, d.h - 6);
       }
-      ctx.strokeStyle = '#2b2219';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#14100c';
+      ctx.lineWidth = 1.6;
       ctx.strokeRect(d.x, d.y, d.w, d.h);
       break;
     }
     case 'desk': {
-      castShadow(ctx, d.x, d.y, d.w, d.h);
-      ctx.fillStyle = '#6b5136';
+      castShadow(ctx, d.x, d.y, d.w, d.h, 7, 0.44);
+      ctx.fillStyle = '#473422';
       ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.fillStyle = 'rgba(255, 230, 190, 0.14)';
-      ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, 3);
-      ctx.fillStyle = '#1f2937';
-      ctx.fillRect(d.x + d.w * 0.35, d.y + 6, 22, 14);
-      ctx.fillStyle = '#e5e7eb';
-      ctx.fillRect(d.x + 8, d.y + 8, 14, 10);
-      ctx.strokeStyle = '#2a1f14';
-      ctx.lineWidth = 1.5;
+      // Wood grain lines + top bevel
+      ctx.fillStyle = 'rgba(20, 12, 6, 0.3)';
+      ctx.fillRect(d.x + 2, d.y + d.h * 0.45, d.w - 4, 1.2);
+      ctx.fillStyle = 'rgba(180, 150, 115, 0.14)';
+      ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, 2.5);
+      // Radio / monitor & keyboard silhouette
+      ctx.fillStyle = '#191f26';
+      ctx.fillRect(d.x + d.w * 0.36, d.y + 5, 22, 12);
+      ctx.fillStyle = '#2d3744';
+      ctx.fillRect(d.x + d.w * 0.38, d.y + 19, 18, 5);
+      // Scattered skewed papers
+      ctx.save();
+      ctx.translate(d.x + 15, d.y + 14);
+      ctx.rotate(-0.18);
+      ctx.fillStyle = '#b9b4a4';
+      ctx.fillRect(-7, -5, 13, 10);
+      ctx.fillStyle = 'rgba(30, 30, 30, 0.35)';
+      ctx.fillRect(-5, -2, 8, 1);
+      ctx.fillRect(-5, 1, 6, 1);
+      ctx.restore();
+      // Desk lamp silhouette
+      ctx.fillStyle = '#262b30';
+      ctx.beginPath();
+      ctx.arc(d.x + d.w - 11, d.y + 10, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#15100b';
+      ctx.lineWidth = 1.8;
       ctx.strokeRect(d.x, d.y, d.w, d.h);
+
+      // Scuffed swivel chair with shadow
       const cx = d.chair === 'e' ? d.x + d.w + 12 : d.chair === 'w' ? d.x - 12 : d.x + d.w / 2;
       const cy = d.chair === 's' ? d.y + d.h + 12 : d.chair === 'n' ? d.y - 12 : d.y + d.h / 2;
-      ctx.fillStyle = '#2b2f36';
+      ctx.fillStyle = 'rgba(8, 10, 14, 0.4)';
+      ctx.beginPath();
+      ctx.arc(cx + 3, cy + 4, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#242930';
       ctx.beginPath();
       ctx.arc(cx, cy, 9, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#111418';
+      ctx.strokeStyle = '#0e1114';
+      ctx.lineWidth = 1.6;
       ctx.stroke();
       break;
     }
     case 'lcounter': {
-      castShadow(ctx, d.x, d.y, d.w, d.leg);
-      castShadow(ctx, d.x, d.y, d.leg, d.h);
-      ctx.fillStyle = '#7d6a55';
+      castShadow(ctx, d.x, d.y, d.w, d.leg, 7, 0.42);
+      castShadow(ctx, d.x, d.y, d.leg, d.h, 7, 0.42);
+      ctx.fillStyle = '#4a3d31';
       ctx.fillRect(d.x, d.y, d.w, d.leg);
       ctx.fillRect(d.x, d.y, d.leg, d.h);
-      ctx.fillStyle = '#c8c0b0';
+      // Scuffed stone countertop
+      ctx.fillStyle = '#7b766c';
       ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, d.leg - 4);
       ctx.fillRect(d.x + 2, d.y + 2, d.leg - 4, d.h - 4);
-      ctx.fillStyle = '#9ca3af';
-      ctx.fillRect(d.x + d.w - 26, d.y + 4, 18, d.leg - 8);
-      ctx.strokeStyle = '#3a3028';
-      ctx.lineWidth = 1.5;
+      ctx.fillStyle = 'rgba(220, 214, 200, 0.14)';
+      ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, 2);
+      // Recessed stainless sink basin + drain
+      ctx.fillStyle = '#474e56';
+      ctx.fillRect(d.x + d.w - 28, d.y + 4, 20, d.leg - 8);
+      ctx.fillStyle = '#262b30';
+      ctx.beginPath();
+      ctx.arc(d.x + d.w - 18, d.y + d.leg * 0.5, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      // Subtle counter clutter (plate / mug)
+      ctx.fillStyle = '#9b9589';
+      ctx.beginPath();
+      ctx.arc(d.x + 11, d.y + d.h - 14, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#1b1612';
+      ctx.lineWidth = 1.8;
       ctx.strokeRect(d.x, d.y, d.w, d.leg);
       ctx.strokeRect(d.x, d.y, d.leg, d.h);
       break;
     }
     case 'bunk': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 4);
-      ctx.fillStyle = '#6b7280';
+      castShadow(ctx, d.x, d.y, d.w, d.h, 5, 0.42);
+      ctx.fillStyle = '#3b424b';
       ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.fillStyle = '#9ca3af';
+      ctx.fillStyle = '#5c646d';
       ctx.fillRect(d.x + 3, d.y + 3, d.w - 6, d.h - 6);
-      ctx.fillStyle = '#d1d5db';
+      ctx.fillStyle = '#8b9096';
       ctx.fillRect(d.x + 5, d.y + 5, d.w - 10, 12);
-      ctx.strokeStyle = '#1f2937';
-      ctx.lineWidth = 1.5;
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(d.x + 3, d.y + d.h * 0.5, d.w - 6, 4);
+      ctx.strokeStyle = '#14181e';
+      ctx.lineWidth = 1.6;
       ctx.strokeRect(d.x, d.y, d.w, d.h);
       break;
     }
     case 'rack': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 5);
-      ctx.fillStyle = '#374151';
+      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.42);
+      ctx.fillStyle = '#262c34';
       ctx.fillRect(d.x, d.y, d.w, d.h);
       const vertical = d.h > d.w;
       const n = Math.floor((vertical ? d.h : d.w) / 20);
       for (let i = 0; i < n; i++) {
-        ctx.fillStyle = i % 3 === 0 ? '#a8896a' : '#6b7280';
+        ctx.fillStyle = i % 3 === 0 ? '#785f45' : '#4a525c';
         if (vertical) ctx.fillRect(d.x + 3, d.y + 3 + i * 20, d.w - 6, 15);
         else ctx.fillRect(d.x + 3 + i * 20, d.y + 3, 15, d.h - 6);
       }
-      ctx.strokeStyle = '#111827';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#0e1217';
+      ctx.lineWidth = 1.6;
       ctx.strokeRect(d.x, d.y, d.w, d.h);
       break;
     }
     case 'seal': {
-      ctx.fillStyle = 'rgba(30, 58, 138, 0.28)';
+      ctx.fillStyle = 'rgba(24, 42, 82, 0.34)';
       ctx.beginPath();
       ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(202, 168, 90, 0.6)';
+      ctx.strokeStyle = 'rgba(156, 128, 68, 0.5)';
       ctx.lineWidth = 3;
       ctx.stroke();
       ctx.beginPath();
@@ -541,7 +770,7 @@ function drawDressing(ctx: CanvasRenderingContext2D, d: Dressing): void {
         else ctx.lineTo(px, py);
       }
       ctx.closePath();
-      ctx.fillStyle = 'rgba(202, 168, 90, 0.5)';
+      ctx.fillStyle = 'rgba(156, 128, 68, 0.42)';
       ctx.fill();
       break;
     }
@@ -559,12 +788,11 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
   const horizontal = c.w > c.h;
   const L = horizontal ? c.w : c.h;
   const W = horizontal ? c.h : c.w;
-  // Deterministic facing so a row of cars doesn't all point the same way
   const flip = hash2(Math.round(c.x), Math.round(c.y), 91) > 0.5;
   const isCruiser = c.kind === 'cruiser';
 
-  // Cast shadow (top-left light)
-  ctx.fillStyle = 'rgba(12, 14, 18, 0.34)';
+  // Deep grounded cast shadow
+  ctx.fillStyle = 'rgba(6, 8, 12, 0.48)';
   ctx.beginPath();
   ctx.roundRect(c.x + 8, c.y + 10, c.w, c.h, 10);
   ctx.fill();
@@ -576,26 +804,39 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
   const hx = L / 2;
   const hy = W / 2;
 
-  // Body
-  ctx.fillStyle = c.color ?? '#58697a';
+  // Body with muted dusty paint wash
+  ctx.fillStyle = c.color ?? '#46525e';
   ctx.beginPath();
   ctx.roundRect(-hx, -hy, L, W, 9);
   ctx.fill();
+  ctx.fillStyle = 'rgba(16, 18, 20, 0.3)';
+  ctx.beginPath();
+  ctx.roundRect(-hx, -hy, L, W, 9);
+  ctx.fill();
+
   if (isCruiser) {
-    // White doors
-    ctx.fillStyle = '#e5e7eb';
+    // Weathered off-white police doors
+    ctx.fillStyle = '#aeb4bc';
     ctx.fillRect(-hx * 0.42, -hy, hx * 0.92, W);
   }
+
+  // Front & rear dark rubber bumpers
+  ctx.fillStyle = '#181c20';
+  ctx.fillRect(hx - 4, -hy + 4, 4, W - 8);
+  ctx.fillRect(-hx, -hy + 4, 4, W - 8);
+
   // Side mirrors
-  ctx.fillStyle = '#1f2937';
+  ctx.fillStyle = '#171c22';
   ctx.fillRect(hx * 0.3, -hy - 4, 7, 5);
   ctx.fillRect(hx * 0.3, hy - 1, 7, 5);
-  // Hood / trunk crease highlight
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-  ctx.fillRect(hx * 0.55, -hy + 4, hx * 0.38, 3);
-  ctx.fillRect(-hx * 0.95, -hy + 4, hx * 0.3, 3);
-  // Cabin: windshield, roof, rear window
-  ctx.fillStyle = '#2c3a47';
+
+  // Hood / trunk crease highlights & dust grime
+  ctx.fillStyle = 'rgba(210, 215, 220, 0.08)';
+  ctx.fillRect(hx * 0.55, -hy + 4, hx * 0.36, 3);
+  ctx.fillRect(-hx * 0.93, -hy + 4, hx * 0.28, 3);
+
+  // Cabin glass
+  ctx.fillStyle = '#1a222a';
   ctx.beginPath();
   ctx.moveTo(hx * 0.42, -hy + 5);
   ctx.lineTo(hx * 0.18, -hy + 7);
@@ -607,91 +848,122 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
   ctx.lineTo(hx * 0.42, hy - 5);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = 'rgba(160, 190, 210, 0.32)';
-  ctx.fillRect(hx * 0.2, -hy + 9, hx * 0.18, W - 18);
-  ctx.fillStyle = isCruiser ? '#111827' : (c.color ?? '#58697a');
+
+  // Subtle diagonal windshield reflection streaks
+  ctx.strokeStyle = 'rgba(175, 200, 220, 0.24)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(hx * 0.36, -hy + 10);
+  ctx.lineTo(hx * 0.22, -hy + 22);
+  ctx.moveTo(hx * 0.34, 2);
+  ctx.lineTo(hx * 0.22, 14);
+  ctx.stroke();
+
+  // Roof panel
+  ctx.fillStyle = isCruiser ? '#11161d' : (c.color ?? '#46525e');
   ctx.beginPath();
   ctx.roundRect(-hx * 0.44, -hy + 8, hx * 0.62, W - 16, 4);
   ctx.fill();
+  ctx.fillStyle = 'rgba(10, 12, 16, 0.28)';
+  ctx.beginPath();
+  ctx.roundRect(-hx * 0.44, -hy + 8, hx * 0.62, W - 16, 4);
+  ctx.fill();
+
   // Roof bevel
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-  ctx.fillRect(-hx * 0.42, -hy + 9, hx * 0.58, 2.5);
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+  ctx.fillRect(-hx * 0.42, -hy + 9, hx * 0.58, 2);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
   ctx.fillRect(-hx * 0.42, hy - 11, hx * 0.58, 2.5);
+
   if (isCruiser) {
-    ctx.fillStyle = '#dc2626';
+    ctx.fillStyle = '#b91c1c';
     ctx.fillRect(-hx * 0.2, -hy + 9, 8, hy - 9);
-    ctx.fillStyle = '#2563eb';
+    ctx.fillStyle = '#1d4ed8';
     ctx.fillRect(-hx * 0.2, 0, 8, hy - 9);
   }
-  // Headlights (front = +x) & taillights
-  ctx.fillStyle = '#fef3c7';
-  ctx.fillRect(hx - 4, -hy + 4, 3, 8);
-  ctx.fillRect(hx - 4, hy - 12, 3, 8);
-  ctx.fillStyle = '#b91c1c';
-  ctx.fillRect(-hx + 1, -hy + 4, 3, 8);
-  ctx.fillRect(-hx + 1, hy - 12, 3, 8);
-  // Outline
-  ctx.strokeStyle = '#11151a';
-  ctx.lineWidth = 2;
+
+  // Headlights & taillights
+  ctx.fillStyle = '#d6c89a';
+  ctx.fillRect(hx - 4, -hy + 5, 3, 7);
+  ctx.fillRect(hx - 4, hy - 12, 3, 7);
+  ctx.fillStyle = '#991b1b';
+  ctx.fillRect(-hx + 1, -hy + 5, 3, 7);
+  ctx.fillRect(-hx + 1, hy - 12, 3, 7);
+
+  // Heavy dark outline matching sprite line weight
+  ctx.strokeStyle = '#0d1014';
+  ctx.lineWidth = 2.2;
   ctx.beginPath();
   ctx.roundRect(-hx + 1, -hy + 1, L - 2, W - 2, 8);
   ctx.stroke();
   ctx.restore();
 }
 
-function drawLowCover(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number], precinct: boolean): void {
+function drawLowCover(
+  ctx: CanvasRenderingContext2D,
+  c: MapDef['lowCover'][number],
+  precinct: boolean
+): void {
   if (c.kind === 'car' || c.kind === 'cruiser') {
     drawVehicle(ctx, c);
     return;
   }
-  castShadow(ctx, c.x, c.y, c.w, c.h, 8, 0.3);
+  castShadow(ctx, c.x, c.y, c.w, c.h, 8, 0.44);
   if (c.kind === 'counter') {
-    ctx.fillStyle = precinct ? '#3f4c5a' : '#6f5c45';
+    ctx.fillStyle = precinct ? '#2c3540' : '#4a3a29';
     ctx.fillRect(c.x, c.y, c.w, c.h);
-    ctx.fillStyle = precinct ? '#7b8794' : '#b9ab92';
+    ctx.fillStyle = precinct ? '#545f6b' : '#7a6c58';
     ctx.fillRect(c.x + 3, c.y + 3, c.w - 6, c.h - 9);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.fillStyle = 'rgba(220, 215, 200, 0.14)';
     ctx.fillRect(c.x + 3, c.y + 3, c.w - 6, 2);
-    ctx.fillStyle = '#1f2937';
-    ctx.fillRect(c.x + c.w * 0.62, c.y + 8, 20, 13);
-    ctx.fillStyle = '#e5e7eb';
-    ctx.fillRect(c.x + 10, c.y + 9, 16, 11);
-    ctx.strokeStyle = '#1e242b';
-    ctx.lineWidth = 2;
+    // Clutter: radio/terminal & weathered papers
+    ctx.fillStyle = '#161b22';
+    ctx.fillRect(c.x + c.w * 0.62, c.y + 7, 22, 14);
+    ctx.fillStyle = '#a8a295';
+    ctx.fillRect(c.x + 10, c.y + 8, 16, 11);
+    ctx.strokeStyle = '#12161b';
+    ctx.lineWidth = 2.2;
     ctx.strokeRect(c.x + 1, c.y + 1, c.w - 2, c.h - 2);
   } else {
-    // Wooden cover crate with planks + braces
-    ctx.fillStyle = '#8d6e46';
+    // Weathered dark oak cover crate with cross braces & iron corner brackets
+    ctx.fillStyle = '#5e4529';
     ctx.fillRect(c.x, c.y, c.w, c.h);
-    ctx.strokeStyle = 'rgba(55, 40, 22, 0.55)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(24, 16, 8, 0.68)';
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     for (let i = 1; i < 5; i++) {
       ctx.moveTo(c.x + 4, c.y + (c.h * i) / 5);
       ctx.lineTo(c.x + c.w - 4, c.y + (c.h * i) / 5);
     }
     ctx.stroke();
-    ctx.strokeStyle = '#5a4226';
+    ctx.strokeStyle = '#3d2b18';
     ctx.lineWidth = 5;
     ctx.strokeRect(c.x + 3, c.y + 3, c.w - 6, c.h - 6);
     ctx.beginPath();
     ctx.moveTo(c.x + 6, c.y + 6);
     ctx.lineTo(c.x + c.w - 6, c.y + c.h - 6);
     ctx.stroke();
-    ctx.fillStyle = 'rgba(255, 236, 200, 0.16)';
-    ctx.fillRect(c.x + 2, c.y + 2, c.w - 4, 2);
-    ctx.fillStyle = '#c7c7c7';
+    // Iron corner plates + nail heads
+    ctx.fillStyle = '#2b3036';
     for (const [px, py] of [
-      [6, 6],
-      [c.w - 8, 6],
-      [6, c.h - 8],
-      [c.w - 8, c.h - 8],
+      [2, 2],
+      [c.w - 10, 2],
+      [2, c.h - 10],
+      [c.w - 10, c.h - 10],
+    ]) {
+      ctx.fillRect(c.x + px, c.y + py, 8, 8);
+    }
+    ctx.fillStyle = '#9ca3af';
+    for (const [px, py] of [
+      [5, 5],
+      [c.w - 7, 5],
+      [5, c.h - 7],
+      [c.w - 7, c.h - 7],
     ]) {
       ctx.fillRect(c.x + px, c.y + py, 2, 2);
     }
-    ctx.strokeStyle = '#33250f';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#18110a';
+    ctx.lineWidth = 2.2;
     ctx.strokeRect(c.x + 1, c.y + 1, c.w - 2, c.h - 2);
   }
 }
@@ -709,7 +981,7 @@ function renderStaticWorldToContext(
   const v: View = { x: vx, y: vy, w: vw, h: vh };
   const precinct = map.id === 'precinct';
 
-  // 1. Ground zones
+  // 1. Ground zones (no large compound floor text stencils — diegetic Darkwood look)
   for (const z of map.zones) {
     if (!overlaps(z.x, z.y, z.w, z.h, v)) continue;
     if (z.kind === 'grass') {
@@ -721,44 +993,36 @@ function renderStaticWorldToContext(
     } else if (z.kind === 'compound_floor') {
       const foyerX = z.x + z.w * 0.5 - 208;
       if (precinct) {
-        drawTiles(ctx, z.x, z.y, z.w, z.h, v, '#a9aeb3', 36, false);
-        drawTiles(ctx, z.x, z.y, 352, z.h, v, '#989fa6', 36, false);
-        drawTiles(ctx, foyerX, z.y, 416, z.h, v, '#94a3b4', 48, true);
+        drawTiles(ctx, z.x, z.y, z.w, z.h, v, '#5d605d', 36, false);
+        drawTiles(ctx, z.x, z.y, 352, z.h, v, '#525654', 36, false);
+        drawTiles(ctx, foyerX, z.y, 416, z.h, v, '#5b6369', 48, true);
       } else {
-        drawPlanks(ctx, z.x, z.y, z.w, z.h, v, '#b39b78');
-        drawTiles(ctx, foyerX, z.y, 416, z.h, v, '#c3beb1', 32, true);
+        drawPlanks(ctx, z.x, z.y, z.w, z.h, v);
+        drawTiles(ctx, foyerX, z.y, 416, z.h, v, '#61625d', 32, true);
       }
-      if (z.label) {
-        ctx.fillStyle = 'rgba(30, 36, 44, 0.16)';
-        ctx.font = '700 28px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(z.label, z.x + z.w * 0.5, z.y + z.h * 0.5 + 120);
-      }
+      // Subtle corner grime gradient along interior compound perimeter
+      ctx.strokeStyle = 'rgba(12, 10, 8, 0.24)';
+      ctx.lineWidth = 22;
+      ctx.strokeRect(z.x + 26, z.y + 26, z.w - 52, z.h - 52);
     } else if (z.kind === 'outbuilding_floor') {
-      drawTiles(ctx, z.x, z.y, z.w, z.h, v, '#a29e94', 40, false);
-      if (z.label) {
-        ctx.fillStyle = 'rgba(35, 39, 44, 0.22)';
-        ctx.font = '700 18px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(z.label, z.x + z.w * 0.5, z.y + z.h * 0.5);
-      }
+      drawTiles(ctx, z.x, z.y, z.w, z.h, v, '#585752', 40, false);
+      ctx.strokeStyle = 'rgba(12, 10, 8, 0.2)';
+      ctx.lineWidth = 14;
+      ctx.strokeRect(z.x + 24, z.y + 24, z.w - 48, z.h - 48);
     }
   }
 
-  // 2. Map decals (Precinct cell bars, parking lines, tactical stripes)
+  // 2. Map decals (Precinct cell bars, faded parking lines, tactical stripes)
   if (map.decals) {
     for (const d of map.decals) {
       if (!overlaps(d.x, d.y, d.w, d.h, v)) continue;
       if (d.kind === 'cell_bars') {
-        ctx.fillStyle = 'rgba(51, 65, 85, 0.14)';
+        ctx.fillStyle = 'rgba(18, 24, 30, 0.28)';
         ctx.fillRect(d.x, d.y, d.w, d.h);
-        // Barred front facing the corridor + cell partitions
         const front = d.y < 1400 ? d.y + d.h : d.y;
-        ctx.fillStyle = 'rgba(12, 16, 20, 0.22)';
-        ctx.fillRect(d.x, front + 3, d.w, 4);
-        ctx.strokeStyle = '#2a3442';
+        ctx.fillStyle = 'rgba(6, 8, 12, 0.36)';
+        ctx.fillRect(d.x, front + 3, d.w, 5);
+        ctx.strokeStyle = '#1e2630';
         ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(d.x, front);
@@ -777,7 +1041,7 @@ function renderStaticWorldToContext(
         }
         ctx.stroke();
       } else if (d.kind === 'parking_lines') {
-        ctx.strokeStyle = 'rgba(234, 179, 8, 0.6)';
+        ctx.strokeStyle = 'rgba(182, 148, 62, 0.48)';
         ctx.lineWidth = 3;
         ctx.beginPath();
         for (let px = d.x; px <= d.x + d.w; px += 92) {
@@ -789,7 +1053,7 @@ function renderStaticWorldToContext(
         ctx.stroke();
       } else if (d.kind === 'tactical_stripe') {
         ctx.save();
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.4)';
+        ctx.strokeStyle = 'rgba(196, 134, 24, 0.34)';
         ctx.lineWidth = 3;
         ctx.setLineDash([12, 10]);
         ctx.strokeRect(d.x, d.y, d.w, d.h);
@@ -804,30 +1068,68 @@ function renderStaticWorldToContext(
     if (overlaps(b.x, b.y, b.w, b.h, v)) drawDressing(ctx, d);
   }
 
-  // 4. Doorway thresholds
+  // 4. Distinct compound doorframes & threshold plates
   for (const d of map.doorways) {
-    if (!overlaps(d.x, d.y, d.w, d.h, v)) continue;
-    ctx.fillStyle = '#7f776a';
+    if (!overlaps(d.x - 10, d.y - 10, d.w + 20, d.h + 20, v)) continue;
+    const horiz = d.orientation === 'h';
+    // Recessed worn steel/timber threshold sill
+    ctx.fillStyle = precinct ? '#40454c' : '#4a3d30';
     ctx.fillRect(d.x, d.y, d.w, d.h);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-    if (d.orientation === 'h') ctx.fillRect(d.x, d.y + 2, d.w, 2);
-    else ctx.fillRect(d.x + 2, d.y, 2, d.h);
-    ctx.strokeStyle = '#4f4a42';
+    // Grip ridges across threshold plate
+    ctx.fillStyle = 'rgba(15, 18, 22, 0.45)';
+    if (horiz) {
+      ctx.fillRect(d.x + 8, d.y + 6, d.w - 16, 2);
+      ctx.fillRect(d.x + 8, d.y + d.h - 8, d.w - 16, 2);
+    } else {
+      ctx.fillRect(d.x + 6, d.y + 8, 2, d.h - 16);
+      ctx.fillRect(d.x + d.w - 8, d.y + 8, 2, d.h - 16);
+    }
+    ctx.strokeStyle = '#181c20';
     ctx.lineWidth = 2;
     ctx.strokeRect(d.x + 1, d.y + 1, d.w - 2, d.h - 2);
+
+    // Heavy wooden/steel doorframe jamb posts on both sides of the choke point
+    const jambColor = precinct ? '#363f4a' : '#5e4228';
+    const jambTrim = precinct ? '#64748b' : '#85603d';
+    ctx.fillStyle = jambColor;
+    if (horiz) {
+      ctx.fillRect(d.x - 4, d.y - 2, 12, d.h + 4);
+      ctx.fillRect(d.x + d.w - 8, d.y - 2, 12, d.h + 4);
+      ctx.fillStyle = jambTrim;
+      ctx.fillRect(d.x - 2, d.y, 8, 3);
+      ctx.fillRect(d.x + d.w - 6, d.y, 8, 3);
+      ctx.strokeStyle = '#0e1114';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(d.x - 4, d.y - 2, 12, d.h + 4);
+      ctx.strokeRect(d.x + d.w - 8, d.y - 2, 12, d.h + 4);
+    } else {
+      ctx.fillRect(d.x - 2, d.y - 4, d.w + 4, 12);
+      ctx.fillRect(d.x - 2, d.y + d.h - 8, d.w + 4, 12);
+      ctx.fillStyle = jambTrim;
+      ctx.fillRect(d.x, d.y - 2, 3, 8);
+      ctx.fillRect(d.x, d.y + d.h - 6, 3, 8);
+      ctx.strokeStyle = '#0e1114';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(d.x - 2, d.y - 4, d.w + 4, 12);
+      ctx.strokeRect(d.x - 2, d.y + d.h - 8, d.w + 4, 12);
+    }
   }
 
-  // 5. Wall cast shadows (consistent bottom-right) + soft contact AO
+  // 5. Heavy room-corner ambient occlusion & crisp dark wall cast shadows
   for (const w of map.walls) {
-    if (!overlaps(w.x - 16, w.y - 16, w.w + 40, w.h + 40, v)) continue;
-    ctx.fillStyle = 'rgba(14, 18, 24, 0.1)';
+    if (!overlaps(w.x - 22, w.y - 22, w.w + 48, w.h + 48, v)) continue;
+    // Wide outer soft AO band + tight inner contact AO
+    ctx.fillStyle = 'rgba(8, 10, 14, 0.14)';
+    ctx.fillRect(w.x - 14, w.y - 14, w.w + 28, w.h + 28);
+    ctx.fillStyle = 'rgba(8, 10, 14, 0.24)';
     ctx.fillRect(w.x - 6, w.y - 6, w.w + 12, w.h + 12);
-    ctx.fillStyle = 'rgba(14, 18, 24, 0.24)';
+    // Directional bottom-right cast shadow
+    ctx.fillStyle = 'rgba(6, 8, 12, 0.42)';
     ctx.beginPath();
     ctx.moveTo(w.x + w.w, w.y);
-    ctx.lineTo(w.x + w.w + 14, w.y + 16);
-    ctx.lineTo(w.x + w.w + 14, w.y + w.h + 16);
-    ctx.lineTo(w.x + 14, w.y + w.h + 16);
+    ctx.lineTo(w.x + w.w + 15, w.y + 17);
+    ctx.lineTo(w.x + w.w + 15, w.y + w.h + 17);
+    ctx.lineTo(w.x + 15, w.y + w.h + 17);
     ctx.lineTo(w.x, w.y + w.h);
     ctx.lineTo(w.x + w.w, w.y + w.h);
     ctx.closePath();
@@ -840,26 +1142,43 @@ function renderStaticWorldToContext(
     drawLowCover(ctx, c, precinct);
   }
 
-  // 7. Thick beveled cutaway walls (top-left lit)
+  // 7. Heavy weathered cutaway walls (dark concrete/plaster cap with cracks & beveled inner rim)
   for (const w of map.walls) {
     if (!overlaps(w.x, w.y, w.w, w.h, v)) continue;
-    ctx.fillStyle = '#2d333b';
+    ctx.fillStyle = '#22262b';
     ctx.fillRect(w.x, w.y, w.w, w.h);
-    // Cut-face texture: faint brick courses
+
+    // Subtle weathered plaster/brick courses & hairline cracks along the wall cap
     ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
     if (w.w > w.h) {
-      for (let x = w.x + 6; x < w.x + w.w - 4; x += 18) ctx.fillRect(x, w.y + 8, 10, 2);
+      for (let x = w.x + 8; x < w.x + w.w - 6; x += 22) {
+        ctx.fillRect(x, w.y + 8, 12, 2);
+        if (hash2(x, w.y, 95) > 0.72) {
+          ctx.fillStyle = 'rgba(8, 10, 12, 0.55)';
+          ctx.fillRect(x + 4, w.y + 4, 2, w.h - 8);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+        }
+      }
     } else {
-      for (let y = w.y + 6; y < w.y + w.h - 4; y += 18) ctx.fillRect(w.x + 8, y, 2, 10);
+      for (let y = w.y + 8; y < w.y + w.h - 6; y += 22) {
+        ctx.fillRect(w.x + 8, y, 2, 12);
+        if (hash2(w.x, y, 96) > 0.72) {
+          ctx.fillStyle = 'rgba(8, 10, 12, 0.55)';
+          ctx.fillRect(w.x + 4, y + 4, w.w - 8, 2);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+        }
+      }
     }
-    ctx.fillStyle = '#56616e';
+
+    // Beveled inner rim (top-left lit, bottom-right shaded)
+    ctx.fillStyle = '#434b54';
     ctx.fillRect(w.x + 2, w.y + 2, Math.max(0, w.w - 4), 3);
     ctx.fillRect(w.x + 2, w.y + 2, 3, Math.max(0, w.h - 4));
-    ctx.fillStyle = '#1d2228';
+    ctx.fillStyle = '#14171c';
     ctx.fillRect(w.x + 2, w.y + w.h - 4, Math.max(0, w.w - 4), 2);
     ctx.fillRect(w.x + w.w - 4, w.y + 2, 2, Math.max(0, w.h - 4));
-    ctx.strokeStyle = '#14181d';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#0d1014';
+    ctx.lineWidth = 2.2;
     ctx.strokeRect(w.x + 1, w.y + 1, w.w - 2, w.h - 2);
   }
 }

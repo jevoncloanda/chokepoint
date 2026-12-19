@@ -303,6 +303,8 @@ class ChokepointApp {
           this.renderer.screenToWorld(sx, sy, w, h)
         );
       }
+      const cursor = this.input.getMouseScreenPos();
+      this.renderer.setCursorScreenPos(cursor.x, cursor.y, cursor.active);
       this.audio.tick(snap, localId, dtSec);
       const prompt = this.hud.update(snap, localId);
       this.touch.update(localPlayer, prompt);

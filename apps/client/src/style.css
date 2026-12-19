@@ -43,7 +43,7 @@ body,
   display: block;
   width: 100%;
   height: 100%;
-  cursor: crosshair;
+  cursor: none;
 }
 
 [hidden] {
@@ -904,8 +904,141 @@ input[type='password']:focus {
   color: var(--muted);
 }
 
+/* ===== RESPONSIVE DESKTOP HUD SCALING (1280x720 / 1080p / 1440p) ===== */
+@media (min-width: 960px) and (min-height: 600px) {
+  .hud-top {
+    top: calc(12px + var(--safe-t));
+    left: calc(16px + var(--safe-l));
+    right: calc(16px + var(--safe-r));
+    gap: 12px;
+  }
+
+  .squad-strip {
+    gap: 8px;
+  }
+
+  .squad-pill {
+    padding: 6px 10px;
+    min-width: 108px;
+    max-width: 156px;
+    border-radius: 6px;
+    gap: 4px;
+    background: rgba(14, 19, 25, 0.9);
+  }
+
+  .sq-name {
+    font-size: 13px;
+  }
+
+  .sq-bar {
+    height: 6px;
+    border-radius: 3px;
+  }
+
+  .phase-group {
+    gap: 9px;
+  }
+
+  .phase-pill {
+    font-size: 15px;
+    padding: 8px 16px;
+    letter-spacing: 0.09em;
+    background: rgba(14, 19, 25, 0.92);
+  }
+
+  .hud-right-tools {
+    gap: 8px;
+  }
+
+  .room-badge {
+    font-size: 13px;
+    padding: 7px 12px;
+    border-radius: 6px;
+    background: rgba(14, 19, 25, 0.9);
+  }
+
+  .hud-btn {
+    font-size: 13px;
+    padding: 7px 12px;
+    border-radius: 6px;
+    background: rgba(14, 19, 25, 0.9);
+  }
+
+  .fx-panel {
+    padding: 7px;
+    gap: 6px;
+  }
+
+  .boss-bar-wrap {
+    top: calc(62px + var(--safe-t));
+    width: min(440px, 46vw);
+    padding: 7px 12px;
+    gap: 5px;
+  }
+
+  .boss-bar-header {
+    font-size: 13px;
+  }
+
+  .boss-bar-track {
+    height: 10px;
+  }
+
+  .interact-prompt {
+    bottom: calc(92px + var(--safe-b));
+    padding: 9px 16px;
+    font-size: 15px;
+    gap: 10px;
+    border-radius: 9px;
+  }
+
+  .prompt-key {
+    width: 26px;
+    height: 26px;
+    font-size: 14px;
+    border-radius: 5px;
+  }
+
+  .prompt-prog {
+    width: 72px;
+    height: 8px;
+  }
+
+  .loadout-bar {
+    left: calc(16px + var(--safe-l));
+    bottom: calc(16px + var(--safe-b));
+    gap: 9px;
+    max-width: 72vw;
+  }
+
+  .slot-chip {
+    padding: 8px 14px;
+    border-radius: 7px;
+    gap: 3px;
+    background: rgba(14, 19, 25, 0.92);
+  }
+
+  .slot-key {
+    font-size: 11px;
+    letter-spacing: 0.11em;
+  }
+
+  .slot-val {
+    font-size: 16px;
+  }
+
+  .slot-val small {
+    font-size: 14px;
+  }
+
+  .reload-chip,
+  .stim-chip {
+    font-size: 13px;
+  }
+}
+
 /* ===== COMPACT MOBILE LANDSCAPE (844x390) ZERO-SCROLL TUNING ===== */
-@media (max-height: 460px) {
+@media (max-height: 520px) {
   .lobby-shell {
     padding: 8px 12px;
     gap: 7px;

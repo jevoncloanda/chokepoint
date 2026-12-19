@@ -1,5 +1,37 @@
 # CHOKEPOINT — Implementation Progress
 
+## Darkwood Art Direction, Gritty Props, Night-Siege Lighting & Desktop HUD Overhaul (`feat/darkwood-art-hud-overhaul`)
+
+### Darkwood Weathered World & Props (`apps/client/src/render/map-chunks.ts`, `canvas-renderer.ts`)
+- **Weathered Floors & Cutaway Architecture:**
+  - **Safehouse Timber:** Deep worn dark-walnut planks (`#443527`–`#5a4735`) with dark seam gaps, nail dots, water/grime blotches, and occasional scuffed boards; removed the large `SAFEHOUSE` floor text stencil for a grounded diegetic look.
+  - **Institutional Stone/Slate Tiles:** Muted scuffed slate (`#525654`–`#61625d`) with cracked tile seams, darkened grout, and perimeter corner grime.
+  - **Heavy Cutaway Walls & Doorframes:** Dark concrete/plaster caps (`#22262b`) with hairline cracks, beveled inner rims, dual-pass room-corner ambient occlusion + crisp dark cast shadows, and riveted timber/steel doorframe jambs & threshold plates on all compound choke points.
+  - **Exterior Streets & Grounds:** Weathered charcoal asphalt (`#26292c`) with oil stains, branching cracks, and worn chipped yellow lane paint; muted forest-olive / muddy earth turf (`#2b3326`–`#2f3828`) with scrub blades, pebbles, and dead leaves.
+- **Gritty Survival Props:**
+  - **Ammo Bench:** Dark timber/steel table with iron corner bolts, olive-drab metal ammo tins with clasps, brass shell box, clipped mags, and warm stenciled `AMMO` tag.
+  - **Med Station:** Battered off-white/steel field medical trunk with dark latch straps, bandage roll, worn red-cross emblem, and pulsing green status LED.
+  - **Interior Dressing, Barricades, Crates & Vehicles:** Frayed woven rugs, rumpled beds, cluttered desks with skewed papers/lamp/radio, recessed stainless sinks on L-counters, rough hand-nailed timber barricades with damage cracks, banded wooden/military steel loot crates, and dusty muted cars/cruisers with windshield reflections and bumpers.
+
+### Darkwood Day-Prep vs. Night-Siege Lighting (`apps/client/src/render/canvas-renderer.ts`, `actors.ts`)
+- **Prep Phase:** Light overcast dusk edge vignette (`~0.16` max) keeping outer buildings, crates, and barricades clear for scouting.
+- **Wave Siege (Smooth Transition):** Smoothly transitions into deep survival darkness (`~0.58` Waves 1–3, `~0.76` Wave 4+ & Boss waves) via a reusable low-res offscreen `destination-out` buffer (zero `shadowBlur`, zero per-frame allocations).
+- **Tactical Flashlights & Warm Refuge Lamps:** Manual-aim flashlight cone (`~390` reach, `55°` spread) + personal ambient halo (`~112` radius) per living player; 3 warm tungsten compound ceiling lamps with gentle flicker when barricades take damage or on Boss waves; dynamic light bursts on muzzle flashes & explosions.
+- **Always-Readable Above-Darkness Layer:** Marksman red lasers, Breacher charge lanes, Bomber blinking beacons, player nameplates, HP bars, floating combat text, and a crisp dark-outlined tactical aim reticle + broken laser sightline render above the darkness buffer.
+
+### Desktop HUD Scaling & Edge Chevrons (`apps/client/src/style.css`, `canvas-renderer.ts`)
+- **Desktop (`>= 960×600`):** Scaled up top-left Squad/HP pills, top-center `PREP/WAVE/READY` pill, top-right `PING/SFX/FX/EXIT` controls, Boss HP bar, interact prompt, bottom-left 4-slot loadout strip, and minimap (`162px–176px`) for effortless legibility on 1080p/1440p displays while keeping `1280×720` and `844×390` (`<= 520px` height) zero-scroll and non-overlapping.
+- **Backed Edge Chevrons:** Added crisp dark backing discs to off-screen Downed Teammate, Boss, and Prep Crate directional chevrons so they never blend into dark edges.
+
+### Verification Results (`feat/darkwood-art-hud-overhaul`)
+- `npm run typecheck`: **PASS** (`packages/engine`, `apps/client`, `apps/worker`)
+- `npm test` (Vitest `--reporter=dot`): **19 / 19 passed** (`engine.test.ts` 14 + `movement.test.ts` 5)
+- `npm run build`: **PASS** (`apps/client/dist/`: **25 files**, **412 KB** on disk including 19 Riley Gombart sprite strips; JS `189.74 kB` / `58.85 kB` gzip, CSS `14.49 kB` / `3.50 kB` gzip)
+- Purity & Renderer Audits: **`ENGINE_PURE_OK`** and **`RENDERER_CLEAN_OK`**
+- `npm run test:e2e` (Playwright Chrome): **2 / 2 passed** (`1280×720` Precinct & `844×390` Safehouse — zero 404s, zero `console.error`, zero `pageerror`, zero overflow)
+
+---
+
 ## Gritty Sprite Art, Cutaway World Polish, Smooth Movement & Audio Overhaul (`feat/riley-art-movement-polish`)
 
 ### Riley Gombart Sprite Pipeline (CC-BY 3.0)
