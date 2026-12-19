@@ -1,0 +1,152 @@
+import type { PlayerInput, SimEvent, Snapshot } from '@chokepoint/engine';
+import { joinRoom, selfId, type Room } from 'trystero/nostr';
+import {
+  fetchIceServers,
+  type LobbyUpdate,
+  type NetConnectOptions,
+  type NetTransport,
+} from './transport';
+
+const APP_ID = 'chokepoint-coop-v01';
+
+/**
+ * Remote peer client transport connecting to a Trystero Host-as-Server room.
+ */
+export class TrysteroPeerTransport implements NetTransport {
+  readonly localPlayerId: string = selfId;
+  readonly isHost = false;
+
+  private room: Room | null = null;
+  private hostPeerId: string | null = null;
+  private roomCode = '';
+  private playerName = 'Operator';
+  private sendInputAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
+  private sendHelloAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
+
+  private snapListeners = new Set<(s: Snapshot) => void>();
+  private eventListeners = new Set<(e: SimEvent[]) => void>();
+  private lobbyListeners = new Set<(l: LobbyUpdate) => void>();
+
+  async connect(options: NetConnectOptions): Promise<void> {
+    this.playerName = options.playerName.trim() || 'Operator';
+    this.roomCode = (options.roomCode ?? '').trim().toUpperCase();
+    if (!this.roomCode) {
+      throw new Error('Room code is required to join');
+    }
+
+    this.emitLobby({
+      mode: 'peer',
+      roomCode: this.roomCode,
+      members: [{ id: this.localPlayerId, name: this.playerName, isHost: false }],
+      started: false,
+      statusText: `Joining room ${this.roomCode}...`,
+    });
+
+    const iceServers = await fetchIceServers();
+    const room = joinRoom(
+      {
+        appId: APP_ID,
+        password: options.password?.trim() || undefined,
+        rtcConfig: { iceServers },
+      },
+      this.roomCode
+    );
+    this.room = room;
+
+    const [, onSnap] = room.makeAction<string>('snap');
+    const [, onEv] = room.makeAction<string>('ev');
+    const [, onLobby] = room.makeAction<string>('lobby');
+    const [sendHello] = room.makeAction<string>('hello');
+    const [sendInp] = room.makeAction<string>('inp');
+
+    this.sendHelloAction = sendHello;
+    this.sendInputAction = sendInp;
+
+    onLobby((raw, peerId) => {
+      try {
+        const update = JSON.parse(raw) as LobbyUpdate;
+        this.hostPeerId = peerId;
+        this.emitLobby({
+          ...update,
+          mode: 'peer',
+        });
+      } catch {
+        // ignore malformed lobby update
+      }
+    });
+
+    onSnap((raw, peerId) => {
+      try {
+        const snap = JSON.parse(raw) as Snapshot;
+        this.hostPeerId = peerId;
+        for (const cb of this.snapListeners) cb(snap);
+      } catch {
+        // ignore malformed snapshot
+      }
+    });
+
+    onEv((raw) => {
+      try {
+        const events = JSON.parse(raw) as SimEvent[];
+        if (Array.isArray(events) && events.length > 0) {
+          for (const cb of this.eventListeners) cb(events);
+        }
+      } catch {
+        // ignore malformed events
+      }
+    });
+
+    room.onPeerJoin((peerId) => {
+      void this.sendHelloAction?.(JSON.stringify({ name: this.playerName }), peerId);
+    });
+
+    room.onPeerLeave((peerId) => {
+      if (peerId === this.hostPeerId) {
+        this.hostPeerId = null;
+        this.emitLobby({
+          mode: 'peer',
+          roomCode: this.roomCode,
+          members: [],
+          started: false,
+          statusText: 'Host disconnected.',
+          error: 'Host disconnected from room.',
+        });
+      }
+    });
+
+    // Send an initial hello broadcast in case peers are already connected
+    void this.sendHelloAction(JSON.stringify({ name: this.playerName }));
+  }
+
+  sendInput(input: PlayerInput): void {
+    if (!this.sendInputAction || !this.hostPeerId) return;
+    void this.sendInputAction(JSON.stringify(input), this.hostPeerId);
+  }
+
+  onSnapshot(cb: (snapshot: Snapshot) => void): () => void {
+    this.snapListeners.add(cb);
+    return () => this.snapListeners.delete(cb);
+  }
+
+  onEvent(cb: (events: SimEvent[]) => void): () => void {
+    this.eventListeners.add(cb);
+    return () => this.eventListeners.delete(cb);
+  }
+
+  onLobbyUpdate(cb: (update: LobbyUpdate) => void): () => void {
+    this.lobbyListeners.add(cb);
+    return () => this.lobbyListeners.delete(cb);
+  }
+
+  disconnect(): void {
+    void this.room?.leave();
+    this.room = null;
+    this.hostPeerId = null;
+    this.sendInputAction = null;
+    this.sendHelloAction = null;
+  }
+
+  private emitLobby(u: LobbyUpdate): void {
+    for (const cb of this.lobbyListeners) cb(u);
+  }
+}

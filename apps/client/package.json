@@ -1,0 +1,21 @@
+{
+  "name": "@chokepoint/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@chokepoint/engine": "*",
+    "trystero": "^0.21.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.1",
+    "vite": "^6.0.7"
+  }
+}

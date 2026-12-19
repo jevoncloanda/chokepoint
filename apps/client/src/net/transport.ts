@@ -1,0 +1,104 @@
+import type { PlayerInput, SimEvent, Snapshot } from '@chokepoint/engine';
+
+export interface LobbyMember {
+  id: string;
+  name: string;
+  isHost: boolean;
+}
+
+export interface LobbyUpdate {
+  mode: 'solo' | 'host' | 'peer';
+  roomCode: string;
+  members: LobbyMember[];
+  started: boolean;
+  statusText: string;
+  error?: string;
+}
+
+export interface NetConnectOptions {
+  playerName: string;
+  roomCode?: string;
+  password?: string;
+  resumeCheckpointJson?: string | null;
+}
+
+/**
+ * Thin Network Boundary.
+ * All WebRTC / Trystero / loopback details stay strictly behind this interface.
+ */
+export interface NetTransport {
+  readonly localPlayerId: string;
+  readonly isHost: boolean;
+  connect(options: NetConnectOptions): Promise<void>;
+  startMatch?(): void;
+  sendInput(input: PlayerInput): void;
+  onSnapshot(cb: (snapshot: Snapshot) => void): () => void;
+  onEvent(cb: (events: SimEvent[]) => void): () => void;
+  onLobbyUpdate(cb: (update: LobbyUpdate) => void): () => void;
+  disconnect(): void;
+}
+
+export const CHECKPOINT_STORAGE_KEY = 'chokepoint_wave_checkpoint_v1';
+
+export function saveCheckpointLocal(json: string): void {
+  try {
+    localStorage.setItem(CHECKPOINT_STORAGE_KEY, json);
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+}
+
+export function loadCheckpointLocal(): string | null {
+  try {
+    const raw = localStorage.getItem(CHECKPOINT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { version?: number; wave?: number };
+    if (parsed && parsed.version === 1 && typeof parsed.wave === 'number') {
+      return raw;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getSavedCheckpointSummary(): { wave: number; players: number } | null {
+  const raw = loadCheckpointLocal();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { wave?: number; players?: unknown[] };
+    if (typeof parsed.wave === 'number' && Array.isArray(parsed.players)) {
+      return { wave: parsed.wave, players: parsed.players.length };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+export function generateRoomCode(): string {
+  const arr = new Uint8Array(4);
+  crypto.getRandomValues(arr);
+  let code = '';
+  for (let i = 0; i < 4; i++) {
+    code += ROOM_ALPHABET[arr[i] % ROOM_ALPHABET.length];
+  }
+  return code;
+}
+
+export async function fetchIceServers(): Promise<RTCIceServer[]> {
+  const fallback: RTCIceServer[] = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+  try {
+    const res = await fetch('./api/turn', { cache: 'no-store' });
+    if (!res.ok) return fallback;
+    const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+    if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+      return data.iceServers;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}

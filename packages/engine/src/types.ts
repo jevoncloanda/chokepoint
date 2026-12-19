@@ -1,0 +1,360 @@
+export const TICK_RATE = 20;
+export const DT = 1 / TICK_RATE;
+export const MAX_PLAYERS = 6;
+export const MAX_ACTIVE_ENEMIES = 70;
+
+export const PREP_DURATION_SEC = 45;
+export const REVIVE_DURATION_SEC = 3.0;
+export const BLEEDOUT_DURATION_SEC = 30.0;
+export const CONTAINER_OPEN_SEC = 1.0;
+
+export const BARRICADE_COST = 15;
+export const BARRICADE_MAX_HP = 120;
+export const WIRE_COST = 20;
+export const BARREL_COST = 25;
+export const BENCH_AMMO_COST = 15;
+export const BENCH_AMMO_AMOUNT = 35;
+export const BENCH_MEDKIT_COST = 20;
+
+export const PLAYER_RADIUS = 16;
+export const PLAYER_SPEED = 240;
+export const PLAYER_DOWNED_SPEED = 62;
+export const PLAYER_MAX_HP = 100;
+export const DASH_SPEED = 580;
+export const DASH_DURATION_SEC = 0.18;
+export const DASH_COOLDOWN_SEC = 2.5;
+export const INTERACT_RADIUS = 72;
+export const AUTO_PICKUP_RADIUS = 38;
+
+export type WeaponId = 'glock17' | 'm870' | 'mp5' | 'ak47';
+export type UtilityType = 'medkit' | 'frag';
+export type EnemyKind = 'swarmer' | 'brute' | 'spitter';
+export type GamePhase = 'prep' | 'wave' | 'gameover';
+export type PlayerStatus = 'alive' | 'downed' | 'dead';
+
+export interface WeaponDef {
+  id: WeaponId;
+  name: string;
+  slot: 'primary' | 'sidearm';
+  damage: number;
+  pellets: number;
+  spreadRad: number;
+  fireIntervalSec: number;
+  magSize: number;
+  reloadSec: number;
+  range: number;
+  unlimitedReserve: boolean;
+  automatic: boolean;
+}
+
+export interface WeaponSlotState {
+  weaponId: WeaponId;
+  mag: number;
+}
+
+export interface PlayerInput {
+  seq: number;
+  moveX: number;
+  moveY: number;
+  aimAngle: number;
+  fire: boolean;
+  reload: boolean;
+  interact: boolean;
+  dash: boolean;
+  swap: boolean;
+  useUtility: boolean;
+  ready: boolean;
+}
+
+export function createNeutralInput(seq = 0): PlayerInput {
+  return {
+    seq,
+    moveX: 0,
+    moveY: 0,
+    aimAngle: 0,
+    fire: false,
+    reload: false,
+    interact: false,
+    dash: false,
+    swap: false,
+    useUtility: false,
+    ready: false,
+  };
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  colorIndex: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  aimAngle: number;
+  hp: number;
+  maxHp: number;
+  status: PlayerStatus;
+  bleedoutTimer: number;
+  reviveProgress: number;
+  reviverId: string | null;
+  activeSlot: 'primary' | 'sidearm';
+  primary: WeaponSlotState | null;
+  sidearm: WeaponSlotState;
+  utility: UtilityType | null;
+  utilityCount: number;
+  ammo: number;
+  salvage: number;
+  fireCooldown: number;
+  reloadTimer: number;
+  dashTimer: number;
+  dashCooldown: number;
+  dashDirX: number;
+  dashDirY: number;
+  interactProgress: number;
+  interactTargetId: string | null;
+  interactTargetKind: 'container' | 'revive' | null;
+  ready: boolean;
+  lastProcessedSeq: number;
+  kills: number;
+  /** Internal edge-detection flags (reset on restore). */
+  prevSwap: boolean;
+  prevUseUtility: boolean;
+  prevReady: boolean;
+  prevDash: boolean;
+  prevInteract: boolean;
+}
+
+export interface EnemyState {
+  id: string;
+  kind: EnemyKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  radius: number;
+  speed: number;
+  attackCooldown: number;
+  slowTimer: number;
+}
+
+export interface ProjectileState {
+  id: string;
+  kind: 'acid' | 'frag';
+  ownerId: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  ttl: number;
+}
+
+export interface DoorwayBarricadeState {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  orientation: 'h' | 'v';
+  hp: number;
+  maxHp: number;
+}
+
+export interface TrapSlotState {
+  id: string;
+  kind: 'wire' | 'barrel';
+  x: number;
+  y: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  built: boolean;
+  cost: number;
+}
+
+export interface SupplyStationState {
+  id: string;
+  kind: 'ammo' | 'medkit';
+  x: number;
+  y: number;
+  cost: number;
+  label: string;
+}
+
+export interface LootContainerState {
+  id: string;
+  kind: 'weapon' | 'supply' | 'med';
+  x: number;
+  y: number;
+  opened: boolean;
+  openProgress: number;
+  openerId: string | null;
+}
+
+export interface FloorDropState {
+  id: string;
+  kind: 'salvage' | 'ammo' | 'weapon' | 'utility';
+  x: number;
+  y: number;
+  amount: number;
+  weaponId?: WeaponId;
+  utilityType?: UtilityType;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ZoneRect extends Rect {
+  kind: 'grass' | 'road' | 'sidewalk' | 'compound_floor' | 'outbuilding_floor';
+  label?: string;
+}
+
+export interface CoverRect extends Rect {
+  kind: 'car' | 'counter' | 'crate';
+  color?: string;
+}
+
+export interface MapDef {
+  width: number;
+  height: number;
+  compoundBounds: Rect;
+  zones: ZoneRect[];
+  walls: Rect[];
+  lowCover: CoverRect[];
+  doorways: Array<{
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    orientation: 'h' | 'v';
+  }>;
+  trapSlots: Array<{
+    id: string;
+    kind: 'wire' | 'barrel';
+    x: number;
+    y: number;
+    radius: number;
+    cost: number;
+  }>;
+  supplyStations: SupplyStationState[];
+  containerSpawns: Array<{
+    id: string;
+    kind: 'weapon' | 'supply' | 'med';
+    x: number;
+    y: number;
+  }>;
+  playerSpawns: Array<{ x: number; y: number }>;
+  enemySpawns: Array<{ x: number; y: number }>;
+}
+
+export type SimEvent =
+  | {
+      type: 'shot';
+      playerId: string;
+      weaponId: WeaponId;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      hitEnemy?: boolean;
+    }
+  | { type: 'enemy_hit'; enemyId: string; x: number; y: number; damage: number }
+  | { type: 'enemy_killed'; enemyId: string; kind: EnemyKind; x: number; y: number; killerId: string }
+  | { type: 'player_hit'; playerId: string; x: number; y: number; damage: number }
+  | { type: 'player_downed'; playerId: string; x: number; y: number }
+  | { type: 'player_revived'; playerId: string; reviverId: string; x: number; y: number }
+  | { type: 'player_dead'; playerId: string; x: number; y: number }
+  | { type: 'player_healed'; playerId: string; x: number; y: number; amount: number }
+  | { type: 'reload_start'; playerId: string; weaponId: WeaponId }
+  | { type: 'reload_done'; playerId: string; weaponId: WeaponId }
+  | { type: 'dash'; playerId: string; x: number; y: number }
+  | { type: 'container_opened'; containerId: string; kind: LootContainerState['kind']; x: number; y: number }
+  | { type: 'pickup'; playerId: string; kind: FloorDropState['kind']; label: string; x: number; y: number }
+  | { type: 'barricade_built'; barricadeId: string; x: number; y: number; hp: number }
+  | { type: 'barricade_damaged'; barricadeId: string; x: number; y: number; hp: number }
+  | { type: 'barricade_broken'; barricadeId: string; x: number; y: number }
+  | { type: 'trap_placed'; trapId: string; kind: 'wire' | 'barrel'; x: number; y: number }
+  | { type: 'explosion'; x: number; y: number; radius: number }
+  | { type: 'wave_start'; wave: number; totalEnemies: number }
+  | { type: 'wave_clear'; wave: number }
+  | { type: 'game_over'; wave: number };
+
+export interface GameState {
+  seed: number;
+  rngState: number;
+  tick: number;
+  phase: GamePhase;
+  wave: number;
+  phaseTimer: number;
+  enemiesRemainingToSpawn: number;
+  spawnTimer: number;
+  nextEntitySeq: number;
+  friendlyFire: boolean;
+  players: Record<string, PlayerState>;
+  playerOrder: string[];
+  enemies: EnemyState[];
+  projectiles: ProjectileState[];
+  barricades: DoorwayBarricadeState[];
+  traps: TrapSlotState[];
+  containers: LootContainerState[];
+  drops: FloorDropState[];
+  totalKills: number;
+}
+
+export interface Snapshot {
+  tick: number;
+  phase: GamePhase;
+  wave: number;
+  phaseTimer: number;
+  enemiesRemaining: number;
+  totalKills: number;
+  players: PlayerState[];
+  enemies: EnemyState[];
+  projectiles: ProjectileState[];
+  barricades: DoorwayBarricadeState[];
+  traps: TrapSlotState[];
+  containers: LootContainerState[];
+  drops: FloorDropState[];
+}
+
+export interface CheckpointData {
+  version: 1;
+  seed: number;
+  rngState: number;
+  wave: number;
+  totalKills: number;
+  players: Array<{
+    id: string;
+    name: string;
+    colorIndex: number;
+    primary: WeaponSlotState | null;
+    sidearm: WeaponSlotState;
+    utility: UtilityType | null;
+    utilityCount: number;
+    ammo: number;
+    salvage: number;
+    kills: number;
+  }>;
+  barricades: Array<{ id: string; hp: number }>;
+  traps: Array<{ id: string; built: boolean; hp: number }>;
+}
+
+export interface InteractPrompt {
+  label: string;
+  cost?: number;
+  affordable?: boolean;
+  kind: 'revive' | 'container' | 'drop' | 'barricade' | 'trap' | 'bench';
+  targetId: string;
+  progress?: number;
+}

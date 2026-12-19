@@ -1,0 +1,23 @@
+{
+  "name": "chokepoint",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/engine",
+    "apps/client",
+    "apps/worker"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w apps/client",
+    "typecheck": "npm run typecheck -w packages/engine && npm run typecheck -w apps/client && npm run typecheck -w apps/worker",
+    "test": "npm run test -w packages/engine",
+    "build": "npm run build -w packages/engine && npm run build -w apps/client && npm run build -w apps/worker",
+    "test:e2e": "npm run test:e2e -w apps/client"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
