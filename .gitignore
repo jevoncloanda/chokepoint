@@ -7,3 +7,6 @@ playwright-report/
 test-results/
 *.tsbuildinfo
 .DS_Store
+
+# Raw Riley Gombart packs (input for scripts/optimize-sprites.py; never commit)
+/public/assets/pack/

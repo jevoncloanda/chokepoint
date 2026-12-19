@@ -228,6 +228,27 @@ export class LobbyView {
     this.refreshCheckpointButtons();
   }
 
+  /**
+   * Non-blocking sprite preload indicator: a thin progress bar under PLAY SOLO / HOST GAME.
+   * Buttons stay clickable (the renderer falls back to procedural art until sprites land).
+   */
+  setAssetProgress(done: number, total: number, ready: boolean): void {
+    const frac = total > 0 ? Math.min(1, done / total) : 1;
+    this.el
+      .querySelectorAll<HTMLButtonElement>('[data-testid="btn-solo"], [data-testid="btn-host"]')
+      .forEach((btn) => {
+        btn.classList.toggle('is-loading', !ready);
+        btn.style.setProperty('--load', `${Math.round(frac * 100)}%`);
+        if (ready) {
+          btn.removeAttribute('aria-busy');
+          btn.title = '';
+        } else {
+          btn.setAttribute('aria-busy', 'true');
+          btn.title = `Loading sprites ${done}/${total}`;
+        }
+      });
+  }
+
   private setSelection(mapId: MapId, gameMode: GameMode): void {
     this.selectedMap = mapId;
     this.selectedMode = gameMode;

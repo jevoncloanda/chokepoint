@@ -1,13 +1,60 @@
-import type { SimEvent, WeaponId } from '@chokepoint/engine';
+import { MARKSMAN_LOCK_SEC, type SimEvent, type Snapshot, type WeaponId } from '@chokepoint/engine';
+
+interface GunProfile {
+  /** High-passed transient "crack" (Hz, gain, seconds). */
+  crackHz: number;
+  crackGain: number;
+  crackDur: number;
+  /** Band-passed powder body. */
+  bodyHz: number;
+  bodyQ: number;
+  bodyGain: number;
+  bodyDur: number;
+  /** Low sine/triangle thump (start Hz). */
+  thumpHz: number;
+  thumpGain: number;
+  thumpDur: number;
+  /** Low-passed room tail. */
+  tailHz: number;
+  tailGain: number;
+  tailDur: number;
+  /** Random pitch jitter (fraction) so automatic fire doesn't machine-gun one sample. */
+  jitter: number;
+}
+
+/** Caliber-distinct layered gunshot profiles. */
+const GUNS: Record<WeaponId, GunProfile> = {
+  // Crisp 9mm: bright snap, short body, little tail
+  glock17: { crackHz: 3800, crackGain: 0.32, crackDur: 0.018, bodyHz: 1500, bodyQ: 1.1, bodyGain: 0.3, bodyDur: 0.07, thumpHz: 210, thumpGain: 0.22, thumpDur: 0.06, tailHz: 1800, tailGain: 0.07, tailDur: 0.16, jitter: 0.05 },
+  // Heavy M870 boom: dark body, big low thump, long tail
+  m870: { crackHz: 2600, crackGain: 0.3, crackDur: 0.025, bodyHz: 650, bodyQ: 0.7, bodyGain: 0.55, bodyDur: 0.2, thumpHz: 120, thumpGain: 0.62, thumpDur: 0.22, tailHz: 700, tailGain: 0.2, tailDur: 0.55, jitter: 0.03 },
+  // Light SMG chatter
+  mp5: { crackHz: 4200, crackGain: 0.22, crackDur: 0.014, bodyHz: 1900, bodyQ: 1.2, bodyGain: 0.24, bodyDur: 0.05, thumpHz: 240, thumpGain: 0.16, thumpDur: 0.045, tailHz: 2000, tailGain: 0.05, tailDur: 0.12, jitter: 0.07 },
+  // Punchy AK-47
+  ak47: { crackHz: 3000, crackGain: 0.34, crackDur: 0.02, bodyHz: 1050, bodyQ: 0.9, bodyGain: 0.44, bodyDur: 0.11, thumpHz: 150, thumpGain: 0.42, thumpDur: 0.1, tailHz: 1100, tailGain: 0.13, tailDur: 0.32, jitter: 0.05 },
+  // Sharp M24 crack: strongest transient, rolling echo
+  m24: { crackHz: 5200, crackGain: 0.5, crackDur: 0.022, bodyHz: 900, bodyQ: 0.8, bodyGain: 0.5, bodyDur: 0.14, thumpHz: 95, thumpGain: 0.5, thumpDur: 0.18, tailHz: 900, tailGain: 0.24, tailDur: 0.8, jitter: 0.02 },
+  // Rapid M249 rattle: mid body, tight decay
+  m249: { crackHz: 3300, crackGain: 0.26, crackDur: 0.016, bodyHz: 1150, bodyQ: 1.0, bodyGain: 0.36, bodyDur: 0.075, thumpHz: 160, thumpGain: 0.3, thumpDur: 0.07, tailHz: 1200, tailGain: 0.09, tailDur: 0.22, jitter: 0.08 },
+};
+
+const MASTER_GAIN = 0.42;
 
 /**
  * Zero-file procedural Web Audio synthesizer routed through a DynamicsCompressorNode limiter.
+ * Event-driven one-shots (`playEvents`) plus a per-frame `tick` for stateful cues
+ * (Marksman lock whine, Bomber proximity beeps, optional low tension pulse during waves).
  */
 export class TacticalAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
+  private tensionEnabled = true;
+
+  private lockingMarksmen = new Set<string>();
+  private bomberBeepTimer = 0;
+  private tensionTimer = 0;
 
   unlock(): void {
     if (this.ctx) {
@@ -30,13 +77,13 @@ export class TacticalAudio {
     compressor.release.value = 0.12;
 
     const gain = ctx.createGain();
-    gain.gain.value = this.muted ? 0 : 0.42;
+    gain.gain.value = this.muted ? 0 : MASTER_GAIN;
 
     gain.connect(compressor);
     compressor.connect(ctx.destination);
 
     const sampleRate = ctx.sampleRate;
-    const length = Math.floor(sampleRate * 0.5);
+    const length = Math.floor(sampleRate * 1.0);
     const buffer = ctx.createBuffer(1, length, sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < length; i++) {
@@ -51,7 +98,7 @@ export class TacticalAudio {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : MASTER_GAIN, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -59,39 +106,54 @@ export class TacticalAudio {
     return this.muted;
   }
 
+  setTensionEnabled(on: boolean): void {
+    this.tensionEnabled = on;
+  }
+
+  isTensionEnabled(): boolean {
+    return this.tensionEnabled;
+  }
+
+  private get live(): boolean {
+    return !this.muted && !!this.ctx && !!this.masterGain && this.ctx.state === 'running';
+  }
+
   playEvents(events: readonly SimEvent[], localPlayerId: string): void {
-    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    if (!this.live) return;
 
     let shotsPlayed = 0;
     let hitsPlayed = 0;
+    let lastShooter = '';
 
     for (const ev of events) {
       switch (ev.type) {
         case 'shot':
+          // Shotgun pellets arrive as several shot events from one trigger pull.
+          if (ev.weaponId === 'm870' && lastShooter === ev.playerId) break;
+          lastShooter = ev.playerId;
           if (shotsPlayed < 3) {
-            this.playGunshot(ev.weaponId, ev.playerId === localPlayerId ? 1.0 : 0.55);
+            this.playGunshot(ev.weaponId, ev.playerId === localPlayerId ? 1.0 : 0.5);
             shotsPlayed += 1;
           }
           break;
         case 'enemy_shot':
           if (shotsPlayed < 3) {
-            if (ev.kind === 'marksman') {
-              this.playGunshot('m24', 0.8);
-            } else {
-              this.playGunshot('m249', 0.5);
-            }
+            this.playGunshot(ev.kind === 'marksman' ? 'm24' : 'm249', ev.kind === 'marksman' ? 0.75 : 0.45);
             shotsPlayed += 1;
           }
+          if (ev.kind === 'marksman') this.lockingMarksmen.delete(ev.enemyId);
           break;
         case 'shield_block':
           if (hitsPlayed < 2) {
             this.playToneSweep(1650, 920, 0.08, 'triangle', 0.24);
+            this.playToneSweep(2400, 2100, 0.05, 'sine', 0.12);
             hitsPlayed += 1;
           }
           break;
         case 'enemy_hit':
           if (hitsPlayed < 2) {
-            this.playTick(1180, 0.035, 0.16);
+            this.playNoiseBurst(0.04, 900, 0.14, 'bandpass');
+            this.playTick(1180, 0.03, 0.12);
             hitsPlayed += 1;
           }
           break;
@@ -102,16 +164,13 @@ export class TacticalAudio {
           }
           break;
         case 'reload_start':
-          if (ev.playerId === localPlayerId) this.playTick(540, 0.06, 0.2);
+          if (ev.playerId === localPlayerId) this.playReloadStart(ev.weaponId);
           break;
         case 'reload_done':
-          if (ev.playerId === localPlayerId) {
-            this.playTick(760, 0.05, 0.24);
-            this.playTick(980, 0.06, 0.22, 0.055);
-          }
+          if (ev.playerId === localPlayerId) this.playReloadDone(ev.weaponId);
           break;
         case 'barricade_built':
-          this.playHammer();
+          this.playHammering(3);
           break;
         case 'barricade_damaged':
           this.playWoodCrack(0.32);
@@ -120,7 +179,8 @@ export class TacticalAudio {
           this.playWoodCrack(0.75);
           break;
         case 'container_opened':
-          this.playToneSweep(340, 680, 0.14, 'triangle', 0.28);
+          this.playClack(420, 0.22);
+          this.playToneSweep(340, 680, 0.14, 'triangle', 0.22, 0.05);
           break;
         case 'pickup':
           if (ev.playerId === localPlayerId) {
@@ -128,7 +188,7 @@ export class TacticalAudio {
           }
           break;
         case 'trap_placed':
-          this.playHammer();
+          this.playHammering(2);
           break;
         case 'explosion':
           this.playExplosion();
@@ -140,7 +200,8 @@ export class TacticalAudio {
           this.playToneSweep(320, 740, 0.24, 'triangle', 0.3);
           break;
         case 'wave_start':
-          this.playToneSweep(ev.bossKind ? 120 : 180, ev.bossKind ? 70 : 260, 0.5, 'sawtooth', 0.32);
+          if (ev.bossKind) this.playBossHorn();
+          else this.playToneSweep(180, 260, 0.5, 'sawtooth', 0.26);
           break;
         case 'wave_clear':
           this.playToneSweep(440, 660, 0.18, 'triangle', 0.25);
@@ -160,53 +221,155 @@ export class TacticalAudio {
     }
   }
 
+  /**
+   * Per-frame stateful cues. Cheap: one pass over enemies, at most a few oscillators per second.
+   */
+  tick(snap: Snapshot | null, localPlayerId: string, dtSec: number): void {
+    if (!snap) return;
+    const live = this.live;
+    const local = snap.players.find((p) => p.id === localPlayerId);
+
+    // Marksman lock-on whine: rising tone timed to the remaining lock window.
+    const lockingNow = new Set<string>();
+    let nearestBomber = Infinity;
+    for (const e of snap.enemies) {
+      if (e.kind === 'marksman' && (e.aimTimer ?? 0) > 0) {
+        lockingNow.add(e.id);
+        if (!this.lockingMarksmen.has(e.id) && live && this.lockingMarksmen.size < 2) {
+          const remaining = Math.max(0.15, MARKSMAN_LOCK_SEC - (e.aimTimer ?? 0));
+          this.playLockWhine(remaining);
+        }
+      } else if (e.kind === 'bomber' && local) {
+        const d = Math.hypot(e.x - local.x, e.y - local.y);
+        if (d < nearestBomber) nearestBomber = d;
+      }
+    }
+    this.lockingMarksmen = lockingNow;
+
+    // Bomber proximity beep: faster as it closes in (within 320 units).
+    if (nearestBomber < 320) {
+      this.bomberBeepTimer -= dtSec;
+      if (this.bomberBeepTimer <= 0) {
+        const t = nearestBomber / 320;
+        this.bomberBeepTimer = 0.09 + t * 0.5;
+        if (live) this.playToneSweep(1760, 1700, 0.045, 'square', 0.08 + (1 - t) * 0.1);
+      }
+    } else {
+      this.bomberBeepTimer = 0;
+    }
+
+    // Subtle low tension pulse during waves (toggleable).
+    if (this.tensionEnabled && snap.phase === 'wave') {
+      this.tensionTimer -= dtSec;
+      if (this.tensionTimer <= 0) {
+        const pressure = Math.min(1, snap.enemiesRemaining / 40);
+        this.tensionTimer = 1.05 - pressure * 0.35;
+        if (live) {
+          this.playToneSweep(62, 44, 0.22, 'sine', 0.1 + pressure * 0.05);
+          this.playToneSweep(58, 40, 0.18, 'sine', 0.06 + pressure * 0.03, 0.24);
+        }
+      }
+    } else {
+      this.tensionTimer = 0.4;
+    }
+  }
+
+  // ---------------------------------------------------------------- Voices
+
   private playGunshot(weaponId: WeaponId, volScale: number): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const p = GUNS[weaponId];
+    const j = 1 + (Math.random() * 2 - 1) * p.jitter;
     const now = this.ctx.currentTime;
+    const offset = Math.random() * 0.4;
 
-    const profile: Record<WeaponId, { freq: number; dur: number; bodyHz: number; gain: number }> = {
-      glock17: { freq: 1450, dur: 0.075, bodyHz: 190, gain: 0.34 },
-      m870: { freq: 780, dur: 0.19, bodyHz: 95, gain: 0.56 },
-      mp5: { freq: 1850, dur: 0.055, bodyHz: 230, gain: 0.28 },
-      ak47: { freq: 1120, dur: 0.115, bodyHz: 135, gain: 0.44 },
-      m24: { freq: 920, dur: 0.24, bodyHz: 86, gain: 0.62 },
-      m249: { freq: 1050, dur: 0.09, bodyHz: 148, gain: 0.4 },
-    };
-    const p = profile[weaponId];
-
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(p.freq, now);
-    filter.Q.value = 0.8;
-
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(p.gain * volScale, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + p.dur);
-
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + p.dur + 0.02);
-
+    // 1. Transient crack (high-pass noise)
+    this.noiseVoice(now, offset, 'highpass', p.crackHz * j, 0.7, p.crackGain * volScale, p.crackDur);
+    // 2. Powder body (band-pass noise)
+    this.noiseVoice(now, offset + 0.1, 'bandpass', p.bodyHz * j, p.bodyQ, p.bodyGain * volScale, p.bodyDur);
+    // 3. Low thump
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(p.bodyHz, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + p.dur * 0.8);
+    osc.frequency.setValueAtTime(p.thumpHz * j, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + p.thumpDur);
     const og = this.ctx.createGain();
-    og.gain.setValueAtTime(p.gain * 0.65 * volScale, now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + p.dur * 0.85);
+    og.gain.setValueAtTime(p.thumpGain * volScale, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + p.thumpDur);
     osc.connect(og);
     og.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + p.dur);
+    osc.stop(now + p.thumpDur + 0.02);
+    // 4. Room tail (low-pass noise, soft attack)
+    this.noiseVoice(now + 0.008, offset + 0.2, 'lowpass', p.tailHz, 0.5, p.tailGain * volScale, p.tailDur);
   }
 
-  private playHammer(): void {
-    this.playToneSweep(210, 85, 0.08, 'square', 0.25);
-    this.playNoiseBurst(0.06, 900, 0.22);
+  private noiseVoice(
+    start: number,
+    offset: number,
+    type: BiquadFilterType,
+    freq: number,
+    q: number,
+    gain: number,
+    dur: number
+  ): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.setValueAtTime(freq, start);
+    filter.Q.value = q;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(Math.max(0.0001, gain), start);
+    g.gain.exponentialRampToValueAtTime(0.0008, start + dur);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(start, offset);
+    src.stop(start + dur + 0.02);
+  }
+
+  /** Short metallic mechanical clack (mag catch, bolt, latch). */
+  private playClack(freq: number, gain: number, delay = 0): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + delay;
+    this.noiseVoice(t, Math.random() * 0.5, 'bandpass', freq * 4.5, 3, gain * 0.9, 0.03);
+    this.playToneSweep(freq, freq * 0.6, 0.04, 'square', gain * 0.5, delay);
+  }
+
+  private playReloadStart(weaponId: WeaponId): void {
+    if (weaponId === 'm870') {
+      // Shell pushed into tube
+      this.playClack(520, 0.2);
+      this.playClack(460, 0.18, 0.22);
+      return;
+    }
+    // Mag release + mag drop
+    this.playClack(640, 0.22);
+    this.playNoiseBurst(0.05, 700, 0.12, 'lowpass', 0.09);
+  }
+
+  private playReloadDone(weaponId: WeaponId): void {
+    if (weaponId === 'm870') {
+      // Pump: back + forward
+      this.playClack(300, 0.28);
+      this.playNoiseBurst(0.07, 1400, 0.12, 'bandpass', 0.02);
+      this.playClack(380, 0.3, 0.12);
+      return;
+    }
+    // Mag seat + bolt/slide release
+    this.playClack(420, 0.26);
+    this.playClack(820, 0.24, 0.09);
+    this.playClack(560, 0.2, 0.15);
+  }
+
+  private playHammering(strikes: number): void {
+    for (let i = 0; i < strikes; i++) {
+      const d = i * 0.13;
+      this.playToneSweep(230 - i * 12, 90, 0.07, 'square', 0.22, d);
+      this.playNoiseBurst(0.05, 1100, 0.2, 'bandpass', d);
+    }
   }
 
   private playWoodCrack(gain: number): void {
@@ -215,30 +378,70 @@ export class TacticalAudio {
   }
 
   private playExplosion(): void {
-    this.playNoiseBurst(0.42, 340, 0.85);
-    this.playToneSweep(110, 28, 0.44, 'sine', 0.7);
+    this.playNoiseBurst(0.6, 320, 0.85);
+    this.playNoiseBurst(0.12, 2600, 0.3, 'highpass');
+    this.playToneSweep(110, 26, 0.55, 'sine', 0.75);
+  }
+
+  /** Two detuned low horns through a low-pass: boss arrival. */
+  private playBossHorn(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(380, now);
+    filter.frequency.linearRampToValueAtTime(900, now + 0.4);
+    filter.frequency.linearRampToValueAtTime(300, now + 1.6);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.32, now + 0.18);
+    g.gain.setValueAtTime(0.32, now + 1.0);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.7);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    for (const f of [73.4, 74.2, 110]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f * 0.94, now);
+      osc.frequency.linearRampToValueAtTime(f, now + 0.25);
+      osc.connect(filter);
+      osc.start(now);
+      osc.stop(now + 1.75);
+    }
+  }
+
+  /** Rising whine over the Marksman's remaining lock time. */
+  private playLockWhine(dur: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(900, now);
+    osc.frequency.exponentialRampToValueAtTime(2600, now + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.07, now + dur * 0.3);
+    g.gain.exponentialRampToValueAtTime(0.12, now + dur);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.05);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + dur + 0.08);
   }
 
   private playTick(freq: number, dur: number, gain: number, delay = 0): void {
     this.playToneSweep(freq, freq * 0.85, dur, 'square', gain, delay);
   }
 
-  private playNoiseBurst(dur: number, freq: number, gain: number): void {
-    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
-    const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(freq, now);
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(gain, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + dur + 0.02);
+  private playNoiseBurst(
+    dur: number,
+    freq: number,
+    gain: number,
+    type: BiquadFilterType = 'lowpass',
+    delay = 0
+  ): void {
+    if (!this.ctx) return;
+    this.noiseVoice(this.ctx.currentTime + delay, Math.random() * 0.4, type, freq, 1, gain, dur);
   }
 
   private playToneSweep(

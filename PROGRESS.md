@@ -1,5 +1,50 @@
 # CHOKEPOINT — Implementation Progress
 
+## Gritty Sprite Art, Cutaway World Polish, Smooth Movement & Audio Overhaul (`feat/riley-art-movement-polish`)
+
+### Riley Gombart Sprite Pipeline (CC-BY 3.0)
+- **Optimizer:** `scripts/optimize-sprites.py` (Pillow, dev-time only; no runtime npm deps). Picks a frame subset, crops each animation to its union alpha bounds, downsamples ×0.45 (Lanczos), packs one horizontal strip per animation, quantises to a 256-colour palette, and auto-detects the rotation pivot (head/shoulder centroid) and barrel tip. Writes `apps/client/src/render/sprite-manifest.ts`.
+- **Size:** raw repo-root pack **14.9 MB / 463 PNGs** → **19 strips, 135 KB** in `apps/client/public/assets/pack/` (+ `ATTRIBUTION.txt`). Raw folder deleted and `/public/assets/pack/` git-ignored.
+
+| Strip | Frames (of raw) | Frame px | Used for |
+|---|---|---|---|
+| `survivor/feet_idle` · `feet_walk` · `feet_strafe_left` · `feet_strafe_right` | 1 · 6/20 · 6/20 · 6/20 | 46–68 | Feet layer, rotated to aim; walk / reversed walk / strafe picked from velocity vs aim, frame advanced by distance travelled |
+| `survivor/handgun_{idle,move,shoot,reload}` | 3/20 · 6/20 · 3/3 · 6/15 | 96–98 × 71–80 | `glock17` |
+| `survivor/shotgun_{idle,move,shoot,reload}` | 3/20 · 6/20 · 3/3 · 6/20 | 119–122 × 71–75 | `m870` |
+| `survivor/rifle_{idle,move,shoot,reload}` | 3/20 · 6/20 · 3/3 · 6/20 | 119–122 × 71–75 | `mp5`, `ak47`, `m24`, `m249` |
+| `zombie/zombie_{idle,move,attack}` | 4/17 · 6/17 · 5/9 | 91–104 × 82–110 | All enemy archetypes (scaled to radius, tinted, gear overlays) |
+
+- **Loader (`render/assets.ts`):** preloads all strips at boot; PLAY SOLO / HOST GAME show a thin non-blocking progress bar until ready. Bakes white hit-flash and per-archetype tint canvases once at load (no per-hit allocations). Any failed strip falls back to procedural art.
+- **Players (`render/actors.ts`):** soft elliptical ground shadow → squad-coloured ring + aim chevron (6 high-contrast colours) → animated feet → torso (idle/move/shoot recoil frames/reload frames timed to `reloadTimer`) with a recoil kick → nameplate pill with squad tab + HP bar drawn above all bodies. Tracers, muzzle flash and ejected brass are anchored to each sprite's measured barrel tip.
+- **Enemies:** zombie idle/move/attack frames (`attack` when in reach of a player or barricade, or while Spitter/Marksman aim), grounded shadow, smoothed facing. Archetypes: `brute` bruised tint + bulk + shoulder slabs; `spitter` acid tint + glowing mouth; `shielder` heavy front ballistic shield with viewport slit; `marksman` dark hood + optic + two-pass crisp laser with a lock dot; `bomber` vest with blinking charge light; `juggernaut` / `breacher` armoured shoulder plates, helmet, rotary cannon / breach ram shield, animated boss aura ring.
+
+### Camera & Cutaway World (`render/canvas-renderer.ts`, `render/map-chunks.ts`)
+- **Zoom:** 1.6× at 1280×720 (scales 0.9–1.35 with height), 1.2× at 844×390. Camera is locked to the rendered player with a smoothed aim look-ahead (84 / 58 units); world origin snapped to device pixels.
+- **Seams fixed:** chunks bake a 2 px bleed of real neighbouring world and are drawn overlapping, so no anti-aliased grid lines appear at fractional zoom. All textures are world-space hashed, so chunks agree texel for texel.
+- **Surfaces:** organic olive-sage grass (soft patches + batched blade tufts + grit, no stripes), weathered asphalt (worn patches, oil stains, hairline cracks, aggregate), concrete sidewalk slabs with joints and raised curbs, staggered wood planks, tiled foyers / linoleum / outbuilding tiles.
+- **Interior dressing (render-only, engine geometry untouched):** rugs, beds, shelving, L-counters, desks with chairs, Precinct bunks inside barred cells, armory/evidence racks, lobby seal. Counters and crates redrawn on their real collision rects. Cars and cruisers have windshields, roof bevels, head/tail lights, mirrors, lightbars and cast shadows. Walls, crates, barricades (skewed nailed planks), barrels, wire and benches share top-left → bottom-right shadows.
+- **Wave decals (`render/decals.ts`):** 320-slot ring buffer of brass, scorch marks, blood, acid splats (from vanished acid globs) and explosion craters, cleared on `wave_clear`.
+
+### Smooth Movement, Wall Sliding & Gun Feel
+- **Root causes of "bad movement":** (1) the local player was only advanced when the 20 Hz input timer fired, so it visibly stepped at 20 Hz; (2) prediction ignored weapon weight, stim and dash, so every M249 / stim / dash move rubber-banded on reconcile; (3) remote entities lerped prev→curr from receive time, so timer jitter showed as stutter; (4) aim was re-derived from the stale server position in the input pump.
+- **Engine (`packages/engine/src/movement.ts`):** shared `applyPlayerLocomotion` with fixed blend constants (accel 0.78/tick, decel 0.84/tick, so ~95% speed in 2 ticks and a crisp stop), speed cap, axis-separated sub-stepped `moveCircleWithSlide` (wall sliding, circle-vs-rect corner bevel, no dash tunnelling), velocity bleed into walls and NaN guards. `stepSimulation` uses it, still deterministic.
+- **Client (`render/interp.ts`):** prediction runs the same engine function (weapon weight, stim, dash). The local player is rendered by lerping between the last two predicted ticks, and reconciliation error becomes a decaying visual offset (no snaps under 120 u). Remote players and enemies use a 10-snapshot tick-timeline buffer rendered 1.6 ticks behind with angle interpolation.
+- **Aim:** resolved every frame against this frame's camera (zoom + look-ahead, DPR-correct CSS pixels). The e2e test asserts the cursor straight right of / below the drawn player gives aim 0 / π/2 within 0.06 rad.
+- **Feel:** per-weapon recoil kick on the torso; capped (6 px) micro screen-shake on local fire, local hits and nearby explosions. Toggle it under HUD **FX → SHAKE** (persisted).
+
+### Audio (`audio/synth.ts`) & Worker
+- `DynamicsCompressorNode` limiter kept. Gunshots are four layers (transient crack, powder body, low thump, room tail) with per-caliber profiles (crisp 9mm, M870 boom, punchy AK, sharp M24 crack with long tail, M249 rattle) plus pitch jitter. Shotgun pellets play once per trigger pull.
+- New cues: mechanical reload clacks (mag out/in, slide or pump), 2–3 strike barricade hammering, Marksman lock whine timed to the remaining lock, Bomber proximity beep that speeds up as it closes (<320 u), Boss arrival horn, and a subtle tension pulse during waves (HUD **FX → PULSE** toggle, persisted).
+- **`GET /api/turn` guard:** `Origin` (or `Referer` when Origin is absent) must be `https://chokepoint.jevoncl.com`, `https://*.workers.dev`, `http://localhost:*`, `http://127.0.0.1:*`, or the Worker's own origin. Anything else, including missing headers, gets `403`. This deters hotlinking; it does not authenticate, since non-browser clients can spoof headers.
+
+### Verification Results
+- `npm run typecheck`: **PASS** (engine, client, worker).
+- `npm test` (Vitest `--reporter=dot`): **19 / 19 passed**: the 14 existing tests plus 5 new movement tests (accel/stop crispness, diagonal wall slide keeps >60 u of parallel motion, off-centre doorway entry glides past the jamb, dash-spam in 8 directions from every spawn on both maps never overlaps walls/cover or NaNs, non-finite input sanitised).
+- `npm run build`: **PASS**. `apps/client/dist`: **25 files, 326.5 KB** total (JS 179.8 kB / 55.9 kB gzip, CSS 13.2 kB, sprites 135 KB).
+- Purity & renderer audits: **`ENGINE_PURE_OK`**, **`RENDERER_CLEAN_OK`**.
+- `npm run test:e2e` (Playwright Chromium, `list` reporter, no screenshots): **2 / 2 passed**, 1280×720 Precinct and 844×390 Safehouse. Both check that all sprite strips load from `./assets/pack/` with 200 and zero failures, the loading bar clears, aim is 1:1 under zoom, the FX popover causes no overflow, and there are zero 404s, zero `console.error`, zero `pageerror` and zero overflow.
+- Frame probe (headless Chromium, 1280×720, walking): avg frame 16.64 ms, p95 16.7 ms; local player screen position stays within ±1 px per frame while the camera follows; sprites ready ~140 ms after load.
+
 ## Pre-Playtest Content, Co-op UX & Visual Polish Pass (`feat/arsenal-bosses-coop-polish`)
 
 ### Expanded Arsenal (`packages/engine/src/combat.ts`)

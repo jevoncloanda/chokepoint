@@ -14,6 +14,8 @@ import {
 export interface HudCallbacks {
   onToggleReady: () => void;
   onToggleMute: () => boolean;
+  onToggleShake: () => boolean;
+  onToggleTension: () => boolean;
   onExitToLobby: () => void;
 }
 
@@ -36,6 +38,8 @@ export class HudView {
   private readyBtn: HTMLButtonElement;
   private netBadge: HTMLElement;
   private muteBtn: HTMLButtonElement;
+  private shakeBtn: HTMLButtonElement;
+  private tensionBtn: HTMLButtonElement;
   private bossBarWrap: HTMLElement;
   private bossNameEl: HTMLElement;
   private bossFillEl: HTMLElement;
@@ -62,6 +66,11 @@ export class HudView {
         <div class="hud-right-tools">
           <span class="room-badge" data-testid="hud-net-badge">SOLO</span>
           <button type="button" class="hud-btn" data-testid="btn-mute">SFX ON</button>
+          <button type="button" class="hud-btn" data-testid="btn-fx" aria-expanded="false">FX</button>
+          <div class="fx-panel" data-testid="fx-panel" hidden>
+            <button type="button" class="hud-btn" data-testid="btn-shake">SHAKE ON</button>
+            <button type="button" class="hud-btn" data-testid="btn-tension">PULSE ON</button>
+          </div>
           <button type="button" class="hud-btn" data-testid="btn-exit">EXIT</button>
         </div>
       </div>
@@ -108,12 +117,32 @@ export class HudView {
       const muted = callbacks.onToggleMute();
       this.muteBtn.textContent = muted ? 'SFX OFF' : 'SFX ON';
     });
+    const fxBtn = this.el.querySelector('[data-testid="btn-fx"]') as HTMLButtonElement;
+    const fxPanel = this.el.querySelector('[data-testid="fx-panel"]') as HTMLElement;
+    this.shakeBtn = this.el.querySelector('[data-testid="btn-shake"]') as HTMLButtonElement;
+    this.tensionBtn = this.el.querySelector('[data-testid="btn-tension"]') as HTMLButtonElement;
+    fxBtn.addEventListener('click', () => {
+      fxPanel.hidden = !fxPanel.hidden;
+      fxBtn.setAttribute('aria-expanded', String(!fxPanel.hidden));
+    });
+    this.shakeBtn.addEventListener('click', () => {
+      this.setFxState(callbacks.onToggleShake(), null);
+    });
+    this.tensionBtn.addEventListener('click', () => {
+      this.setFxState(null, callbacks.onToggleTension());
+    });
     this.el.querySelector('[data-testid="btn-exit"]')?.addEventListener('click', () => {
       callbacks.onExitToLobby();
     });
     this.el.querySelector('[data-testid="btn-gameover-lobby"]')?.addEventListener('click', () => {
       callbacks.onExitToLobby();
     });
+  }
+
+  /** Reflect screen-shake / tension-pulse settings (null leaves that toggle unchanged). */
+  setFxState(shake: boolean | null, tension: boolean | null): void {
+    if (shake !== null) this.shakeBtn.textContent = shake ? 'SHAKE ON' : 'SHAKE OFF';
+    if (tension !== null) this.tensionBtn.textContent = tension ? 'PULSE ON' : 'PULSE OFF';
   }
 
   show(telemetry: NetTelemetry): void {

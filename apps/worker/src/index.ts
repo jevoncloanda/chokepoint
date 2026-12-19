@@ -60,11 +60,52 @@ async function handleTurnRequest(env: Env): Promise<Response> {
   }
 }
 
+/** Exact production origin allowed to mint TURN credentials. */
+const PROD_ORIGIN = 'https://chokepoint.jevoncl.com';
+
+/**
+ * True when `candidate` (an Origin or Referer value) belongs to an allowed site:
+ * the production domain, any *.workers.dev deployment/preview, localhost / 127.0.0.1 on any
+ * port, or the same host that is serving this Worker (custom preview domains).
+ */
+export function isAllowedOrigin(candidate: string | null, requestUrl: URL): boolean {
+  if (!candidate) return false;
+  let u: URL;
+  try {
+    u = new URL(candidate);
+  } catch {
+    return false;
+  }
+  if (u.origin === PROD_ORIGIN) return true;
+  if (u.protocol === 'https:' && (u.hostname === 'workers.dev' || u.hostname.endsWith('.workers.dev'))) return true;
+  if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
+  return u.origin === requestUrl.origin;
+}
+
+/**
+ * Lightweight anti-scrape guard for GET /api/turn so the TURN allowance can't be farmed by
+ * third-party pages. Browsers always attach Origin and/or Referer to our same-origin fetch;
+ * a missing or foreign value gets 403. (Headers are spoofable by non-browser clients, so this
+ * deters hotlinking rather than authenticating.)
+ */
+export function isTurnRequestAllowed(request: Request): boolean {
+  const url = new URL(request.url);
+  const origin = request.headers.get('origin');
+  if (origin && origin !== 'null') return isAllowedOrigin(origin, url);
+  return isAllowedOrigin(request.headers.get('referer'), url);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/turn' && request.method === 'GET') {
+      if (!isTurnRequestAllowed(request)) {
+        return new Response(JSON.stringify({ error: 'forbidden' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      }
       return handleTurnRequest(env);
     }
 

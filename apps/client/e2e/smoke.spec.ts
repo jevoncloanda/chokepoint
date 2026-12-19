@@ -71,8 +71,10 @@ async function runSoloSmokeFlow(
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
   page.on('pageerror', (err) => pageErrors.push(String(err)));
+  const spriteResponses: Array<{ url: string; status: number }> = [];
   page.on('response', (res) => {
     if (res.status() === 404) notFoundUrls.push(res.url());
+    if (res.url().includes('/assets/pack/')) spriteResponses.push({ url: res.url(), status: res.status() });
   });
 
   await page.setViewportSize(viewport);
@@ -81,6 +83,26 @@ async function runSoloSmokeFlow(
   // 1. Lobby renders with zero overflow and map/mode selectors
   await expect(page.getByTestId('lobby-screen')).toBeVisible();
   await assertNoOverflow(page);
+
+  // 1b. Riley Gombart sprite strips preload via relative ./assets/pack/ paths, all 200, none failed
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __chokepointDebug?: { getSpriteStatus: () => { ready: boolean } } })
+            .__chokepointDebug?.getSpriteStatus().ready ?? false
+      )
+    )
+    .toBe(true);
+  const spriteStatus = await page.evaluate(
+    () =>
+      (window as unknown as { __chokepointDebug: { getSpriteStatus: () => { failed: number; total: number } } })
+        .__chokepointDebug.getSpriteStatus()
+  );
+  expect(spriteStatus.failed).toBe(0);
+  expect(spriteResponses.length).toBeGreaterThanOrEqual(spriteStatus.total);
+  expect(spriteResponses.every((r) => r.status === 200)).toBe(true);
+  await expect(page.getByTestId('btn-solo')).not.toHaveClass(/is-loading/);
 
   if (mapId === 'precinct') {
     await page.getByTestId('map-precinct').click();
@@ -101,6 +123,37 @@ async function runSoloSmokeFlow(
   const startX = startSnap.players[0].x;
   const startY = startSnap.players[0].y;
   const startMag = startSnap.players[0].sidearm.mag;
+
+  // 2b. Aim is 1:1 with the cursor under camera zoom + look-ahead: cursor straight right of the
+  //     drawn player => aim angle ~0; straight below => ~PI/2.
+  const screenPos = async () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __chokepointDebug: { getLocalScreenPos: () => { x: number; y: number } | null } })
+          .__chokepointDebug.getLocalScreenPos()
+    );
+  const aimAngle = async () =>
+    page.evaluate(
+      () => (window as unknown as { __chokepointDebug: { getAimAngle: () => number } }).__chokepointDebug.getAimAngle()
+    );
+  for (const [dx, dy, expected] of [
+    [160, 0, 0],
+    [0, 120, Math.PI / 2],
+  ] as const) {
+    for (let i = 0; i < 4; i++) {
+      const sp = (await screenPos())!;
+      await page.mouse.move(sp.x + dx, sp.y + dy);
+      await page.waitForTimeout(120);
+    }
+    expect(Math.abs((await aimAngle()) - expected)).toBeLessThan(0.06);
+  }
+
+  // 2c. FX popover opens without introducing overflow
+  await page.getByTestId('btn-fx').click();
+  await expect(page.getByTestId('fx-panel')).toBeVisible();
+  await assertNoOverflow(page);
+  await page.getByTestId('btn-fx').click();
+  await expect(page.getByTestId('fx-panel')).toBeHidden();
 
   // 3. Aim & shoot with mouse click
   await page.mouse.move(viewport.width * 0.65, viewport.height * 0.4);
