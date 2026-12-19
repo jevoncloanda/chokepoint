@@ -1,5 +1,5 @@
 import { getActiveWeaponSlot, WEAPONS } from './combat.js';
-import { DEFAULT_MAP, dist, isInsideCompound, raycastWalls } from './map.js';
+import { dist, getMapById, isInsideCompound, raycastWalls } from './map.js';
 import {
   BARRICADE_COST,
   createNeutralInput,
@@ -23,7 +23,6 @@ function steerToward(
   let nx = dx / d;
   let ny = dy / d;
 
-  // Simple wall lookahead so bots glide around corners cleanly
   const hit = raycastWalls(fromX, fromY, fromX + nx * 46, fromY + ny * 46, map);
   if (hit.hit) {
     const lx = -ny;
@@ -53,7 +52,6 @@ function moveToCompoundPoint(
   const goalInCompound = isInsideCompound(goalX, goalY, map);
 
   if (inCompound !== goalInCompound) {
-    // Route via nearest doorway
     let bestDoor = map.doorways[0];
     let bestD = Infinity;
     for (const d of map.doorways) {
@@ -75,15 +73,11 @@ function moveToCompoundPoint(
   return steerToward(player.x, player.y, goalX, goalY, map);
 }
 
-/**
- * Deterministic headless tactical bot controller for 1-6 players.
- * - Prep: scavenges nearby weapon/supply crates outside, swaps weapon, returns to compound, builds barricades, readies up.
- * - Wave: revives downed teammates, uses medkits, shoots nearest threats, repairs barricades when safe.
- */
 export function computeBotInputs(
   state: GameState,
-  map: MapDef = DEFAULT_MAP
+  mapArg?: MapDef
 ): Record<string, PlayerInput> {
+  const map = mapArg ?? getMapById(state.mapId);
   const result: Record<string, PlayerInput> = {};
 
   for (let idx = 0; idx < state.playerOrder.length; idx++) {
@@ -98,22 +92,26 @@ export function computeBotInputs(
       continue;
     }
 
-    // Use medkit if injured
-    if (p.status === 'alive' && p.hp < 55 && p.utility === 'medkit' && p.utilityCount > 0) {
-      input.useUtility = state.tick % 2 === 0;
+    // Use medkit if injured, or stim when in combat during a wave
+    if (p.status === 'alive' && p.utilityCount > 0) {
+      if (p.utility === 'medkit' && p.hp < 55) {
+        input.useUtility = state.tick % 2 === 0;
+      } else if (p.utility === 'stim' && state.phase === 'wave' && p.stimTimer <= 0 && state.enemies.length >= 4) {
+        input.useUtility = state.tick % 2 === 0;
+      }
     }
 
-    // Switch to primary if we have one with ammo
-    if (
-      p.status === 'alive' &&
-      p.primary &&
-      p.activeSlot === 'sidearm' &&
-      (p.primary.mag > 0 || p.ammo > 0)
-    ) {
-      input.swap = state.tick % 2 === 0;
+    // Switch to primary when it has ammo, or fall back to unlimited sidearm when primary is dry
+    if (p.status === 'alive' && p.primary) {
+      const primaryHasAmmo = p.primary.mag > 0 || p.ammo > 0;
+      if (p.activeSlot === 'sidearm' && primaryHasAmmo) {
+        input.swap = state.tick % 2 === 0;
+      } else if (p.activeSlot === 'primary' && !primaryHasAmmo) {
+        input.swap = state.tick % 2 === 0;
+      }
     }
 
-    // Reload if empty or low between fights
+    // Reload if empty
     const activeSlot = getActiveWeaponSlot(p);
     const activeDef = WEAPONS[activeSlot.weaponId];
     if (activeSlot.mag === 0 && (activeDef.unlimitedReserve || p.ammo > 0)) {

@@ -1,4 +1,4 @@
-import { createNeutralInput, type PlayerInput } from '@chokepoint/engine';
+import { createNeutralInput, type GamePhase, type PlayerInput } from '@chokepoint/engine';
 
 export interface TouchInputState {
   moveX: number;
@@ -149,7 +149,7 @@ export class InputManager {
     return this.lastAimAngle;
   }
 
-  sampleInput(aimAngle: number): PlayerInput {
+  sampleInput(aimAngle: number, phase: GamePhase = 'prep'): PlayerInput {
     const inp = createNeutralInput(this.seq++);
 
     let kx = 0;
@@ -178,9 +178,19 @@ export class InputManager {
       this.keys.has('Digit2') ||
       this.touch.swap ||
       this.pendingSwapPulse;
+
+    // F triggers Early-Ready during Prep (and Utility during Wave); RMB / 3 / C always use Utility
+    const isPrep = phase === 'prep';
+    inp.ready =
+      (isPrep && this.keys.has('KeyF')) ||
+      this.keys.has('KeyG') ||
+      this.pendingReadyToggle;
     inp.useUtility =
-      this.keys.has('KeyF') || this.rightMouseDown || this.touch.useUtility;
-    inp.ready = this.keys.has('KeyG') || this.pendingReadyToggle;
+      (!isPrep && this.keys.has('KeyF')) ||
+      this.keys.has('KeyC') ||
+      this.keys.has('Digit3') ||
+      this.rightMouseDown ||
+      this.touch.useUtility;
 
     this.pendingReadyToggle = false;
     this.pendingSwapPulse = false;

@@ -1,12 +1,14 @@
 import {
   createGameState,
   createSnapshot,
-  DEFAULT_MAP,
   DT,
+  getMapById,
   restoreCheckpoint,
   serializeCheckpoint,
   stepSimulation,
+  type GameMode,
   type GameState,
+  type MapId,
   type PlayerInput,
   type SimEvent,
   type Snapshot,
@@ -36,10 +38,12 @@ export class LocalSoloTransport implements NetTransport {
 
   async connect(options: NetConnectOptions): Promise<void> {
     const name = options.playerName.trim() || 'Operator';
+    const mapId: MapId = options.mapId ?? 'safehouse';
+    const gameMode: GameMode = options.gameMode ?? 'standard';
+
     if (options.resumeCheckpointJson) {
       try {
-        const restored = restoreCheckpoint(options.resumeCheckpointJson, DEFAULT_MAP);
-        // Re-bind first slot to localPlayerId if needed
+        const restored = restoreCheckpoint(options.resumeCheckpointJson);
         const firstId = restored.playerOrder[0];
         if (firstId && firstId !== this.localPlayerId) {
           const p = restored.players[firstId];
@@ -53,12 +57,16 @@ export class LocalSoloTransport implements NetTransport {
       } catch {
         this.state = createGameState({
           seed: (Date.now() & 0xffffffff) >>> 0,
+          mapId,
+          mode: gameMode,
           players: [{ id: this.localPlayerId, name }],
         });
       }
     } else {
       this.state = createGameState({
         seed: (Date.now() & 0xffffffff) >>> 0,
+        mapId,
+        mode: gameMode,
         players: [{ id: this.localPlayerId, name }],
       });
     }
@@ -68,6 +76,9 @@ export class LocalSoloTransport implements NetTransport {
       roomCode: 'SOLO',
       members: [{ id: this.localPlayerId, name, isHost: true }],
       started: true,
+      mapId: this.state.mapId,
+      gameMode: this.state.mode,
+      pingMs: 0,
       statusText: 'Solo Offline Simulation (20 Hz)',
     });
 
@@ -107,7 +118,8 @@ export class LocalSoloTransport implements NetTransport {
 
   private tick(): void {
     if (!this.state) return;
-    const events = stepSimulation(this.state, this.inputsByPlayer, DEFAULT_MAP);
+    const map = getMapById(this.state.mapId);
+    const events = stepSimulation(this.state, this.inputsByPlayer, map);
     if (events.some((e) => e.type === 'wave_clear')) {
       saveCheckpointLocal(serializeCheckpoint(this.state));
     }

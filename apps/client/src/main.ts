@@ -1,4 +1,4 @@
-import { DEFAULT_MAP, DT, type Snapshot } from '@chokepoint/engine';
+import { DEFAULT_MAP, DT, getMapById, type GameMode, type MapId, type Snapshot } from '@chokepoint/engine';
 import { TacticalAudio } from './audio/synth';
 import { LocalSoloTransport } from './net/local-solo';
 import { loadCheckpointLocal, type NetTransport } from './net/transport';
@@ -7,7 +7,7 @@ import { TrysteroPeerTransport } from './net/trystero-peer';
 import { CutawayRenderer } from './render/canvas-renderer';
 import { SnapshotInterpolator } from './render/interp';
 import './style.css';
-import { HudView } from './ui/hud';
+import { HudView, type NetTelemetry } from './ui/hud';
 import { InputManager } from './ui/input';
 import { LobbyView } from './ui/lobby';
 import { TouchControlsView } from './ui/touch';
@@ -36,7 +36,12 @@ class ChokepointApp {
   private unsubs: Array<() => void> = [];
   private inputTimer: number | null = null;
   private inMatch = false;
-  private currentRoomCode = '';
+  private telemetry: NetTelemetry = {
+    mode: 'solo',
+    roomCode: 'SOLO',
+    peerCount: 1,
+    pingMs: 0,
+  };
   private lastFrameMs = performance.now();
   private lastAimAngle = -Math.PI / 2;
 
@@ -67,9 +72,14 @@ class ChokepointApp {
     this.touch = new TouchControlsView(appEl, this.input.touch, unlockAudio);
 
     this.lobby = new LobbyView(appEl, {
-      onPlaySolo: (name, resume) => void this.startSolo(name, resume),
-      onHostGame: (name, password, resume) => void this.startHost(name, password, resume),
+      onPlaySolo: (name, mapId, gameMode, resume) =>
+        void this.startSolo(name, mapId, gameMode, resume),
+      onHostGame: (name, password, mapId, gameMode, resume) =>
+        void this.startHost(name, password, mapId, gameMode, resume),
       onJoinGame: (name, roomCode, password) => void this.startPeer(name, roomCode, password),
+      onRoomConfigChange: (mapId, gameMode) => {
+        this.transport?.setRoomConfig?.(mapId, gameMode);
+      },
       onStartHostedMatch: () => this.transport?.startMatch?.(),
       onCancelLobby: () => this.leaveSession(),
     });
@@ -102,11 +112,22 @@ class ChokepointApp {
 
     this.unsubs.push(
       transport.onLobbyUpdate((update) => {
-        this.currentRoomCode = update.roomCode;
+        this.telemetry = {
+          mode: update.mode,
+          roomCode: update.roomCode,
+          peerCount: Math.max(1, update.members.length),
+          pingMs: update.pingMs ?? null,
+        };
+        if (update.mapId) {
+          this.renderer.setMap(update.mapId);
+        }
         if (update.started) {
-          this.enterMatchUI(update.roomCode);
+          this.enterMatchUI();
         } else {
           this.lobby.showWaiting(update);
+        }
+        if (this.inMatch) {
+          this.hud.updateTelemetry(this.telemetry);
         }
       })
     );
@@ -114,9 +135,13 @@ class ChokepointApp {
     this.unsubs.push(
       transport.onSnapshot((snap) => {
         if (!this.inMatch) {
-          this.enterMatchUI(this.currentRoomCode);
+          this.enterMatchUI();
         }
-        this.interpolator.pushSnapshot(snap, transport.localPlayerId, performance.now(), DEFAULT_MAP);
+        const map = getMapById(snap.mapId);
+        this.renderer.setMap(snap.mapId);
+        this.telemetry.peerCount = Math.max(1, snap.players.length);
+        this.hud.updateTelemetry(this.telemetry);
+        this.interpolator.pushSnapshot(snap, transport.localPlayerId, performance.now(), map);
       })
     );
 
@@ -127,23 +152,29 @@ class ChokepointApp {
       })
     );
 
-    // Send sampled player input at fixed 20 Hz matching simulation rate
     this.inputTimer = window.setInterval(() => this.pumpInput(), DT * 1000);
   }
 
-  private enterMatchUI(roomCode: string): void {
+  private enterMatchUI(): void {
     this.inMatch = true;
     this.lobby.hide();
-    this.hud.show(roomCode);
+    this.hud.show(this.telemetry);
     this.touch.setVisible(true);
   }
 
-  private async startSolo(playerName: string, resumeCheckpoint: boolean): Promise<void> {
+  private async startSolo(
+    playerName: string,
+    mapId: MapId,
+    gameMode: GameMode,
+    resumeCheckpoint: boolean
+  ): Promise<void> {
     this.audio.unlock();
     const transport = new LocalSoloTransport();
     await this.attachTransport(transport);
     await transport.connect({
       playerName,
+      mapId,
+      gameMode,
       resumeCheckpointJson: resumeCheckpoint ? loadCheckpointLocal() : null,
     });
   }
@@ -151,6 +182,8 @@ class ChokepointApp {
   private async startHost(
     playerName: string,
     password: string,
+    mapId: MapId,
+    gameMode: GameMode,
     resumeCheckpoint: boolean
   ): Promise<void> {
     this.audio.unlock();
@@ -159,6 +192,8 @@ class ChokepointApp {
     await transport.connect({
       playerName,
       password,
+      mapId,
+      gameMode,
       resumeCheckpointJson: resumeCheckpoint ? loadCheckpointLocal() : null,
     });
   }
@@ -198,6 +233,7 @@ class ChokepointApp {
     if (!this.transport || !this.inMatch) return;
     const snap = this.interpolator.getLatestSnapshot();
     const localPlayer = snap?.players.find((p) => p.id === this.transport?.localPlayerId);
+    const map = getMapById(snap?.mapId);
 
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -207,8 +243,8 @@ class ChokepointApp {
       );
     }
 
-    const sampled = this.input.sampleInput(this.lastAimAngle);
-    this.interpolator.recordLocalInput(sampled, localPlayer, DEFAULT_MAP);
+    const sampled = this.input.sampleInput(this.lastAimAngle, snap?.phase ?? 'prep');
+    this.interpolator.recordLocalInput(sampled, localPlayer, map);
     this.transport.sendInput(sampled);
   }
 

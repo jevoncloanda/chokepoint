@@ -1,5 +1,6 @@
-import { applyDamageToPlayer } from './combat.js';
+import { applyDamageToPlayer, killEnemyAtIndex } from './combat.js';
 import {
+  circleIntersectsRect,
   clamp,
   dist,
   distSq,
@@ -9,12 +10,16 @@ import {
 } from './map.js';
 import { Rng } from './rng.js';
 import {
+  BREACHER_CHARGE_SEC,
+  BREACHER_TELEGRAPH_SEC,
   DoorwayBarricadeState,
   EnemyKind,
   EnemyState,
   GameState,
   MapDef,
+  MARKSMAN_LOCK_SEC,
   MAX_ACTIVE_ENEMIES,
+  PLAYER_RADIUS,
   PlayerState,
   SimEvent,
 } from './types.js';
@@ -28,6 +33,7 @@ export interface EnemyArchetypeConfig {
   barricadeDamage: number;
   attackIntervalSec: number;
   range: number;
+  isBoss?: boolean;
 }
 
 export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
@@ -61,6 +67,58 @@ export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
     attackIntervalSec: 2.0,
     range: 360,
   },
+  shielder: {
+    kind: 'shielder',
+    hp: 135,
+    speed: 112,
+    radius: 18,
+    meleeDamage: 16,
+    barricadeDamage: 22,
+    attackIntervalSec: 0.95,
+    range: 38,
+  },
+  marksman: {
+    kind: 'marksman',
+    hp: 72,
+    speed: 120,
+    radius: 15,
+    meleeDamage: 10,
+    barricadeDamage: 12,
+    attackIntervalSec: 2.3,
+    range: 640,
+  },
+  bomber: {
+    kind: 'bomber',
+    hp: 58,
+    speed: 206,
+    radius: 15,
+    meleeDamage: 30,
+    barricadeDamage: 28,
+    attackIntervalSec: 0.6,
+    range: 34,
+  },
+  juggernaut: {
+    kind: 'juggernaut',
+    hp: 780,
+    speed: 88,
+    radius: 28,
+    meleeDamage: 32,
+    barricadeDamage: 72,
+    attackIntervalSec: 2.3,
+    range: 520,
+    isBoss: true,
+  },
+  breacher: {
+    kind: 'breacher',
+    hp: 1020,
+    speed: 104,
+    radius: 30,
+    meleeDamage: 36,
+    barricadeDamage: 95,
+    attackIntervalSec: 1.2,
+    range: 560,
+    isBoss: true,
+  },
 };
 
 /**
@@ -79,6 +137,19 @@ export function computeSpawnInterval(wave: number, playerCount: number): number 
   return clamp(raw, 0.22, 1.2);
 }
 
+export function getBossKindForWave(wave: number): EnemyKind | null {
+  if (wave === 10) return 'juggernaut';
+  if (wave === 15) return 'breacher';
+  return null;
+}
+
+/**
+ * Staggered tactical enemy unlocks across Waves 1-15:
+ * - W1-3: swarmer, spitter, brute
+ * - W4+: unlocks shielder
+ * - W5+: unlocks marksman
+ * - W6+: unlocks bomber
+ */
 export function chooseEnemyKind(wave: number, rng: Rng): EnemyKind {
   const roll = rng.next();
   if (wave === 1) {
@@ -86,11 +157,82 @@ export function chooseEnemyKind(wave: number, rng: Rng): EnemyKind {
     if (roll < 0.88) return 'spitter';
     return 'brute';
   }
-  const bruteChance = Math.min(0.28, 0.14 + wave * 0.025);
-  const spitterChance = Math.min(0.28, 0.18 + wave * 0.02);
-  if (roll < bruteChance) return 'brute';
-  if (roll < bruteChance + spitterChance) return 'spitter';
+  if (wave <= 3) {
+    const bruteChance = 0.16 + wave * 0.02;
+    const spitterChance = 0.2;
+    if (roll < bruteChance) return 'brute';
+    if (roll < bruteChance + spitterChance) return 'spitter';
+    return 'swarmer';
+  }
+  if (wave === 4) {
+    if (roll < 0.18) return 'shielder';
+    if (roll < 0.36) return 'brute';
+    if (roll < 0.56) return 'spitter';
+    return 'swarmer';
+  }
+  if (wave === 5) {
+    if (roll < 0.16) return 'marksman';
+    if (roll < 0.32) return 'shielder';
+    if (roll < 0.48) return 'brute';
+    if (roll < 0.65) return 'spitter';
+    return 'swarmer';
+  }
+  // Wave 6+: full tactical mix
+  if (roll < 0.15) return 'bomber';
+  if (roll < 0.3) return 'marksman';
+  if (roll < 0.46) return 'shielder';
+  if (roll < 0.62) return 'brute';
+  if (roll < 0.76) return 'spitter';
   return 'swarmer';
+}
+
+export function spawnSpecificEnemy(
+  state: GameState,
+  kind: EnemyKind,
+  map: MapDef,
+  rng: Rng,
+  overridePos?: { x: number; y: number }
+): EnemyState | null {
+  if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return null;
+
+  const spawn = overridePos ?? rng.pick(map.enemySpawns);
+  const cfg = ENEMY_CONFIGS[kind];
+  const waveHpScale = cfg.isBoss
+    ? 1 + (clamp(state.playerOrder.length, 1, 6) - 1) * 0.42
+    : 1 + (state.wave - 1) * 0.12;
+
+  const pos = overridePos
+    ? { x: overridePos.x, y: overridePos.y }
+    : {
+        x: spawn.x + rng.range(-24, 24),
+        y: spawn.y + rng.range(-24, 24),
+      };
+  resolveEntityCollisions(pos, cfg.radius, map, state.barricades, true);
+
+  const maxHp = Math.round(cfg.hp * waveHpScale);
+  const enemy: EnemyState = {
+    id: `enemy_${state.nextEntitySeq++}`,
+    kind,
+    isBoss: cfg.isBoss ? true : undefined,
+    x: pos.x,
+    y: pos.y,
+    vx: 0,
+    vy: 0,
+    angle: 0,
+    hp: maxHp,
+    maxHp,
+    radius: cfg.radius,
+    speed: cfg.speed * (cfg.isBoss ? 1 : 1 + Math.min(0.24, (state.wave - 1) * 0.025)),
+    attackCooldown: 0.45,
+    slowTimer: 0,
+    aimTimer: kind === 'marksman' ? 0 : undefined,
+    chargeCooldown: kind === 'breacher' ? 2.4 : undefined,
+    burstRemaining: kind === 'juggernaut' ? 0 : undefined,
+    burstCooldown: kind === 'juggernaut' ? 0 : undefined,
+  };
+
+  state.enemies.push(enemy);
+  return enemy;
 }
 
 export function spawnWaveEnemy(
@@ -101,37 +243,12 @@ export function spawnWaveEnemy(
   if (state.enemiesRemainingToSpawn <= 0) return null;
   if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return null;
 
-  const spawn = rng.pick(map.enemySpawns);
   const kind = chooseEnemyKind(state.wave, rng);
-  const cfg = ENEMY_CONFIGS[kind];
-  const waveHpScale = 1 + (state.wave - 1) * 0.14;
-
-  const pos = {
-    x: spawn.x + rng.range(-24, 24),
-    y: spawn.y + rng.range(-24, 24),
-  };
-  resolveEntityCollisions(pos, cfg.radius, map, state.barricades, true);
-
-  const maxHp = Math.round(cfg.hp * waveHpScale);
-  const enemy: EnemyState = {
-    id: `enemy_${state.nextEntitySeq++}`,
-    kind,
-    x: pos.x,
-    y: pos.y,
-    vx: 0,
-    vy: 0,
-    angle: 0,
-    hp: maxHp,
-    maxHp,
-    radius: cfg.radius,
-    speed: cfg.speed * (1 + Math.min(0.25, (state.wave - 1) * 0.03)),
-    attackCooldown: 0.4,
-    slowTimer: 0,
-  };
-
-  state.enemies.push(enemy);
-  state.enemiesRemainingToSpawn -= 1;
-  return enemy;
+  const spawned = spawnSpecificEnemy(state, kind, map, rng);
+  if (spawned) {
+    state.enemiesRemainingToSpawn -= 1;
+  }
+  return spawned;
 }
 
 function findNearestTargetPlayer(
@@ -141,7 +258,6 @@ function findNearestTargetPlayer(
 ): PlayerState | null {
   let best: PlayerState | null = null;
   let bestD2 = Infinity;
-  // Prefer alive players over downed players
   for (const pid of state.playerOrder) {
     const p = state.players[pid];
     if (!p || p.status !== 'alive') continue;
@@ -181,7 +297,6 @@ function findNearestDoorway(
   for (const b of barricades) {
     const cx = b.x + b.w * 0.5;
     const cy = b.y + b.h * 0.5;
-    // Slight preference for open doorways if close, so hordes exploit breaches
     const d = dist(x, y, cx, cy) + (b.hp > 0 ? 110 : 0);
     if (d < bestScore) {
       bestScore = d;
@@ -198,20 +313,108 @@ export function updateEnemies(
   events: SimEvent[]
 ): void {
   const enemies = state.enemies;
-  const count = enemies.length;
 
-  for (let i = 0; i < count; i++) {
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    if (i >= enemies.length) continue;
     const e = enemies[i];
     const cfg = ENEMY_CONFIGS[e.kind];
 
     if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
     if (e.slowTimer > 0) e.slowTimer = Math.max(0, e.slowTimer - dt);
+    if (e.chargeCooldown && e.chargeCooldown > 0) {
+      e.chargeCooldown = Math.max(0, e.chargeCooldown - dt);
+    }
 
     const target = findNearestTargetPlayer(state, e.x, e.y);
     if (!target) {
       e.vx = 0;
       e.vy = 0;
+      if (e.kind === 'marksman') {
+        e.aimTimer = 0;
+        e.aimTargetX = undefined;
+        e.aimTargetY = undefined;
+      }
       continue;
+    }
+
+    // ===== BREACHER BOSS TELEGRAPH & ARMORED CHARGE =====
+    if (e.kind === 'breacher') {
+      if ((e.telegraphTimer ?? 0) > 0) {
+        e.telegraphTimer = Math.max(0, (e.telegraphTimer ?? 0) - dt);
+        e.vx = 0;
+        e.vy = 0;
+        if (e.telegraphTimer <= 0) {
+          e.chargeTimer = BREACHER_CHARGE_SEC;
+        }
+        continue;
+      }
+
+      if ((e.chargeTimer ?? 0) > 0) {
+        e.chargeTimer = Math.max(0, (e.chargeTimer ?? 0) - dt);
+        const cx = e.chargeDirX ?? Math.cos(e.angle);
+        const cy = e.chargeDirY ?? Math.sin(e.angle);
+        const chargeSpeed = 460;
+        e.vx = cx * chargeSpeed;
+        e.vy = cy * chargeSpeed;
+        e.angle = Math.atan2(cy, cx);
+
+        const nextPos = { x: e.x + e.vx * dt, y: e.y + e.vy * dt };
+
+        // Smash straight through any barricade in the charge lane
+        for (const b of state.barricades) {
+          if (b.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, b)) {
+            b.hp = 0;
+            events.push({
+              type: 'barricade_broken',
+              barricadeId: b.id,
+              x: b.x + b.w * 0.5,
+              y: b.y + b.h * 0.5,
+            });
+          }
+        }
+
+        // Resolve walls & cover (barricades already smashed)
+        const wallCheck = raycastWalls(e.x, e.y, nextPos.x, nextPos.y, map);
+        resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true);
+        e.x = nextPos.x;
+        e.y = nextPos.y;
+        if (wallCheck.hit) {
+          e.chargeTimer = 0;
+        }
+
+        // Damage players struck during charge
+        if (e.attackCooldown <= 0) {
+          for (const pid of state.playerOrder) {
+            const p = state.players[pid];
+            if (!p || p.status === 'dead') continue;
+            if (dist(e.x, e.y, p.x, p.y) <= e.radius + PLAYER_RADIUS + 10) {
+              applyDamageToPlayer(p, 34, events);
+              e.attackCooldown = 0.45;
+              break;
+            }
+          }
+        }
+
+        if ((e.chargeTimer ?? 0) <= 0) {
+          e.chargeCooldown = 4.0;
+        }
+        continue;
+      }
+
+      // Initiate Breacher telegraph when within range
+      const dTarget = dist(e.x, e.y, target.x, target.y);
+      if (dTarget <= cfg.range && dTarget > 90 && (e.chargeCooldown ?? 0) <= 0) {
+        const dx = target.x - e.x;
+        const dy = target.y - e.y;
+        const len = Math.hypot(dx, dy) || 1;
+        e.chargeDirX = dx / len;
+        e.chargeDirY = dy / len;
+        e.angle = Math.atan2(e.chargeDirY, e.chargeDirX);
+        e.telegraphTimer = BREACHER_TELEGRAPH_SEC;
+        e.vx = 0;
+        e.vy = 0;
+        continue;
+      }
     }
 
     const enemyInCompound = isInsideCompound(e.x, e.y, map);
@@ -221,7 +424,6 @@ export function updateEnemies(
     let goalY = target.y;
     let blockingBarricade: DoorwayBarricadeState | null = null;
 
-    // Route through nearest compound doorway when crossing perimeter
     if (enemyInCompound !== targetInCompound && state.barricades.length > 0) {
       const door = findNearestDoorway(e.x, e.y, state.barricades);
       const doorCx = door.x + door.w * 0.5;
@@ -234,8 +436,15 @@ export function updateEnemies(
         goalX = doorCx;
         goalY = doorCy;
       }
+    } else if (enemyInCompound && targetInCompound) {
+      // If separated by an interior room divider, route through central hallway corridor
+      if (raycastWalls(e.x, e.y, target.x, target.y, map).hit) {
+        const hubX = map.compoundBounds.x + map.compoundBounds.w * 0.5;
+        const hubY = map.compoundBounds.y + map.compoundBounds.h * 0.5;
+        goalX = hubX;
+        goalY = hubY;
+      }
     } else if (!enemyInCompound) {
-      // Also check if an intact barricade is directly in front of the enemy
       for (const b of state.barricades) {
         if (b.hp > 0 && distToBarricade(e.x, e.y, b) <= e.radius + 22) {
           blockingBarricade = b;
@@ -246,8 +455,19 @@ export function updateEnemies(
 
     const distToPlayer = dist(e.x, e.y, target.x, target.y);
 
+    // ===== BOMBER CONTACT DETONATION =====
+    if (e.kind === 'bomber' && distToPlayer <= e.radius + PLAYER_RADIUS + 12) {
+      killEnemyAtIndex(state, i, e.id, events);
+      continue;
+    }
+
     // 1. Bash blocking barricade
     if (blockingBarricade) {
+      if (e.kind === 'marksman') {
+        e.aimTimer = 0;
+        e.aimTargetX = undefined;
+        e.aimTargetY = undefined;
+      }
       const bx = blockingBarricade.x + blockingBarricade.w * 0.5;
       const by = blockingBarricade.y + blockingBarricade.h * 0.5;
       e.angle = Math.atan2(by - e.y, bx - e.x);
@@ -275,7 +495,102 @@ export function updateEnemies(
       continue;
     }
 
-    // 2. Spitter ranged acid attack when in range and LOS is clear
+    // 2. Marksman sightline laser lock (~1.1s, strictly respects solid wall LOS)
+    if (e.kind === 'marksman') {
+      const los = raycastWalls(e.x, e.y, target.x, target.y, map);
+      if (!los.hit && distToPlayer <= cfg.range && distToPlayer > 95) {
+        e.angle = Math.atan2(target.y - e.y, target.x - e.x);
+        e.vx = 0;
+        e.vy = 0;
+        const maxRayX = e.x + Math.cos(e.angle) * cfg.range;
+        const maxRayY = e.y + Math.sin(e.angle) * cfg.range;
+        const rayClip = raycastWalls(e.x, e.y, maxRayX, maxRayY, map);
+        e.aimTargetX = rayClip.x;
+        e.aimTargetY = rayClip.y;
+
+        if (e.attackCooldown <= 0) {
+          e.aimTimer = (e.aimTimer ?? 0) + dt;
+          if (e.aimTimer >= MARKSMAN_LOCK_SEC) {
+            e.aimTimer = 0;
+            e.attackCooldown = cfg.attackIntervalSec;
+            const shotLos = raycastWalls(e.x, e.y, target.x, target.y, map);
+            const sx = e.x + Math.cos(e.angle) * (e.radius + 4);
+            const sy = e.y + Math.sin(e.angle) * (e.radius + 4);
+            events.push({
+              type: 'enemy_shot',
+              enemyId: e.id,
+              kind: 'marksman',
+              x1: sx,
+              y1: sy,
+              x2: shotLos.hit ? shotLos.x : target.x,
+              y2: shotLos.hit ? shotLos.y : target.y,
+            });
+            if (!shotLos.hit) {
+              applyDamageToPlayer(target, 36, events);
+            }
+          }
+        }
+        continue;
+      } else {
+        e.aimTimer = 0;
+        e.aimTargetX = undefined;
+        e.aimTargetY = undefined;
+      }
+    }
+
+    // 3. Juggernaut Boss sustained burst fire while advancing
+    if (e.kind === 'juggernaut') {
+      const los = raycastWalls(e.x, e.y, target.x, target.y, map);
+      if (!los.hit && distToPlayer <= cfg.range && distToPlayer > 85) {
+        e.angle = Math.atan2(target.y - e.y, target.x - e.x);
+        if ((e.burstRemaining ?? 0) <= 0 && e.attackCooldown <= 0) {
+          e.burstRemaining = 5;
+          e.burstCooldown = 0;
+        }
+        if ((e.burstRemaining ?? 0) > 0) {
+          e.burstCooldown = Math.max(0, (e.burstCooldown ?? 0) - dt);
+          if (e.burstCooldown <= 0) {
+            e.burstRemaining = (e.burstRemaining ?? 1) - 1;
+            e.burstCooldown = 0.14;
+            const spread = ((state.tick + e.burstRemaining) % 3 - 1) * 0.055;
+            const shotAngle = e.angle + spread;
+            const speed = 460;
+            const sx = e.x + Math.cos(shotAngle) * (e.radius + 6);
+            const sy = e.y + Math.sin(shotAngle) * (e.radius + 6);
+            state.projectiles.push({
+              id: `proj_${state.nextEntitySeq++}`,
+              kind: 'jugg_round',
+              ownerId: e.id,
+              x: sx,
+              y: sy,
+              vx: Math.cos(shotAngle) * speed,
+              vy: Math.sin(shotAngle) * speed,
+              radius: 5,
+              damage: 13,
+              ttl: 1.35,
+            });
+            events.push({
+              type: 'enemy_shot',
+              enemyId: e.id,
+              kind: 'juggernaut',
+              x1: sx,
+              y1: sy,
+              x2: sx + Math.cos(shotAngle) * 70,
+              y2: sy + Math.sin(shotAngle) * 70,
+            });
+            if (e.burstRemaining <= 0) {
+              e.attackCooldown = cfg.attackIntervalSec;
+            }
+          }
+          // Hold ground while firing burst
+          e.vx = 0;
+          e.vy = 0;
+          continue;
+        }
+      }
+    }
+
+    // 4. Spitter ranged acid attack
     if (e.kind === 'spitter' && distToPlayer <= cfg.range && distToPlayer > 70) {
       const los = raycastWalls(e.x, e.y, target.x, target.y, map);
       if (!los.hit) {
@@ -302,8 +617,8 @@ export function updateEnemies(
       }
     }
 
-    // 3. Melee attack on player
-    if (distToPlayer <= e.radius + 16 + 10) {
+    // 5. Melee attack on player
+    if (distToPlayer <= e.radius + PLAYER_RADIUS + 10) {
       e.angle = Math.atan2(target.y - e.y, target.x - e.x);
       e.vx = 0;
       e.vy = 0;
@@ -314,18 +629,16 @@ export function updateEnemies(
       continue;
     }
 
-    // 4. Steer toward goal with simple obstacle whisker + separation
+    // 6. Steer toward goal with wall whisker + enemy soft separation
     const dx = goalX - e.x;
     const dy = goalY - e.y;
     const len = Math.hypot(dx, dy);
     let dirX = len > 1e-4 ? dx / len : 0;
     let dirY = len > 1e-4 ? dy / len : 0;
 
-    // Lookahead obstacle avoidance against walls
     const lookDist = e.radius + 32;
     const aheadHit = raycastWalls(e.x, e.y, e.x + dirX * lookDist, e.y + dirY * lookDist, map);
     if (aheadHit.hit) {
-      // Pick clearer side tangent
       const leftX = -dirY;
       const leftY = dirX;
       const rightX = dirY;
@@ -341,9 +654,9 @@ export function updateEnemies(
       }
     }
 
-    // Soft separation from nearby enemies
     let sepX = 0;
     let sepY = 0;
+    const count = enemies.length;
     for (let j = 0; j < count; j++) {
       if (i === j) continue;
       const other = enemies[j];
@@ -370,7 +683,12 @@ export function updateEnemies(
     const effSpeed = e.slowTimer > 0 ? e.speed * 0.6 : e.speed;
     e.vx = dirX * effSpeed;
     e.vy = dirY * effSpeed;
-    e.angle = Math.atan2(dirY, dirX);
+    // Shielder keeps frontal shield facing target player while advancing
+    if (e.kind === 'shielder') {
+      e.angle = Math.atan2(target.y - e.y, target.x - e.x);
+    } else {
+      e.angle = Math.atan2(dirY, dirX);
+    }
 
     const nextPos = { x: e.x + e.vx * dt, y: e.y + e.vy * dt };
     resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true);

@@ -2,14 +2,16 @@ import {
   addPlayerToState,
   createGameState,
   createSnapshot,
-  DEFAULT_MAP,
   DT,
+  getMapById,
   MAX_PLAYERS,
   removePlayerFromState,
   restoreCheckpoint,
   serializeCheckpoint,
   stepSimulation,
+  type GameMode,
   type GameState,
+  type MapId,
   type PlayerInput,
   type SimEvent,
   type Snapshot,
@@ -37,6 +39,8 @@ export class TrysteroHostTransport implements NetTransport {
 
   private room: Room | null = null;
   private roomCode = '';
+  private mapId: MapId = 'safehouse';
+  private gameMode: GameMode = 'standard';
   private members = new Map<string, LobbyMember>();
   private state: GameState | null = null;
   private started = false;
@@ -56,6 +60,18 @@ export class TrysteroHostTransport implements NetTransport {
     const hostName = options.playerName.trim() || 'Host';
     this.roomCode = (options.roomCode?.trim().toUpperCase() || generateRoomCode()).slice(0, 8);
     this.resumeCheckpointJson = options.resumeCheckpointJson ?? null;
+    this.mapId = options.mapId ?? 'safehouse';
+    this.gameMode = options.gameMode ?? 'standard';
+
+    if (this.resumeCheckpointJson) {
+      try {
+        const parsed = JSON.parse(this.resumeCheckpointJson) as { mapId?: MapId; mode?: GameMode };
+        if (parsed.mapId === 'precinct' || parsed.mapId === 'safehouse') this.mapId = parsed.mapId;
+        if (parsed.mode === 'marathon' || parsed.mode === 'standard') this.gameMode = parsed.mode;
+      } catch {
+        // ignore invalid checkpoint preview
+      }
+    }
 
     this.members.clear();
     this.members.set(this.localPlayerId, {
@@ -102,7 +118,7 @@ export class TrysteroHostTransport implements NetTransport {
 
       this.members.set(peerId, { id: peerId, name, isHost: false });
       if (this.state) {
-        addPlayerToState(this.state, peerId, name, DEFAULT_MAP);
+        addPlayerToState(this.state, peerId, name, getMapById(this.state.mapId));
         const snap = createSnapshot(this.state);
         void this.sendSnapAction?.(JSON.stringify(snap), peerId);
       }
@@ -141,6 +157,13 @@ export class TrysteroHostTransport implements NetTransport {
     this.broadcastLobby(`Room ${this.roomCode} ready — share link or Start Match`);
   }
 
+  setRoomConfig(mapId: MapId, gameMode: GameMode): void {
+    if (this.started) return;
+    this.mapId = mapId;
+    this.gameMode = gameMode;
+    this.broadcastLobby(`Room ${this.roomCode} · ${this.members.size}/${MAX_PLAYERS} connected`);
+  }
+
   startMatch(): void {
     if (this.started) return;
     this.started = true;
@@ -148,8 +171,7 @@ export class TrysteroHostTransport implements NetTransport {
     const memberList = Array.from(this.members.values());
     if (this.resumeCheckpointJson) {
       try {
-        const restored = restoreCheckpoint(this.resumeCheckpointJson, DEFAULT_MAP);
-        // Ensure host & currently connected lobby members exist in state
+        const restored = restoreCheckpoint(this.resumeCheckpointJson);
         for (let i = 0; i < memberList.length; i++) {
           const m = memberList[i];
           if (!restored.players[m.id]) {
@@ -162,20 +184,26 @@ export class TrysteroHostTransport implements NetTransport {
               restored.players[m.id] = p;
               restored.playerOrder[i] = m.id;
             } else {
-              addPlayerToState(restored, m.id, m.name, DEFAULT_MAP);
+              addPlayerToState(restored, m.id, m.name, getMapById(restored.mapId));
             }
           }
         }
         this.state = restored;
+        this.mapId = restored.mapId;
+        this.gameMode = restored.mode;
       } catch {
         this.state = createGameState({
           seed: (Date.now() & 0xffffffff) >>> 0,
+          mapId: this.mapId,
+          mode: this.gameMode,
           players: memberList.map((m) => ({ id: m.id, name: m.name })),
         });
       }
     } else {
       this.state = createGameState({
         seed: (Date.now() & 0xffffffff) >>> 0,
+        mapId: this.mapId,
+        mode: this.gameMode,
         players: memberList.map((m) => ({ id: m.id, name: m.name })),
       });
     }
@@ -190,7 +218,6 @@ export class TrysteroHostTransport implements NetTransport {
   }
 
   sendInput(input: PlayerInput): void {
-    // Route host's own inputs through the exact same queue as remote peers
     this.inputsByPlayer[this.localPlayerId] = input;
   }
 
@@ -224,7 +251,8 @@ export class TrysteroHostTransport implements NetTransport {
 
   private tick(): void {
     if (!this.state) return;
-    const events = stepSimulation(this.state, this.inputsByPlayer, DEFAULT_MAP);
+    const map = getMapById(this.state.mapId);
+    const events = stepSimulation(this.state, this.inputsByPlayer, map);
 
     if (events.some((e) => e.type === 'wave_clear')) {
       saveCheckpointLocal(serializeCheckpoint(this.state));
@@ -246,6 +274,9 @@ export class TrysteroHostTransport implements NetTransport {
       roomCode: this.roomCode,
       members: Array.from(this.members.values()),
       started: this.started,
+      mapId: this.mapId,
+      gameMode: this.gameMode,
+      pingMs: 0,
       statusText,
     };
     for (const cb of this.lobbyListeners) cb(update);

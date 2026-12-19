@@ -1,6 +1,8 @@
 import {
   computeSpawnInterval,
   computeWaveEnemyTotal,
+  getBossKindForWave,
+  spawnSpecificEnemy,
   spawnWaveEnemy,
   updateEnemies,
 } from './ai.js';
@@ -8,10 +10,12 @@ import {
   applyDamageToPlayer,
   createWeaponSlot,
   fireWeapon,
+  getActiveWeaponSlot,
   startReload,
   triggerExplosion,
   updateReload,
   usePlayerUtility,
+  WEAPONS,
 } from './combat.js';
 import { processPlayerInteract, updateBarbedWire } from './fortify.js';
 import { processAutoPickups, spawnContainersForPrep } from './loot.js';
@@ -19,21 +23,24 @@ import {
   clamp,
   createInitialBarricades,
   createInitialTraps,
-  DEFAULT_MAP,
   distSq,
+  getMapById,
   isInsideCompound,
   raycastWalls,
   resolveEntityCollisions,
 } from './map.js';
-import { createRng } from './rng.js';
+import { createRng, Rng } from './rng.js';
 import {
   CheckpointData,
   DASH_COOLDOWN_SEC,
   DASH_DURATION_SEC,
   DASH_SPEED,
   DT,
+  GameMode,
   GameState,
   MapDef,
+  MapId,
+  MARATHON_MAX_WAVE,
   MAX_PLAYERS,
   PLAYER_DOWNED_SPEED,
   PLAYER_MAX_HP,
@@ -44,11 +51,14 @@ import {
   PREP_DURATION_SEC,
   SimEvent,
   Snapshot,
+  STANDARD_MAX_WAVE,
 } from './types.js';
 
 export interface CreateGameOptions {
   seed?: number;
   players: Array<{ id: string; name: string }>;
+  mapId?: MapId;
+  mode?: GameMode;
   map?: MapDef;
   friendlyFire?: boolean;
 }
@@ -84,6 +94,7 @@ export function createPlayerState(
     salvage: 30,
     fireCooldown: 0,
     reloadTimer: 0,
+    stimTimer: 0,
     dashTimer: 0,
     dashCooldown: 0,
     dashDirX: 0,
@@ -103,7 +114,10 @@ export function createPlayerState(
 }
 
 export function createGameState(options: CreateGameOptions): GameState {
-  const map = options.map ?? DEFAULT_MAP;
+  const map = options.map ?? getMapById(options.mapId);
+  const mapId: MapId = options.mapId ?? map.id;
+  const mode: GameMode = options.mode ?? 'standard';
+  const targetWaves = mode === 'marathon' ? MARATHON_MAX_WAVE : STANDARD_MAX_WAVE;
   const seed = (options.seed ?? 1337) >>> 0;
   const rng = createRng(seed);
 
@@ -120,6 +134,9 @@ export function createGameState(options: CreateGameOptions): GameState {
   const state: GameState = {
     seed,
     rngState: rng.getState(),
+    mapId,
+    mode,
+    targetWaves,
     tick: 0,
     phase: 'prep',
     wave: 1,
@@ -147,12 +164,13 @@ export function addPlayerToState(
   state: GameState,
   id: string,
   name: string,
-  map: MapDef = DEFAULT_MAP
+  map?: MapDef
 ): PlayerState | null {
   if (state.players[id]) return state.players[id];
   if (state.playerOrder.length >= MAX_PLAYERS) return null;
+  const resolvedMap = map ?? getMapById(state.mapId);
   const idx = state.playerOrder.length;
-  const player = createPlayerState(id, name, idx, map);
+  const player = createPlayerState(id, name, idx, resolvedMap);
   state.players[id] = player;
   state.playerOrder.push(id);
   return player;
@@ -186,7 +204,7 @@ function updateProjectiles(
       const hitY = wallHit.hit ? wallHit.y : nextY;
       state.projectiles.splice(i, 1);
       if (proj.kind === 'frag') {
-        triggerExplosion(state, hitX, hitY, 165, proj.damage, proj.ownerId, events);
+        triggerExplosion(state, hitX, hitY, 165, proj.damage, proj.ownerId, events, false);
       }
       continue;
     }
@@ -194,7 +212,7 @@ function updateProjectiles(
     proj.x = nextX;
     proj.y = nextY;
 
-    if (proj.kind === 'acid') {
+    if (proj.kind === 'acid' || proj.kind === 'jugg_round') {
       let consumed = false;
       for (const pid of state.playerOrder) {
         const p = state.players[pid];
@@ -213,17 +231,29 @@ function updateProjectiles(
   }
 }
 
-function startWavePhase(state: GameState, events: SimEvent[]): void {
+function startWavePhase(state: GameState, map: MapDef, rng: Rng, events: SimEvent[]): void {
   state.phase = 'wave';
   state.phaseTimer = 0;
   const total = computeWaveEnemyTotal(state.wave, state.playerOrder.length);
+  const bossKind = getBossKindForWave(state.wave);
+
   state.enemiesRemainingToSpawn = total;
   state.spawnTimer = 0.25;
   for (const pid of state.playerOrder) {
     const p = state.players[pid];
     if (p) p.ready = false;
   }
-  events.push({ type: 'wave_start', wave: state.wave, totalEnemies: total });
+
+  if (bossKind) {
+    spawnSpecificEnemy(state, bossKind, map, rng);
+  }
+
+  events.push({
+    type: 'wave_start',
+    wave: state.wave,
+    totalEnemies: total + (bossKind ? 1 : 0),
+    bossKind: bossKind ?? undefined,
+  });
 }
 
 function transitionToNextPrep(
@@ -234,6 +264,14 @@ function transitionToNextPrep(
   const clearedWave = state.wave;
   events.push({ type: 'wave_clear', wave: clearedWave });
 
+  if (clearedWave >= state.targetWaves) {
+    state.phase = 'victory';
+    state.enemiesRemainingToSpawn = 0;
+    state.projectiles = [];
+    events.push({ type: 'victory', wave: clearedWave, mode: state.mode });
+    return;
+  }
+
   state.wave += 1;
   state.phase = 'prep';
   state.phaseTimer = PREP_DURATION_SEC;
@@ -243,7 +281,6 @@ function transitionToNextPrep(
 
   spawnContainersForPrep(state, map);
 
-  // Restore downed players and respawn dead players at 50% HP inside compound
   for (let i = 0; i < state.playerOrder.length; i++) {
     const p = state.players[state.playerOrder[i]];
     if (!p) continue;
@@ -274,11 +311,12 @@ function transitionToNextPrep(
 export function stepSimulation(
   state: GameState,
   inputsByPlayer: Record<string, PlayerInput | undefined>,
-  map: MapDef = DEFAULT_MAP
+  map?: MapDef
 ): SimEvent[] {
   const events: SimEvent[] = [];
-  if (state.phase === 'gameover') return events;
+  if (state.phase === 'gameover' || state.phase === 'victory') return events;
 
+  const resolvedMap = map ?? getMapById(state.mapId);
   const rng = createRng(state.rngState);
   state.tick += 1;
 
@@ -308,6 +346,7 @@ export function stepSimulation(
     if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - DT);
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - DT);
     if (p.dashTimer > 0) p.dashTimer = Math.max(0, p.dashTimer - DT);
+    if (p.stimTimer > 0) p.stimTimer = Math.max(0, p.stimTimer - DT);
 
     if (p.status === 'dead') {
       p.vx = 0;
@@ -320,7 +359,6 @@ export function stepSimulation(
       continue;
     }
 
-    // Downed bleedout timer
     if (p.status === 'downed') {
       if (!p.reviverId) {
         p.bleedoutTimer = Math.max(0, p.bleedoutTimer - DT);
@@ -335,7 +373,6 @@ export function stepSimulation(
       }
     }
 
-    // Edge-triggered actions
     const justSwap = swap && !p.prevSwap;
     const justUseUtility = useUtility && !p.prevUseUtility;
     const justReady = ready && !p.prevReady;
@@ -361,7 +398,6 @@ export function stepSimulation(
       p.ready = !p.ready;
     }
 
-    // Movement & Dash
     let mx = moveX;
     let my = moveY;
     const mag = Math.hypot(mx, my);
@@ -386,36 +422,36 @@ export function stepSimulation(
     if (p.dashTimer > 0 && p.status === 'alive') {
       p.vx = p.dashDirX * DASH_SPEED;
       p.vy = p.dashDirY * DASH_SPEED;
+    } else if (p.status === 'downed') {
+      p.vx = mx * PLAYER_DOWNED_SPEED;
+      p.vy = my * PLAYER_DOWNED_SPEED;
     } else {
-      const speed = p.status === 'downed' ? PLAYER_DOWNED_SPEED : PLAYER_SPEED;
+      const weaponWeight = WEAPONS[getActiveWeaponSlot(p).weaponId].moveSpeedMul;
+      const stimMul = p.stimTimer > 0 ? 1.32 : 1.0;
+      const speed = PLAYER_SPEED * weaponWeight * stimMul;
       p.vx = mx * speed;
       p.vy = my * speed;
     }
 
     const pos = { x: p.x + p.vx * DT, y: p.y + p.vy * DT };
-    // Players can pass through compound barricades (blockedByBarricades = false)
-    resolveEntityCollisions(pos, PLAYER_RADIUS, map, state.barricades, false);
+    resolveEntityCollisions(pos, PLAYER_RADIUS, resolvedMap, state.barricades, false);
     p.x = pos.x;
     p.y = pos.y;
 
-    // Auto-pickups (Salvage & Ammo)
     processAutoPickups(state, p, events);
+    processPlayerInteract(state, p, interact, justInteract, resolvedMap, DT, rng, events);
 
-    // Contextual Interact (revive, container, floor weapon/utility, barricade, trap, supply bench)
-    processPlayerInteract(state, p, interact, justInteract, map, DT, rng, events);
-
-    // Reloading & Firing
     updateReload(p, DT, events);
     if (reload) {
       startReload(p, events);
     }
     if (fire && p.interactTargetKind === null) {
-      fireWeapon(state, p, map, rng, events);
+      fireWeapon(state, p, resolvedMap, rng, events);
     }
   }
 
   // 2. Update projectiles & barbed wire
-  updateProjectiles(state, map, DT, events);
+  updateProjectiles(state, resolvedMap, DT, events);
   updateBarbedWire(state, DT, events);
 
   // 3. Phase logic
@@ -428,27 +464,25 @@ export function stepSimulation(
       const p = state.players[pid];
       if (!p || p.status !== 'alive') continue;
       livingCount += 1;
-      if (p.ready && isInsideCompound(p.x, p.y, map)) {
+      if (p.ready && isInsideCompound(p.x, p.y, resolvedMap)) {
         readyInsideCount += 1;
       }
     }
 
     if (state.phaseTimer <= 0 || (livingCount > 0 && readyInsideCount === livingCount)) {
-      startWavePhase(state, events);
+      startWavePhase(state, resolvedMap, rng, events);
     }
   } else if (state.phase === 'wave') {
-    // Spawn enemies up to cap
     if (state.enemiesRemainingToSpawn > 0) {
       state.spawnTimer -= DT;
       if (state.spawnTimer <= 0) {
-        spawnWaveEnemy(state, map, rng);
+        spawnWaveEnemy(state, resolvedMap, rng);
         state.spawnTimer = computeSpawnInterval(state.wave, state.playerOrder.length);
       }
     }
 
-    updateEnemies(state, map, DT, events);
+    updateEnemies(state, resolvedMap, DT, events);
 
-    // Check defeat / wave clear
     let aliveCount = 0;
     let downedCount = 0;
     for (const pid of state.playerOrder) {
@@ -462,7 +496,7 @@ export function stepSimulation(
       state.phase = 'gameover';
       events.push({ type: 'game_over', wave: state.wave });
     } else if (state.enemiesRemainingToSpawn <= 0 && state.enemies.length === 0) {
-      transitionToNextPrep(state, map, events);
+      transitionToNextPrep(state, resolvedMap, events);
     }
   }
 
@@ -473,6 +507,9 @@ export function stepSimulation(
 export function createSnapshot(state: GameState): Snapshot {
   return {
     tick: state.tick,
+    mapId: state.mapId,
+    mode: state.mode,
+    targetWaves: state.targetWaves,
     phase: state.phase,
     wave: state.wave,
     phaseTimer: Math.round(state.phaseTimer * 10) / 10,
@@ -500,6 +537,8 @@ export function serializeCheckpoint(state: GameState): string {
     version: 1,
     seed: state.seed,
     rngState: state.rngState,
+    mapId: state.mapId,
+    mode: state.mode,
     wave: state.wave,
     totalKills: state.totalKills,
     players: state.playerOrder
@@ -525,17 +564,23 @@ export function serializeCheckpoint(state: GameState): string {
 
 export function restoreCheckpoint(
   raw: string | CheckpointData,
-  map: MapDef = DEFAULT_MAP
+  map?: MapDef
 ): GameState {
   const data: CheckpointData = typeof raw === 'string' ? (JSON.parse(raw) as CheckpointData) : raw;
   if (!data || data.version !== 1 || !Array.isArray(data.players) || data.players.length === 0) {
     throw new Error('Invalid checkpoint payload');
   }
 
+  const mapId: MapId = data.mapId === 'precinct' ? 'precinct' : 'safehouse';
+  const mode: GameMode = data.mode === 'marathon' ? 'marathon' : 'standard';
+  const resolvedMap = map ?? getMapById(mapId);
+
   const state = createGameState({
     seed: data.seed,
+    mapId,
+    mode,
     players: data.players.map((p) => ({ id: p.id, name: p.name })),
-    map,
+    map: resolvedMap,
   });
 
   state.rngState = data.rngState >>> 0;

@@ -1,34 +1,56 @@
 # CHOKEPOINT — Implementation Progress
 
-## Phases 1 & 2 Complete (Monorepo Foundation, Pure 1–6 Player Co-op Engine, PC+Mobile Canvas Client, Host-as-Server Netcode)
+## Pre-Playtest Content, Co-op UX & Visual Polish Pass (`feat/arsenal-bosses-coop-polish`)
 
-### Architecture Summary
-- **Monorepo (`npm` workspaces):** `packages/engine`, `apps/client`, `apps/worker` + root `wrangler.jsonc` (`chokepoint.jevoncl.com`), `SPEC.md`, and `AGENTS.md`.
-- **Pure Co-op Engine (`packages/engine/`):**
-  - 100% pure ES2022 TypeScript (`types: []`, zero DOM/Canvas/Audio/Network/`Math.random()`/`Date.now()`).
-  - Deterministic `mulberry32` PRNG (`src/rng.ts`) and fixed `20 Hz` (`DT = 1/20`) simulation loop (`src/sim.ts`).
-  - `3200×2800` neighborhood cutaway map (`src/map.ts`) with a central multi-room Safehouse Compound (`200`-wide barricadable doorways `>= 180`, indoor cover clearance `>= 140 >= 90`), parked cars, sidewalks, asphalt streets, and 4 lootable perimeter outbuildings.
-  - Combat & 4-Slot Simple Inventory (`src/combat.ts`): `Glock 17` sidearm (unlimited reserve, usable while downed), `M870` shotgun, `MP5` SMG, `AK-47` rifle, `Field Medkit` & `Frag Grenade` utilities, downed bleed-out (`30s`) & teammate revive (`3.0s` to `40% HP`), friendly fire OFF by default.
-  - Scavenge & Fortify (`src/loot.ts`, `src/fortify.ts`): `1.0s` hold loot containers, auto-pickup Salvage/Ammo, explicit interact Weapon/Utility swap, `15 Salvage` doorway barricades, `20 Salvage` Barbed Wire (40% slow + chip damage), `25 Salvage` shootable Explosive Barrels, and Compound Supply Benches.
-  - Wave AI & Scaling (`src/ai.ts`, `src/bot.ts`): Prep & Scavenge (`45s` or all-ready inside compound) → Wave Siege with `Swarmer`, `Brute`, and `Spitter` archetypes, 1–6 player scaling with `<= 70` active enemy cap, wave-start JSON checkpoints (`serializeCheckpoint` / `restoreCheckpoint`), and a deterministic 1–6 player headless bot.
-- **Playable PC + Mobile Landscape Client (`apps/client/`):**
-  - Thin `NetTransport` boundary (`src/net/transport.ts`) with `LocalSoloTransport`, `TrysteroHostTransport` (`trystero/nostr`, 4-letter `?room=XXXX` codes, optional password, max 6 players, `./api/turn` ICE fetch with STUN fallback, `localStorage` wave checkpoints, host inputs routed through `inputsByPlayer`), and `TrysteroPeerTransport`.
-  - *Door Kickers*-inspired muted daylight cutaway Canvas renderer (`src/render/map-chunks.ts`, `src/render/canvas-renderer.ts`) using baked `512×512` static map chunks, zero `shadowBlur`, 60 FPS snapshot interpolation + `lastProcessedSeq` local movement prediction (`src/render/interp.ts`), tracers, explosions, and top-right minimap.
-  - Zero-file procedural Web Audio synthesizer routed through a `DynamicsCompressorNode` limiter (`src/audio/synth.ts`) with HUD mute toggle.
-  - Gunmetal + amber zero-scroll Lobby, single-row tactical HUD, floating dual-stick Mobile Landscape touch layer (`>= 70%` outer-ring auto-fire, contextual `USE`, `DASH` radial cooldown, `RELOAD`/`SWAP`/`UTIL`), and portrait rotate guard with dismiss toggle.
-- **Cloudflare Worker (`apps/worker/src/index.ts`):**
-  - Serves `apps/client/dist` static assets (`not_found_handling: "single-page-application"`, `run_worker_first: ["/api/*"]`).
-  - Implements `GET /api/turn` minting short-lived Cloudflare Realtime TURN credentials (with clean public Cloudflare STUN fallback when secrets are unset).
+### Expanded Arsenal (`packages/engine/src/combat.ts`)
+| ID | Name | Slot | Damage | Mag | Special |
+|---|---|---|---|---|---|
+| `glock17` | Glock 17 | Sidearm | 24 | 15 (∞ reserve) | Usable while downed |
+| `m870` | M870 | Primary | 20 × 6 | 6 | Buckshot cone spread |
+| `mp5` | MP5 | Primary | 22 | 30 | Rapid automatic SMG |
+| `ak47` | AK-47 | Primary | 38 | 28 | High-impact rifle |
+| `m24` | M24 DMR | Primary | 88 | 8 | Pierces up to 3 targets, 920 range |
+| `m249` | M249 LMG | Primary | 28 | 75 | High-capacity suppressive LMG (`0.84×` move weight) |
+| `medkit` | Field Medkit | Utility | +55 HP | Max 2 | Instant self-heal |
+| `frag` | Frag Grenade | Utility | 145 AoE | Max 2 | Bypasses shields, chains barrels |
+| `stim` | Combat Stim | Utility | 6.0s buff | Max 2 | `+32%` move speed & `1.65×` reload haste |
+
+### Tactical Enemies & Boss Siege (`packages/engine/src/ai.ts`)
+| Archetype | Unlock | Role & Mechanics |
+|---|---|---|
+| `swarmer` | Wave 1+ | Fast close-range rusher |
+| `spitter` | Wave 1+ | Mid-range acid projectile threat |
+| `brute` | Wave 1+ | Heavy doorway barricade breaker |
+| `shielder` | Wave 4+ | Frontal ballistic shield (`~70%` bullet mitigation); vulnerable to flanks, frags, and barrels |
+| `marksman` | Wave 5+ | Visible `1.1s` red laser lock (respects solid wall LOS) before high-damage round |
+| `bomber` | Wave 6+ | Fast rusher that detonates on contact/death, hurting players & enemies and chaining barrels |
+| `juggernaut` | Wave 10 Boss | Heavy siege boss with 5-round sustained burst fire & high barricade damage |
+| `breacher` | Wave 15 Boss (Marathon) | Armored charger with `0.85s` wide red lane telegraph & instant barricade smash |
+
+### Cutaway Maps & Modes (`packages/engine/src/map.ts`)
+| Map ID | Name | Layout Highlights | Modes |
+|---|---|---|---|
+| `safehouse` | Safehouse | Central multi-room suburban safehouse (`200` doorways, `>= 140` cover clearance), asphalt streets, 4 outer buildings | Standard (10W) / Marathon (15W) |
+| `precinct` | Precinct | Police HQ with central lobby, Holding Cells (west), Armory/Evidence (east), South Patrol Lot with police cruisers, 4 outer buildings | Standard (10W) / Marathon (15W) |
+
+### Co-op UX, Visual & PWA Upgrades (`apps/client/`)
+- **Lobby & Room Sync:** Safehouse/Precinct map selector and Standard 10W / Marathon 15W mode selector synced from host to peers; one-click **Copy Invite Link** (`?room=XXXX`) with confirmation toast; connected peer count (`1–6`); saved Wave Checkpoint banner showing wave, map, and mode.
+- **In-Game HUD:** Top-bar **Ping / Peers** badge (`SOLO`, `ROOM · X/6`, or `XXms · X/6`), **Early-Ready** button/key (`F` during Prep showing `READY X/Y`), upper-band **Boss HP Bar** on boss waves, Stim active chip, and Victory (`SECTOR SECURED`) / Game Over overlays.
+- **Renderer & Audio:** Seeded surface grain, soft wall-edge ambient occlusion strips, Precinct decals (cell bars, painted parking lines, tactical stripes, patrol cruisers) baked once into `512×512` chunks; tapered caliber-distinct tracers & weapon-shaped muzzle flashes; 140-particle pooled surface-aware impact FX (metal sparks, wood splinters, wall dust, flesh); single-pass low-res offscreen dusk lighting (`destination-out`, max ~36% twilight opacity) on Wave 7+ and Boss waves; safe-area edge-of-screen directional chevrons for Downed allies, Bosses, and nearby Prep crates; expanded procedural Web Audio cues.
+- **PWA:** Matte gunmetal/amber `public/icon.svg` and landscape `public/manifest.webmanifest` linked via relative `./` paths.
 
 ### Verification Results
 - `npm run typecheck`: **PASS** (`packages/engine`, `apps/client`, `apps/worker`).
-- `npm test` (Vitest `--reporter=dot`): **11 / 11 passed** (geometry clearances, determinism, container open & weapon swap, barricade build/bash/passthrough, downed & `3.0s` revive, explosive barrel & barbed wire, Supply Bench purchases, JSON checkpoint round-trip, and 1-player, 4-player, and 6-player multi-wave headless co-op simulations with active enemy cap `<= 70`).
+- `npm test` (Vitest `--reporter=dot`): **14 / 14 passed** (Safehouse & Precinct geometry + BFS reachability invariants, determinism, M24 pierce, M249 weight/fire, Stim haste, Shielder mitigation vs flank, Marksman wall-LOS lock, Bomber chain detonation, Wave 10 Juggernaut & Wave 15 Breacher bosses, Victory modes, checkpoint round-trip, and 1-, 4-, and 6-player headless bot sims on both Safehouse and Precinct).
 - `npm run build`: **PASS** (`packages/engine` + `apps/client` Vite build with `base: './'` + `apps/worker`).
-- `npm run test:e2e` (Playwright Chrome): **2 / 2 passed** (`1280×720` Desktop and `844×390` Mobile Landscape solo smoke flows: boot lobby, start solo, zero overflow, zero `console.error`/`pageerror`, move, aim/shoot, build barricade, open loot crate).
+- Purity & Renderer Audits: **`ENGINE_PURE_OK`** and **`RENDERER_CLEAN_OK`**.
+- `npm run test:e2e` (Playwright Chrome): **2 / 2 passed** (`1280×720` Desktop selecting Precinct and `844×390` Mobile Landscape on Safehouse — zero 404s, zero `console.error`, zero `pageerror`, zero overflow).
 
 ### Production Bundle (`apps/client/dist/`)
-- **Total files:** 3 (`index.html`, `assets/index-*.css`, `assets/index-*.js`)
-- **Total size on disk:** ~120 KB raw (~38.4 KB gzipped)
-  - `dist/index.html`: `1.02 kB` (`0.58 kB` gzip)
-  - `dist/assets/index-*.css`: `10.13 kB` (`2.65 kB` gzip)
-  - `dist/assets/index-*.js`: `109.08 kB` (`35.17 kB` gzip)
+- **Total files:** 5 (`index.html`, `icon.svg`, `manifest.webmanifest`, `assets/index-*.css`, `assets/index-*.js`)
+- **Total size on disk:** 176 KB (~47.7 KB gzipped core bundle)
+  - `dist/index.html`: `0.81 kB` (`0.45 kB` gzip)
+  - `dist/icon.svg`: `0.47 kB`
+  - `dist/manifest.webmanifest`: `0.44 kB`
+  - `dist/assets/index-*.css`: `12.71 kB` (`3.12 kB` gzip)
+  - `dist/assets/index-*.js`: `143.00 kB` (`44.08 kB` gzip)

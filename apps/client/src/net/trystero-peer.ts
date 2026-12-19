@@ -11,6 +11,7 @@ const APP_ID = 'chokepoint-coop-v01';
 
 /**
  * Remote peer client transport connecting to a Trystero Host-as-Server room.
+ * Periodically measures RTT ping to the host for HUD telemetry.
  */
 export class TrysteroPeerTransport implements NetTransport {
   readonly localPlayerId: string = selfId;
@@ -20,6 +21,10 @@ export class TrysteroPeerTransport implements NetTransport {
   private hostPeerId: string | null = null;
   private roomCode = '';
   private playerName = 'Operator';
+  private lastLobby: LobbyUpdate | null = null;
+  private lastPingMs: number | null = null;
+  private pingTimer: number | null = null;
+
   private sendInputAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
   private sendHelloAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
 
@@ -39,6 +44,7 @@ export class TrysteroPeerTransport implements NetTransport {
       roomCode: this.roomCode,
       members: [{ id: this.localPlayerId, name: this.playerName, isHost: false }],
       started: false,
+      pingMs: null,
       statusText: `Joining room ${this.roomCode}...`,
     });
 
@@ -69,6 +75,7 @@ export class TrysteroPeerTransport implements NetTransport {
         this.emitLobby({
           ...update,
           mode: 'peer',
+          pingMs: this.lastPingMs,
         });
       } catch {
         // ignore malformed lobby update
@@ -103,18 +110,37 @@ export class TrysteroPeerTransport implements NetTransport {
     room.onPeerLeave((peerId) => {
       if (peerId === this.hostPeerId) {
         this.hostPeerId = null;
+        this.lastPingMs = null;
         this.emitLobby({
           mode: 'peer',
           roomCode: this.roomCode,
           members: [],
           started: false,
+          pingMs: null,
           statusText: 'Host disconnected.',
           error: 'Host disconnected from room.',
         });
       }
     });
 
-    // Send an initial hello broadcast in case peers are already connected
+    // Measure RTT ping to host every 2.5s
+    this.pingTimer = window.setInterval(() => {
+      if (!this.room || !this.hostPeerId) return;
+      void this.room
+        .ping(this.hostPeerId)
+        .then((ms) => {
+          if (Number.isFinite(ms)) {
+            this.lastPingMs = Math.max(1, Math.round(ms));
+            if (this.lastLobby) {
+              this.emitLobby({ ...this.lastLobby, pingMs: this.lastPingMs });
+            }
+          }
+        })
+        .catch(() => {
+          // ignore transient ping timeout
+        });
+    }, 2500);
+
     void this.sendHelloAction(JSON.stringify({ name: this.playerName }));
   }
 
@@ -139,14 +165,21 @@ export class TrysteroPeerTransport implements NetTransport {
   }
 
   disconnect(): void {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
     void this.room?.leave();
     this.room = null;
     this.hostPeerId = null;
+    this.lastPingMs = null;
+    this.lastLobby = null;
     this.sendInputAction = null;
     this.sendHelloAction = null;
   }
 
   private emitLobby(u: LobbyUpdate): void {
+    this.lastLobby = u;
     for (const cb of this.lobbyListeners) cb(u);
   }
 }

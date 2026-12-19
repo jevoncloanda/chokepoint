@@ -1,4 +1,4 @@
-import type { PlayerInput, SimEvent, Snapshot } from '@chokepoint/engine';
+import type { GameMode, MapId, PlayerInput, SimEvent, Snapshot } from '@chokepoint/engine';
 
 export interface LobbyMember {
   id: string;
@@ -13,6 +13,9 @@ export interface LobbyUpdate {
   started: boolean;
   statusText: string;
   error?: string;
+  mapId?: MapId;
+  gameMode?: GameMode;
+  pingMs?: number | null;
 }
 
 export interface NetConnectOptions {
@@ -20,6 +23,8 @@ export interface NetConnectOptions {
   roomCode?: string;
   password?: string;
   resumeCheckpointJson?: string | null;
+  mapId?: MapId;
+  gameMode?: GameMode;
 }
 
 /**
@@ -31,6 +36,7 @@ export interface NetTransport {
   readonly isHost: boolean;
   connect(options: NetConnectOptions): Promise<void>;
   startMatch?(): void;
+  setRoomConfig?(mapId: MapId, gameMode: GameMode): void;
   sendInput(input: PlayerInput): void;
   onSnapshot(cb: (snapshot: Snapshot) => void): () => void;
   onEvent(cb: (events: SimEvent[]) => void): () => void;
@@ -62,13 +68,30 @@ export function loadCheckpointLocal(): string | null {
   }
 }
 
-export function getSavedCheckpointSummary(): { wave: number; players: number } | null {
+export interface CheckpointSummary {
+  wave: number;
+  players: number;
+  mapId: MapId;
+  gameMode: GameMode;
+}
+
+export function getSavedCheckpointSummary(): CheckpointSummary | null {
   const raw = loadCheckpointLocal();
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as { wave?: number; players?: unknown[] };
+    const parsed = JSON.parse(raw) as {
+      wave?: number;
+      players?: unknown[];
+      mapId?: MapId;
+      mode?: GameMode;
+    };
     if (typeof parsed.wave === 'number' && Array.isArray(parsed.players)) {
-      return { wave: parsed.wave, players: parsed.players.length };
+      return {
+        wave: parsed.wave,
+        players: parsed.players.length,
+        mapId: parsed.mapId === 'precinct' ? 'precinct' : 'safehouse',
+        gameMode: parsed.mode === 'marathon' ? 'marathon' : 'standard',
+      };
     }
   } catch {
     // ignore

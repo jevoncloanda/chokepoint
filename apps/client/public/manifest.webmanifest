@@ -1,0 +1,19 @@
+{
+  "name": "CHOKEPOINT",
+  "short_name": "CHOKEPOINT",
+  "description": "1-6 player top-down co-op Hold-the-Line tactical survival shooter.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#13181e",
+  "theme_color": "#14191f",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

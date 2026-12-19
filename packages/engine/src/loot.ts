@@ -59,28 +59,28 @@ export function openContainer(
     y: container.y,
   });
 
-  // Spawn 2–3 deterministic drops depending on container type
   const dropsToSpawn: Array<Omit<FloorDropState, 'id' | 'x' | 'y'>> = [];
 
   if (container.kind === 'weapon') {
     const weaponId = rng.pick(PRIMARY_WEAPONS);
     dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId });
-    dropsToSpawn.push({ kind: 'ammo', amount: rng.int(24, 42) });
+    dropsToSpawn.push({ kind: 'ammo', amount: rng.int(26, 46) });
     if (rng.next() < 0.65) {
-      dropsToSpawn.push({ kind: 'salvage', amount: rng.int(12, 20) });
+      dropsToSpawn.push({ kind: 'salvage', amount: rng.int(12, 22) });
     }
   } else if (container.kind === 'med') {
-    dropsToSpawn.push({ kind: 'utility', amount: 1, utilityType: 'medkit' });
+    const medUtil: UtilityType = rng.next() < 0.62 ? 'medkit' : 'stim';
+    dropsToSpawn.push({ kind: 'utility', amount: 1, utilityType: medUtil });
     dropsToSpawn.push({ kind: 'salvage', amount: rng.int(10, 18) });
     if (rng.next() < 0.45) {
       dropsToSpawn.push({ kind: 'ammo', amount: rng.int(16, 28) });
     }
   } else {
-    // supply crate
     dropsToSpawn.push({ kind: 'salvage', amount: rng.int(18, 30) });
-    dropsToSpawn.push({ kind: 'ammo', amount: rng.int(20, 36) });
-    if (rng.next() < 0.55) {
-      const util: UtilityType = rng.next() < 0.55 ? 'frag' : 'medkit';
+    dropsToSpawn.push({ kind: 'ammo', amount: rng.int(22, 38) });
+    if (rng.next() < 0.62) {
+      const roll = rng.next();
+      const util: UtilityType = roll < 0.42 ? 'frag' : roll < 0.74 ? 'stim' : 'medkit';
       dropsToSpawn.push({ kind: 'utility', amount: 1, utilityType: util });
     }
   }
@@ -99,10 +99,6 @@ export function openContainer(
   }
 }
 
-/**
- * Salvage and Ammo auto-pickup on walk-over.
- * Weapons and Utilities require explicit interact swap so players never drop their gun accidentally.
- */
 export function processAutoPickups(
   state: GameState,
   player: PlayerState,
@@ -139,6 +135,12 @@ export function processAutoPickups(
     }
     state.drops.splice(i, 1);
   }
+}
+
+export function getUtilityLabel(utility: UtilityType): string {
+  if (utility === 'medkit') return 'Field Medkit';
+  if (utility === 'stim') return 'Combat Stim';
+  return 'Frag Grenade';
 }
 
 export function pickupInteractiveDrop(
@@ -207,7 +209,7 @@ export function pickupInteractiveDrop(
       type: 'pickup',
       playerId: player.id,
       kind: 'utility',
-      label: drop.utilityType === 'medkit' ? 'Field Medkit' : 'Frag Grenade',
+      label: getUtilityLabel(drop.utilityType),
       x: drop.x,
       y: drop.y,
     });

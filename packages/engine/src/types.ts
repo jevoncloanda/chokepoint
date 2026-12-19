@@ -3,10 +3,17 @@ export const DT = 1 / TICK_RATE;
 export const MAX_PLAYERS = 6;
 export const MAX_ACTIVE_ENEMIES = 70;
 
+export const STANDARD_MAX_WAVE = 10;
+export const MARATHON_MAX_WAVE = 15;
+
 export const PREP_DURATION_SEC = 45;
 export const REVIVE_DURATION_SEC = 3.0;
 export const BLEEDOUT_DURATION_SEC = 30.0;
 export const CONTAINER_OPEN_SEC = 1.0;
+export const STIM_DURATION_SEC = 6.0;
+export const MARKSMAN_LOCK_SEC = 1.1;
+export const BREACHER_TELEGRAPH_SEC = 0.85;
+export const BREACHER_CHARGE_SEC = 0.55;
 
 export const BARRICADE_COST = 15;
 export const BARRICADE_MAX_HP = 120;
@@ -26,11 +33,22 @@ export const DASH_COOLDOWN_SEC = 2.5;
 export const INTERACT_RADIUS = 72;
 export const AUTO_PICKUP_RADIUS = 38;
 
-export type WeaponId = 'glock17' | 'm870' | 'mp5' | 'ak47';
-export type UtilityType = 'medkit' | 'frag';
-export type EnemyKind = 'swarmer' | 'brute' | 'spitter';
-export type GamePhase = 'prep' | 'wave' | 'gameover';
+export type MapId = 'safehouse' | 'precinct';
+export type GameMode = 'standard' | 'marathon';
+export type WeaponId = 'glock17' | 'm870' | 'mp5' | 'ak47' | 'm24' | 'm249';
+export type UtilityType = 'medkit' | 'frag' | 'stim';
+export type EnemyKind =
+  | 'swarmer'
+  | 'brute'
+  | 'spitter'
+  | 'shielder'
+  | 'marksman'
+  | 'bomber'
+  | 'juggernaut'
+  | 'breacher';
+export type GamePhase = 'prep' | 'wave' | 'victory' | 'gameover';
 export type PlayerStatus = 'alive' | 'downed' | 'dead';
+export type SurfaceMaterial = 'wall' | 'metal' | 'wood' | 'flesh';
 
 export interface WeaponDef {
   id: WeaponId;
@@ -45,6 +63,8 @@ export interface WeaponDef {
   range: number;
   unlimitedReserve: boolean;
   automatic: boolean;
+  pierce: number;
+  moveSpeedMul: number;
 }
 
 export interface WeaponSlotState {
@@ -106,6 +126,7 @@ export interface PlayerState {
   salvage: number;
   fireCooldown: number;
   reloadTimer: number;
+  stimTimer: number;
   dashTimer: number;
   dashCooldown: number;
   dashDirX: number;
@@ -127,6 +148,7 @@ export interface PlayerState {
 export interface EnemyState {
   id: string;
   kind: EnemyKind;
+  isBoss?: boolean;
   x: number;
   y: number;
   vx: number;
@@ -138,11 +160,24 @@ export interface EnemyState {
   speed: number;
   attackCooldown: number;
   slowTimer: number;
+  /** Marksman laser lock state (0..MARKSMAN_LOCK_SEC). */
+  aimTimer?: number;
+  aimTargetX?: number;
+  aimTargetY?: number;
+  /** Breacher boss telegraph & charge state. */
+  telegraphTimer?: number;
+  chargeTimer?: number;
+  chargeCooldown?: number;
+  chargeDirX?: number;
+  chargeDirY?: number;
+  /** Juggernaut burst state. */
+  burstRemaining?: number;
+  burstCooldown?: number;
 }
 
 export interface ProjectileState {
   id: string;
-  kind: 'acid' | 'frag';
+  kind: 'acid' | 'frag' | 'jugg_round';
   ownerId: string;
   x: number;
   y: number;
@@ -214,22 +249,33 @@ export interface Rect {
 }
 
 export interface ZoneRect extends Rect {
-  kind: 'grass' | 'road' | 'sidewalk' | 'compound_floor' | 'outbuilding_floor';
+  kind: 'grass' | 'road' | 'sidewalk' | 'compound_floor' | 'outbuilding_floor' | 'parking_lot';
   label?: string;
 }
 
 export interface CoverRect extends Rect {
-  kind: 'car' | 'counter' | 'crate';
+  kind: 'car' | 'counter' | 'crate' | 'cruiser';
   color?: string;
 }
 
+export interface MapDecal {
+  kind: 'cell_bars' | 'parking_lines' | 'helipad_mark' | 'tactical_stripe';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface MapDef {
+  id: MapId;
+  name: string;
   width: number;
   height: number;
   compoundBounds: Rect;
   zones: ZoneRect[];
   walls: Rect[];
   lowCover: CoverRect[];
+  decals?: MapDecal[];
   doorways: Array<{
     id: string;
     label: string;
@@ -268,7 +314,18 @@ export type SimEvent =
       x2: number;
       y2: number;
       hitEnemy?: boolean;
+      hitSurface?: SurfaceMaterial;
     }
+  | {
+      type: 'enemy_shot';
+      enemyId: string;
+      kind: EnemyKind;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }
+  | { type: 'shield_block'; enemyId: string; x: number; y: number }
   | { type: 'enemy_hit'; enemyId: string; x: number; y: number; damage: number }
   | { type: 'enemy_killed'; enemyId: string; kind: EnemyKind; x: number; y: number; killerId: string }
   | { type: 'player_hit'; playerId: string; x: number; y: number; damage: number }
@@ -276,6 +333,7 @@ export type SimEvent =
   | { type: 'player_revived'; playerId: string; reviverId: string; x: number; y: number }
   | { type: 'player_dead'; playerId: string; x: number; y: number }
   | { type: 'player_healed'; playerId: string; x: number; y: number; amount: number }
+  | { type: 'stim_used'; playerId: string; x: number; y: number }
   | { type: 'reload_start'; playerId: string; weaponId: WeaponId }
   | { type: 'reload_done'; playerId: string; weaponId: WeaponId }
   | { type: 'dash'; playerId: string; x: number; y: number }
@@ -286,13 +344,17 @@ export type SimEvent =
   | { type: 'barricade_broken'; barricadeId: string; x: number; y: number }
   | { type: 'trap_placed'; trapId: string; kind: 'wire' | 'barrel'; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number }
-  | { type: 'wave_start'; wave: number; totalEnemies: number }
+  | { type: 'wave_start'; wave: number; totalEnemies: number; bossKind?: EnemyKind }
   | { type: 'wave_clear'; wave: number }
+  | { type: 'victory'; wave: number; mode: GameMode }
   | { type: 'game_over'; wave: number };
 
 export interface GameState {
   seed: number;
   rngState: number;
+  mapId: MapId;
+  mode: GameMode;
+  targetWaves: number;
   tick: number;
   phase: GamePhase;
   wave: number;
@@ -314,6 +376,9 @@ export interface GameState {
 
 export interface Snapshot {
   tick: number;
+  mapId: MapId;
+  mode: GameMode;
+  targetWaves: number;
   phase: GamePhase;
   wave: number;
   phaseTimer: number;
@@ -332,6 +397,8 @@ export interface CheckpointData {
   version: 1;
   seed: number;
   rngState: number;
+  mapId?: MapId;
+  mode?: GameMode;
   wave: number;
   totalKills: number;
   players: Array<{

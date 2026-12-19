@@ -16,7 +16,9 @@ export class TacticalAudio {
       }
       return;
     }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     const ctx = new AudioCtx();
@@ -33,7 +35,6 @@ export class TacticalAudio {
     gain.connect(compressor);
     compressor.connect(ctx.destination);
 
-    // Pre-generate 0.5s white noise buffer for gunshots/explosions/barricades
     const sampleRate = ctx.sampleRate;
     const length = Math.floor(sampleRate * 0.5);
     const buffer = ctx.createBuffer(1, length, sampleRate);
@@ -61,7 +62,6 @@ export class TacticalAudio {
   playEvents(events: readonly SimEvent[], localPlayerId: string): void {
     if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
 
-    // Limit simultaneous shot audio triggers per tick to prevent harsh stacking
     let shotsPlayed = 0;
     let hitsPlayed = 0;
 
@@ -73,10 +73,32 @@ export class TacticalAudio {
             shotsPlayed += 1;
           }
           break;
+        case 'enemy_shot':
+          if (shotsPlayed < 3) {
+            if (ev.kind === 'marksman') {
+              this.playGunshot('m24', 0.8);
+            } else {
+              this.playGunshot('m249', 0.5);
+            }
+            shotsPlayed += 1;
+          }
+          break;
+        case 'shield_block':
+          if (hitsPlayed < 2) {
+            this.playToneSweep(1650, 920, 0.08, 'triangle', 0.24);
+            hitsPlayed += 1;
+          }
+          break;
         case 'enemy_hit':
           if (hitsPlayed < 2) {
             this.playTick(1180, 0.035, 0.16);
             hitsPlayed += 1;
+          }
+          break;
+        case 'stim_used':
+          if (ev.playerId === localPlayerId) {
+            this.playNoiseBurst(0.11, 2400, 0.22);
+            this.playToneSweep(480, 1120, 0.2, 'sine', 0.26);
           }
           break;
         case 'reload_start':
@@ -118,11 +140,16 @@ export class TacticalAudio {
           this.playToneSweep(320, 740, 0.24, 'triangle', 0.3);
           break;
         case 'wave_start':
-          this.playToneSweep(180, 260, 0.45, 'sawtooth', 0.28);
+          this.playToneSweep(ev.bossKind ? 120 : 180, ev.bossKind ? 70 : 260, 0.5, 'sawtooth', 0.32);
           break;
         case 'wave_clear':
           this.playToneSweep(440, 660, 0.18, 'triangle', 0.25);
           this.playToneSweep(660, 880, 0.22, 'triangle', 0.25, 0.16);
+          break;
+        case 'victory':
+          this.playToneSweep(440, 660, 0.18, 'triangle', 0.28);
+          this.playToneSweep(554, 880, 0.24, 'triangle', 0.28, 0.18);
+          this.playToneSweep(660, 1046, 0.36, 'triangle', 0.3, 0.36);
           break;
         case 'dash':
           if (ev.playerId === localPlayerId) {
@@ -142,10 +169,11 @@ export class TacticalAudio {
       m870: { freq: 780, dur: 0.19, bodyHz: 95, gain: 0.56 },
       mp5: { freq: 1850, dur: 0.055, bodyHz: 230, gain: 0.28 },
       ak47: { freq: 1120, dur: 0.115, bodyHz: 135, gain: 0.44 },
+      m24: { freq: 920, dur: 0.24, bodyHz: 86, gain: 0.62 },
+      m249: { freq: 1050, dur: 0.09, bodyHz: 148, gain: 0.4 },
     };
     const p = profile[weaponId];
 
-    // Filtered noise transient
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
@@ -163,7 +191,6 @@ export class TacticalAudio {
     src.start(now);
     src.stop(now + p.dur + 0.02);
 
-    // Low punch oscillator
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(p.bodyHz, now);

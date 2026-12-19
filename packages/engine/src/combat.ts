@@ -6,6 +6,8 @@ import {
   PLAYER_MAX_HP,
   PlayerState,
   SimEvent,
+  STIM_DURATION_SEC,
+  SurfaceMaterial,
   WeaponDef,
   WeaponId,
   WeaponSlotState,
@@ -25,6 +27,8 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     range: 620,
     unlimitedReserve: true,
     automatic: false,
+    pierce: 1,
+    moveSpeedMul: 1.0,
   },
   m870: {
     id: 'm870',
@@ -39,6 +43,8 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     range: 420,
     unlimitedReserve: false,
     automatic: false,
+    pierce: 1,
+    moveSpeedMul: 0.98,
   },
   mp5: {
     id: 'mp5',
@@ -53,6 +59,8 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     range: 560,
     unlimitedReserve: false,
     automatic: true,
+    pierce: 1,
+    moveSpeedMul: 1.0,
   },
   ak47: {
     id: 'ak47',
@@ -67,10 +75,44 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     range: 740,
     unlimitedReserve: false,
     automatic: true,
+    pierce: 1,
+    moveSpeedMul: 0.96,
+  },
+  m24: {
+    id: 'm24',
+    name: 'M24 DMR',
+    slot: 'primary',
+    damage: 88,
+    pellets: 1,
+    spreadRad: 0.012,
+    fireIntervalSec: 0.56,
+    magSize: 8,
+    reloadSec: 1.9,
+    range: 920,
+    unlimitedReserve: false,
+    automatic: false,
+    pierce: 3,
+    moveSpeedMul: 0.95,
+  },
+  m249: {
+    id: 'm249',
+    name: 'M249 LMG',
+    slot: 'primary',
+    damage: 28,
+    pellets: 1,
+    spreadRad: 0.095,
+    fireIntervalSec: 0.085,
+    magSize: 75,
+    reloadSec: 2.75,
+    range: 680,
+    unlimitedReserve: false,
+    automatic: true,
+    pierce: 1,
+    moveSpeedMul: 0.84,
   },
 };
 
-export const PRIMARY_WEAPONS: readonly WeaponId[] = ['m870', 'mp5', 'ak47'];
+export const PRIMARY_WEAPONS: readonly WeaponId[] = ['m870', 'mp5', 'ak47', 'm24', 'm249'];
 
 export function createWeaponSlot(weaponId: WeaponId): WeaponSlotState {
   return {
@@ -103,7 +145,8 @@ export function startReload(player: PlayerState, events: SimEvent[]): boolean {
 
 export function updateReload(player: PlayerState, dt: number, events: SimEvent[]): void {
   if (player.reloadTimer <= 0) return;
-  player.reloadTimer -= dt;
+  const haste = player.stimTimer > 0 ? 1.65 : 1.0;
+  player.reloadTimer -= dt * haste;
   if (player.reloadTimer > 0) return;
   player.reloadTimer = 0;
 
@@ -129,7 +172,6 @@ export function applyDamageToPlayer(
 ): void {
   if (player.status === 'dead' || damage <= 0) return;
   if (player.status === 'downed') {
-    // Downed players bleed out slightly faster under direct hits
     player.bleedoutTimer = Math.max(0, player.bleedoutTimer - damage * 0.08);
     events.push({ type: 'player_hit', playerId: player.id, x: player.x, y: player.y, damage });
     return;
@@ -146,6 +188,7 @@ export function applyDamageToPlayer(
     player.reviverId = null;
     player.activeSlot = 'sidearm';
     player.reloadTimer = 0;
+    player.stimTimer = 0;
     player.ready = false;
     player.interactProgress = 0;
     player.interactTargetId = null;
@@ -161,18 +204,20 @@ export function triggerExplosion(
   radius: number,
   damage: number,
   ownerId: string,
-  events: SimEvent[]
+  events: SimEvent[],
+  isEnemyBlast = false
 ): void {
   events.push({ type: 'explosion', x, y, radius });
   const r2 = radius * radius;
 
-  // Damage enemies in blast radius
+  // Damage enemies in blast radius (bypasses Shielder frontal shield)
   for (let i = state.enemies.length - 1; i >= 0; i--) {
     const enemy = state.enemies[i];
+    const hitR = radius + enemy.radius;
     const d2 = distSq(x, y, enemy.x, enemy.y);
-    if (d2 <= (radius + enemy.radius) * (radius + enemy.radius)) {
-      const falloff = 1 - 0.45 * (Math.sqrt(d2) / Math.max(1, radius + enemy.radius));
-      const dmg = Math.round(damage * Math.max(0.4, falloff));
+    if (d2 <= hitR * hitR) {
+      const falloff = 1 - 0.45 * (Math.sqrt(d2) / Math.max(1, hitR));
+      const dmg = Math.round(damage * Math.max(0.45, falloff));
       enemy.hp -= dmg;
       events.push({ type: 'enemy_hit', enemyId: enemy.id, x: enemy.x, y: enemy.y, damage: dmg });
       if (enemy.hp <= 0) {
@@ -181,26 +226,28 @@ export function triggerExplosion(
     }
   }
 
-  // Optional friendly fire (OFF by default)
-  if (state.friendlyFire) {
+  // Enemy blasts (Bombers) always damage nearby players; friendly blasts respect friendlyFire
+  if (isEnemyBlast || state.friendlyFire) {
     for (const pid of state.playerOrder) {
       const p = state.players[pid];
       if (!p || p.status === 'dead') continue;
       const d2 = distSq(x, y, p.x, p.y);
       if (d2 <= r2) {
-        applyDamageToPlayer(p, Math.round(damage * 0.35), events);
+        const falloff = 1 - 0.4 * (Math.sqrt(d2) / Math.max(1, radius));
+        const mult = isEnemyBlast ? 0.55 : 0.35;
+        applyDamageToPlayer(p, Math.max(10, Math.round(damage * mult * falloff)), events);
       }
     }
   }
 
-  // Chain-detonate other built explosive barrels within radius
+  // Chain-detonate built explosive barrels within radius
   for (const trap of state.traps) {
     if (trap.kind === 'barrel' && trap.built && trap.hp > 0) {
       const d2 = distSq(x, y, trap.x, trap.y);
       if (d2 > 1 && d2 <= r2) {
         trap.built = false;
         trap.hp = 0;
-        triggerExplosion(state, trap.x, trap.y, 175, 160, ownerId, events);
+        triggerExplosion(state, trap.x, trap.y, 175, 165, ownerId, events, false);
       }
     }
   }
@@ -213,16 +260,27 @@ export function killEnemyAtIndex(
   events: SimEvent[]
 ): void {
   const enemy = state.enemies[index];
+  if (!enemy) return;
   state.enemies.splice(index, 1);
   state.totalKills += 1;
 
+  const rewardMap: Record<typeof enemy.kind, number> = {
+    swarmer: 5,
+    spitter: 8,
+    bomber: 10,
+    shielder: 12,
+    marksman: 12,
+    brute: 14,
+    juggernaut: 45,
+    breacher: 60,
+  };
+  const salvageReward = rewardMap[enemy.kind] ?? 6;
+
   const killer = state.players[killerId];
-  const salvageReward = enemy.kind === 'brute' ? 12 : enemy.kind === 'spitter' ? 8 : 5;
   if (killer) {
     killer.kills += 1;
     killer.salvage += salvageReward;
   } else {
-    // Distribute to first living player if killed by environmental trap
     for (const pid of state.playerOrder) {
       const p = state.players[pid];
       if (p && p.status !== 'dead') {
@@ -240,6 +298,23 @@ export function killEnemyAtIndex(
     y: enemy.y,
     killerId,
   });
+
+  // Bomber detonates on death, damaging nearby players and enemies and chaining barrels
+  if (enemy.kind === 'bomber') {
+    triggerExplosion(state, enemy.x, enemy.y, 135, 84, enemy.id, events, true);
+  }
+}
+
+export function isFrontalShieldHit(
+  enemyAngle: number,
+  bulletDirX: number,
+  bulletDirY: number
+): boolean {
+  const fx = Math.cos(enemyAngle);
+  const fy = Math.sin(enemyAngle);
+  // Vector from hit toward shooter is (-bulletDirX, -bulletDirY)
+  const dot = fx * -bulletDirX + fy * -bulletDirY;
+  return dot > 0.45;
 }
 
 export function fireWeapon(
@@ -270,103 +345,134 @@ export function fireWeapon(
   for (let p = 0; p < def.pellets; p++) {
     const spreadOffset = (rng.next() - 0.5) * 2 * def.spreadRad;
     const angle = player.aimAngle + spreadOffset;
-    const maxEndX = startX + Math.cos(angle) * def.range;
-    const maxEndY = startY + Math.sin(angle) * def.range;
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+    const maxEndX = startX + dirX * def.range;
+    const maxEndY = startY + dirY * def.range;
 
     // 1. Clip ray against solid walls
     const wallHit = raycastWalls(startX, startY, maxEndX, maxEndY, map);
     let endX = wallHit.x;
     let endY = wallHit.y;
-    let bestT = 1.0;
 
-    // 2. Check closest enemy along the wall-clipped segment
-    let hitEnemyIdx = -1;
-    for (let i = 0; i < state.enemies.length; i++) {
-      const e = state.enemies[i];
-      const t = rayCircleT(startX, startY, endX, endY, e.x, e.y, e.radius + 3);
-      if (t !== null && t < bestT) {
-        bestT = t;
-        hitEnemyIdx = i;
-      }
-    }
-
-    // 3. Check closest built explosive barrel along segment
+    // 2. Find closest built explosive barrel along wall-clipped segment
+    let barrelT = 1.01;
     let hitBarrelIdx = -1;
     for (let i = 0; i < state.traps.length; i++) {
       const tr = state.traps[i];
       if (tr.kind !== 'barrel' || !tr.built || tr.hp <= 0) continue;
       const t = rayCircleT(startX, startY, endX, endY, tr.x, tr.y, tr.radius + 2);
-      if (t !== null && t < bestT) {
-        bestT = t;
+      if (t !== null && t < barrelT) {
+        barrelT = t;
         hitBarrelIdx = i;
-        hitEnemyIdx = -1;
       }
     }
 
-    if (hitBarrelIdx >= 0) {
-      const hitX = startX + (endX - startX) * bestT;
-      const hitY = startY + (endY - startY) * bestT;
-      endX = hitX;
-      endY = hitY;
-      const barrel = state.traps[hitBarrelIdx];
-      barrel.hp -= def.damage;
-      events.push({
-        type: 'shot',
-        playerId: player.id,
-        weaponId: def.id,
-        x1: startX,
-        y1: startY,
-        x2: endX,
-        y2: endY,
-        hitEnemy: true,
-      });
-      if (barrel.hp <= 0) {
-        barrel.built = false;
-        barrel.hp = 0;
-        triggerExplosion(state, barrel.x, barrel.y, 180, 170, player.id, events);
+    // 3. Collect all enemies intersected before barrel/wall, sorted by ascending t
+    const enemyHits: Array<{ enemyId: string; t: number }> = [];
+    for (let i = 0; i < state.enemies.length; i++) {
+      const e = state.enemies[i];
+      const t = rayCircleT(startX, startY, endX, endY, e.x, e.y, e.radius + 3);
+      if (t !== null && t <= barrelT) {
+        enemyHits.push({ enemyId: e.id, t });
       }
-    } else if (hitEnemyIdx >= 0) {
-      const hitX = startX + (endX - startX) * bestT;
-      const hitY = startY + (endY - startY) * bestT;
-      endX = hitX;
-      endY = hitY;
-      const enemy = state.enemies[hitEnemyIdx];
-      enemy.hp -= def.damage;
-      events.push({
-        type: 'shot',
-        playerId: player.id,
-        weaponId: def.id,
-        x1: startX,
-        y1: startY,
-        x2: endX,
-        y2: endY,
-        hitEnemy: true,
-      });
+    }
+    enemyHits.sort((a, b) => a.t - b.t);
+
+    let remainingPierce = Math.max(1, def.pierce);
+    let anyEnemyHit = false;
+    let lastSurface: SurfaceMaterial | undefined = wallHit.hit ? 'wall' : undefined;
+    let stoppedByShield = false;
+    let finalT = 1.0;
+
+    for (const hit of enemyHits) {
+      if (remainingPierce <= 0) break;
+      const idx = state.enemies.findIndex((e) => e.id === hit.enemyId);
+      if (idx < 0) continue;
+      const enemy = state.enemies[idx];
+      const hitX = startX + (endX - startX) * hit.t;
+      const hitY = startY + (endY - startY) * hit.t;
+
+      let dmg = def.damage;
+      let blockedByShield = false;
+      if (enemy.kind === 'shielder' && isFrontalShieldHit(enemy.angle, dirX, dirY)) {
+        dmg = Math.max(1, Math.round(def.damage * 0.3));
+        blockedByShield = true;
+      }
+
+      anyEnemyHit = true;
+      enemy.hp -= dmg;
+      if (blockedByShield) {
+        lastSurface = 'metal';
+        events.push({ type: 'shield_block', enemyId: enemy.id, x: hitX, y: hitY });
+      } else {
+        lastSurface = 'flesh';
+      }
       events.push({
         type: 'enemy_hit',
         enemyId: enemy.id,
         x: hitX,
         y: hitY,
-        damage: def.damage,
+        damage: dmg,
       });
+
       if (enemy.hp <= 0) {
-        killEnemyAtIndex(state, hitEnemyIdx, player.id, events);
+        killEnemyAtIndex(state, idx, player.id, events);
       }
-    } else {
-      events.push({
-        type: 'shot',
-        playerId: player.id,
-        weaponId: def.id,
-        x1: startX,
-        y1: startY,
-        x2: endX,
-        y2: endY,
-        hitEnemy: false,
-      });
+
+      remainingPierce -= 1;
+      finalT = hit.t;
+      if (blockedByShield) {
+        stoppedByShield = true;
+        break;
+      }
     }
+
+    // Check if the ray still reaches a barrel (when pierce not exhausted and not stopped by shield)
+    if (!stoppedByShield && hitBarrelIdx >= 0 && remainingPierce > 0) {
+      const barrel = state.traps[hitBarrelIdx];
+      if (barrel && barrel.built && barrel.hp > 0) {
+        endX = startX + (endX - startX) * barrelT;
+        endY = startY + (endY - startY) * barrelT;
+        barrel.hp -= def.damage;
+        events.push({
+          type: 'shot',
+          playerId: player.id,
+          weaponId: def.id,
+          x1: startX,
+          y1: startY,
+          x2: endX,
+          y2: endY,
+          hitEnemy: true,
+          hitSurface: 'metal',
+        });
+        if (barrel.hp <= 0) {
+          barrel.built = false;
+          barrel.hp = 0;
+          triggerExplosion(state, barrel.x, barrel.y, 180, 175, player.id, events, false);
+        }
+        continue;
+      }
+    }
+
+    if (anyEnemyHit && (remainingPierce <= 0 || stoppedByShield)) {
+      endX = startX + (endX - startX) * finalT;
+      endY = startY + (endY - startY) * finalT;
+    }
+
+    events.push({
+      type: 'shot',
+      playerId: player.id,
+      weaponId: def.id,
+      x1: startX,
+      y1: startY,
+      x2: endX,
+      y2: endY,
+      hitEnemy: anyEnemyHit,
+      hitSurface: lastSurface,
+    });
   }
 
-  // Auto-reload on empty magazine
   if (slot.mag <= 0) {
     startReload(player, events);
   }
@@ -396,6 +502,22 @@ export function usePlayerUtility(
       x: player.x,
       y: player.y,
       amount: healAmt,
+    });
+    return true;
+  }
+
+  if (player.utility === 'stim') {
+    player.stimTimer = STIM_DURATION_SEC;
+    player.utilityCount -= 1;
+    if (player.utilityCount <= 0) {
+      player.utility = null;
+      player.utilityCount = 0;
+    }
+    events.push({
+      type: 'stim_used',
+      playerId: player.id,
+      x: player.x,
+      y: player.y,
     });
     return true;
   }
