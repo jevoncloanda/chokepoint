@@ -1,6 +1,6 @@
 /**
  * Deterministic 32-bit PRNG (Mulberry32).
- * Pure math — zero Math.random() or Date.now() usage.
+ * Pure integer arithmetic with zero non-deterministic global calls.
  */
 export interface Rng {
   /** Next float in [0, 1). */

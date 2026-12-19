@@ -1,12 +1,15 @@
 import { expect, test, type Page } from '@playwright/test';
 
 interface DebugSnap {
+  mapId: string;
+  mode: string;
   phase: string;
   wave: number;
   players: Array<{
     id: string;
     x: number;
     y: number;
+    ready: boolean;
     salvage: number;
     sidearm: { mag: number };
     primary: { weaponId: string; mag: number } | null;
@@ -35,7 +38,7 @@ async function assertNoOverflow(page: Page): Promise<void> {
 }
 
 async function walkToward(page: Page, targetX: number, targetY: number, tolerance = 48): Promise<void> {
-  for (let step = 0; step < 65; step++) {
+  for (let step = 0; step < 75; step++) {
     const snap = await getSnap(page);
     const p = snap?.players[0];
     if (!p) break;
@@ -55,30 +58,46 @@ async function walkToward(page: Page, targetX: number, targetY: number, toleranc
   }
 }
 
-async function runSoloSmokeFlow(page: Page, viewport: { width: number; height: number }): Promise<void> {
+async function runSoloSmokeFlow(
+  page: Page,
+  viewport: { width: number; height: number },
+  mapId: 'safehouse' | 'precinct'
+): Promise<void> {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
+  const notFoundUrls: string[] = [];
+
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
   page.on('pageerror', (err) => pageErrors.push(String(err)));
+  page.on('response', (res) => {
+    if (res.status() === 404) notFoundUrls.push(res.url());
+  });
 
   await page.setViewportSize(viewport);
   await page.goto('/');
 
-  // 1. Lobby renders with zero overflow
+  // 1. Lobby renders with zero overflow and map/mode selectors
   await expect(page.getByTestId('lobby-screen')).toBeVisible();
   await assertNoOverflow(page);
+
+  if (mapId === 'precinct') {
+    await page.getByTestId('map-precinct').click();
+  } else {
+    await page.getByTestId('map-safehouse').click();
+  }
 
   // 2. Start Solo mode
   await page.getByTestId('btn-solo').click();
   await expect(page.getByTestId('hud-layer')).toBeVisible();
   await expect(page.getByTestId('phase-pill')).toContainText('PREP');
+  await expect(page.getByTestId('hud-net-badge')).toBeVisible();
   await assertNoOverflow(page);
 
-  // Wait for first authoritative snapshot
   await expect.poll(async () => (await getSnap(page))?.players.length ?? 0).toBe(1);
   const startSnap = (await getSnap(page))!;
+  expect(startSnap.mapId).toBe(mapId);
   const startX = startSnap.players[0].x;
   const startY = startSnap.players[0].y;
   const startMag = startSnap.players[0].sidearm.mag;
@@ -92,17 +111,19 @@ async function runSoloSmokeFlow(page: Page, viewport: { width: number; height: n
     .poll(async () => (await getSnap(page))?.players[0].sidearm.mag ?? startMag)
     .toBeLessThan(startMag);
 
-  // 4. Move right past central counter (y: 1185..1227), clear north of it, then approach North Doorway
-  await walkToward(page, 1705, 1340, 28);
-  await walkToward(page, 1705, 1120, 28);
-  await walkToward(page, 1600, 1048, 32);
+  // 4. Move right past central counter, clear north of it, then approach North Doorway
+  const doorTargetY = mapId === 'precinct' ? 1012 : 1048;
+  const crateTargetY = mapId === 'precinct' ? 820 : 860;
+  await walkToward(page, 1710, 1340, 28);
+  await walkToward(page, 1710, 1110, 28);
+  await walkToward(page, 1600, doorTargetY, 32);
 
   const movedSnap = (await getSnap(page))!;
   expect(Math.hypot(movedSnap.players[0].x - startX, movedSnap.players[0].y - startY)).toBeGreaterThan(
     80
   );
 
-  // Press E to build barricade on North Door
+  // Build barricade on North Door
   await page.keyboard.down('KeyE');
   await page.waitForTimeout(160);
   await page.keyboard.up('KeyE');
@@ -111,8 +132,8 @@ async function runSoloSmokeFlow(page: Page, viewport: { width: number; height: n
     .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.hp ?? 0)
     .toBeGreaterThan(0);
 
-  // 5. Pass north through barricaded doorway to yard weapon crate (1600, 830) and hold E to open it
-  await walkToward(page, 1600, 860, 36);
+  // 5. Pass north through barricaded doorway to yard weapon crate and hold E to open it
+  await walkToward(page, 1600, crateTargetY, 36);
   await page.keyboard.down('KeyE');
   await page.waitForTimeout(1300);
   await page.keyboard.up('KeyE');
@@ -122,16 +143,19 @@ async function runSoloSmokeFlow(page: Page, viewport: { width: number; height: n
     .toBe(true);
 
   await assertNoOverflow(page);
+  expect(notFoundUrls).toEqual([]);
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 }
 
-test('Desktop 1280x720 solo smoke flow: boot, move, shoot, barricade, open crate', async ({ page }) => {
-  await runSoloSmokeFlow(page, { width: 1280, height: 720 });
-});
-
-test('Mobile landscape 844x390 solo smoke flow: boot, move, shoot, barricade, open crate', async ({
+test('Desktop 1280x720 Precinct solo smoke flow: select Precinct, move, shoot, barricade, open crate', async ({
   page,
 }) => {
-  await runSoloSmokeFlow(page, { width: 844, height: 390 });
+  await runSoloSmokeFlow(page, { width: 1280, height: 720 }, 'precinct');
+});
+
+test('Mobile landscape 844x390 Safehouse solo smoke flow: boot, move, shoot, barricade, open crate', async ({
+  page,
+}) => {
+  await runSoloSmokeFlow(page, { width: 844, height: 390 }, 'safehouse');
 });

@@ -100,7 +100,12 @@ export function findBestInteractPrompt(
         const atCap = player.utility === drop.utilityType && player.utilityCount >= 2;
         if (!atCap) {
           bestDropDist = d;
-          const label = drop.utilityType === 'medkit' ? 'Take Medkit' : 'Take Frag';
+          const label =
+            drop.utilityType === 'medkit'
+              ? 'Take Medkit'
+              : drop.utilityType === 'stim'
+                ? 'Take Stim'
+                : 'Take Frag';
           bestDropPrompt = {
             kind: 'drop',
             targetId: drop.id,
