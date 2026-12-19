@@ -1,20 +1,31 @@
 import {
   DEFAULT_MAP,
-  getActiveWeaponSlot,
   getMapById,
   MARKSMAN_LOCK_SEC,
   WEAPONS,
   type EnemyKind,
   type MapDef,
   type MapId,
-  type PlayerState,
   type SimEvent,
   type Snapshot,
   type SurfaceMaterial,
   type WeaponId,
 } from '@chokepoint/engine';
+import { ActorPainter, SQUAD_COLORS } from './actors';
+import { DecalPool } from './decals';
 import type { SnapshotInterpolator } from './interp';
-import { bakeMapChunks, type BakedMapChunks } from './map-chunks';
+import { bakeMapChunks, CHUNK_BLEED, type BakedMapChunks } from './map-chunks';
+
+/** Per-shot local screen shake (screen px) by weapon; total trauma is capped. */
+const SHAKE_BY_WEAPON: Record<WeaponId, number> = {
+  glock17: 1.2,
+  mp5: 0.9,
+  ak47: 1.8,
+  m870: 3.6,
+  m24: 3.2,
+  m249: 1.4,
+};
+const MAX_SHAKE_PX = 6;
 
 interface TracerFx {
   x1: number;
@@ -59,7 +70,6 @@ interface ImpactParticle {
 }
 
 const MAX_PARTICLES = 140;
-const SQUAD_COLORS = ['#3b82f6', '#f59e0b', '#10b981', '#ec4899', '#8b5cf6', '#06b6d4'];
 
 /**
  * Door Kickers-inspired muted daylight cutaway 2D Canvas renderer.
@@ -75,6 +85,23 @@ export class CutawayRenderer {
   private camX = 1600;
   private camY = 1400;
   private zoom = 1;
+  private leadX = 0;
+  private leadY = 0;
+  private shake = 0;
+  private shakeEnabled = true;
+  private shakeX = 0;
+  private shakeY = 0;
+  private dpr = 1;
+  private localPlayerId = '';
+  private actors = new ActorPainter();
+  private decals = new DecalPool();
+  private acidLast = new Map<string, { x: number; y: number }>();
+  private acidSeen = new Set<string>();
+  private eventBatch = 0;
+  private camFrameMs = -1;
+  private offX = 0;
+  private offY = 0;
+  private lastShotKey = '';
 
   private tracers: TracerFx[] = [];
   private explosions: ExplosionFx[] = [];
@@ -172,13 +199,44 @@ export class CutawayRenderer {
     }
   }
 
+  setShakeEnabled(on: boolean): void {
+    this.shakeEnabled = on;
+    if (!on) this.shake = 0;
+  }
+
+  isShakeEnabled(): boolean {
+    return this.shakeEnabled;
+  }
+
+  private addShake(px: number): void {
+    if (!this.shakeEnabled) return;
+    this.shake = Math.min(MAX_SHAKE_PX, this.shake + px);
+  }
+
+  setLocalPlayerId(id: string): void {
+    this.localPlayerId = id;
+  }
+
   pushEvents(events: readonly SimEvent[]): void {
+    this.eventBatch += 1;
     for (const ev of events) {
       if (ev.type === 'shot') {
         const dur = ev.weaponId === 'm24' ? 0.17 : ev.weaponId === 'm870' ? 0.11 : 0.095;
+        // Anchor the tracer & flash to the drawn barrel tip (visual only; hits stay engine-side).
+        let x1 = ev.x1;
+        let y1 = ev.y1;
+        const muzzle = this.actors.muzzleWorld(ev.playerId, ev.weaponId);
+        const shotAngle = Math.atan2(ev.y2 - ev.y1, ev.x2 - ev.x1);
+        if (muzzle) {
+          const along = (ev.x2 - muzzle.x) * Math.cos(shotAngle) + (ev.y2 - muzzle.y) * Math.sin(shotAngle);
+          if (along > 6) {
+            x1 = muzzle.x;
+            y1 = muzzle.y;
+          }
+        }
         this.tracers.push({
-          x1: ev.x1,
-          y1: ev.y1,
+          x1,
+          y1,
           x2: ev.x2,
           y2: ev.y2,
           age: 0,
@@ -190,7 +248,35 @@ export class CutawayRenderer {
           const backAngle = Math.atan2(ev.y1 - ev.y2, ev.x1 - ev.x2);
           const count = ev.hitSurface === 'metal' ? 6 : ev.hitSurface === 'wall' ? 4 : 3;
           this.spawnParticles(ev.x2, ev.y2, ev.hitSurface, count, backAngle);
+          if (ev.hitSurface !== 'flesh') this.decals.add('scorch', ev.x2, ev.y2, 0, ev.weaponId === 'm870' ? 0.7 : 1);
         }
+        // Pellet weapons fire several 'shot' events per trigger pull: recoil/brass/shake once.
+        const pr = this.actors.rendered.get(ev.playerId);
+        const firstOfVolley = this.lastShotKey !== `${ev.playerId}:${this.eventBatch}`;
+        if (firstOfVolley) {
+          this.lastShotKey = `${ev.playerId}:${this.eventBatch}`;
+          this.actors.onShot(ev.playerId, ev.weaponId);
+          if (pr) {
+            const ejectAngle = pr.aim + Math.PI / 2 + 0.35;
+            this.decals.add(
+              'brass',
+              pr.x + Math.cos(pr.aim) * 8 + Math.cos(ejectAngle) * 12,
+              pr.y + Math.sin(pr.aim) * 8 + Math.sin(ejectAngle) * 12,
+              ejectAngle,
+              ev.weaponId === 'm870' ? 1.6 : ev.weaponId === 'glock17' || ev.weaponId === 'mp5' ? 0.85 : 1.15
+            );
+          }
+          if (ev.playerId === this.localPlayerId) this.addShake(SHAKE_BY_WEAPON[ev.weaponId]);
+        }
+      } else if (ev.type === 'enemy_hit') {
+        this.actors.onEnemyHit(ev.enemyId);
+      } else if (ev.type === 'enemy_killed') {
+        this.decals.add('blood', ev.x, ev.y, (ev.x * 0.37 + ev.y * 0.11) % (Math.PI * 2), ev.kind === 'brute' || ev.kind === 'juggernaut' || ev.kind === 'breacher' ? 1.5 : 1);
+      } else if (ev.type === 'player_hit') {
+        this.decals.add('blood', ev.x, ev.y, ev.x % 6.28, 0.55);
+        if (ev.playerId === this.localPlayerId) this.addShake(2.4);
+      } else if (ev.type === 'wave_clear' || ev.type === 'wave_start') {
+        if (ev.type === 'wave_clear') this.decals.clear();
       } else if (ev.type === 'enemy_shot') {
         this.tracers.push({
           x1: ev.x1,
@@ -213,6 +299,9 @@ export class CutawayRenderer {
           maxAge: 0.44,
         });
         this.spawnParticles(ev.x, ev.y, 'metal', 14, 0);
+        this.decals.add('crater', ev.x, ev.y, ev.x % 6.28, Math.max(0.7, Math.min(1.8, ev.radius / 90)));
+        const cam = Math.hypot(ev.x - this.camX, ev.y - this.camY);
+        if (cam < 700) this.addShake(5 * (1 - cam / 700));
       } else if (ev.type === 'pickup') {
         this.texts.push({
           x: ev.x,
@@ -258,28 +347,108 @@ export class CutawayRenderer {
     }
   }
 
+  setDevicePixelRatio(dpr: number): void {
+    this.dpr = Math.max(1, dpr);
+  }
+
+  /** Tactical zoom: ~1.6x on 1280x720 desktop, ~1.2x on 844x390 mobile landscape. */
+  static zoomForViewport(viewportW: number, viewportH: number): number {
+    if (viewportH < 480 || viewportW < 700) return 1.2;
+    return 1.6 * Math.max(0.9, Math.min(1.35, viewportH / 720));
+  }
+
+  /**
+   * Camera follow: locked to the rendered (already 60 FPS-smooth) local player position, plus a
+   * smoothed look-ahead toward the aim vector. Only the look-ahead is smoothed, so the player
+   * never drifts on screen while moving. Call once per frame before converting mouse to world.
+   */
+  updateCamera(
+    viewportW: number,
+    viewportH: number,
+    snap: Snapshot | null,
+    interpolator: SnapshotInterpolator,
+    localPlayerId: string,
+    localAimAngle: number,
+    nowMs: number,
+    dtSec: number
+  ): void {
+    if (this.camFrameMs === nowMs) return;
+    this.camFrameMs = nowMs;
+    this.zoom = CutawayRenderer.zoomForViewport(viewportW, viewportH);
+    interpolator.getRenderAlpha(nowMs);
+    if (snap) {
+      const local = snap.players.find((p) => p.id === localPlayerId) ?? snap.players[0];
+      if (local) {
+        const lp = interpolator.getInterpolatedPlayerPos(local, localPlayerId);
+        const leadDist = viewportH < 480 ? 58 : 84;
+        const tx = Math.cos(localAimAngle) * leadDist;
+        const ty = Math.sin(localAimAngle) * leadDist;
+        const k = 1 - Math.exp(-6 * dtSec);
+        this.leadX += (tx - this.leadX) * k;
+        this.leadY += (ty - this.leadY) * k;
+        this.camX = lp.x + this.leadX;
+        this.camY = lp.y + this.leadY;
+      }
+    }
+    const halfW = (viewportW * 0.5) / this.zoom;
+    const halfH = (viewportH * 0.5) / this.zoom;
+    this.camX = Math.max(halfW * 0.4, Math.min(this.map.width - halfW * 0.4, this.camX));
+    this.camY = Math.max(halfH * 0.4, Math.min(this.map.height - halfH * 0.4, this.camY));
+    // Snap the world origin to whole device pixels to avoid sub-pixel shimmer on static tiles.
+    const d = this.dpr;
+    this.offX = Math.round((viewportW * 0.5 - this.camX * this.zoom) * d) / d;
+    this.offY = Math.round((viewportH * 0.5 - this.camY * this.zoom) * d) / d;
+  }
+
   screenToWorld(
     screenX: number,
     screenY: number,
-    viewportW: number,
-    viewportH: number
+    _viewportW?: number,
+    _viewportH?: number
   ): { x: number; y: number } {
     return {
-      x: (screenX - viewportW * 0.5) / this.zoom + this.camX,
-      y: (screenY - viewportH * 0.5) / this.zoom + this.camY,
+      x: (screenX - this.offX) / this.zoom,
+      y: (screenY - this.offY) / this.zoom,
     };
+  }
+
+  /** Unshaken world→CSS-pixel transform of the current frame (debug / tests). */
+  worldToScreenPublic(wx: number, wy: number): { x: number; y: number } {
+    return this.worldToScreen(wx, wy);
   }
 
   private worldToScreen(
     wx: number,
     wy: number,
-    viewportW: number,
-    viewportH: number
+    _viewportW?: number,
+    _viewportH?: number
   ): { x: number; y: number } {
     return {
-      x: (wx - this.camX) * this.zoom + viewportW * 0.5,
-      y: (wy - this.camY) * this.zoom + viewportH * 0.5,
+      x: wx * this.zoom + this.offX,
+      y: wy * this.zoom + this.offY,
     };
+  }
+
+  /** Acid globs that vanished since last frame leave a splat where they were last seen. */
+  private trackAcidSplats(snap: Snapshot): void {
+    this.acidSeen.clear();
+    for (const pr of snap.projectiles) {
+      if (pr.kind !== 'acid') continue;
+      this.acidSeen.add(pr.id);
+      const last = this.acidLast.get(pr.id);
+      if (last) {
+        last.x = pr.x;
+        last.y = pr.y;
+      } else {
+        this.acidLast.set(pr.id, { x: pr.x, y: pr.y });
+      }
+    }
+    for (const [id, pos] of this.acidLast) {
+      if (!this.acidSeen.has(id)) {
+        this.decals.add('acid', pos.x, pos.y, pos.x % 6.28, 0.8);
+        this.acidLast.delete(id);
+      }
+    }
   }
 
   render(
@@ -325,66 +494,59 @@ export class CutawayRenderer {
       pt.vy *= 0.9;
     }
 
-    ctx.fillStyle = '#24292e';
+    ctx.fillStyle = '#2a2f2a';
     ctx.fillRect(0, 0, viewportW, viewportH);
 
-    this.zoom = viewportH < 480 ? 0.68 : 0.92;
-
+    this.localPlayerId = localPlayerId;
+    this.updateCamera(viewportW, viewportH, snap, interpolator, localPlayerId, localAimAngle, nowMs, dtSec);
     const alpha = interpolator.getRenderAlpha(nowMs);
-    if (snap) {
-      const local = snap.players.find((p) => p.id === localPlayerId) ?? snap.players[0];
-      if (local) {
-        const lp = interpolator.getInterpolatedPlayerPos(local, localPlayerId, alpha);
-        const leadX = Math.cos(localAimAngle) * 55;
-        const leadY = Math.sin(localAimAngle) * 55;
-        const targetX = lp.x + leadX;
-        const targetY = lp.y + leadY;
-        const lerpRate = Math.min(1, dtSec * 8.5);
-        this.camX += (targetX - this.camX) * lerpRate;
-        this.camY += (targetY - this.camY) * lerpRate;
-      }
-    }
+    this.actors.update(dtSec);
+    this.decals.update(dtSec);
+
+    // Micro screen-shake (visual only; aim math uses the unshaken camera)
+    this.shake = Math.max(0, this.shake - dtSec * 22);
+    const t = nowMs * 0.001;
+    this.shakeX = this.shake > 0.05 ? Math.sin(t * 91.7) * this.shake * 0.7 + Math.sin(t * 53.3) * this.shake * 0.3 : 0;
+    this.shakeY = this.shake > 0.05 ? Math.cos(t * 83.1) * this.shake * 0.7 + Math.sin(t * 61.9) * this.shake * 0.3 : 0;
 
     const halfW = (viewportW * 0.5) / this.zoom;
     const halfH = (viewportH * 0.5) / this.zoom;
-    this.camX = Math.max(halfW * 0.4, Math.min(this.map.width - halfW * 0.4, this.camX));
-    this.camY = Math.max(halfH * 0.4, Math.min(this.map.height - halfH * 0.4, this.camY));
 
     ctx.save();
-    ctx.translate(viewportW * 0.5, viewportH * 0.5);
+    ctx.translate(this.offX + this.shakeX, this.offY + this.shakeY);
     ctx.scale(this.zoom, this.zoom);
-    ctx.translate(-this.camX, -this.camY);
 
-    // 1. Blit only visible baked 512x512 map chunks
-    const minCol = Math.max(0, Math.floor((this.camX - halfW) / this.baked.chunkSize));
-    const maxCol = Math.min(
-      this.baked.cols - 1,
-      Math.floor((this.camX + halfW) / this.baked.chunkSize)
-    );
-    const minRow = Math.max(0, Math.floor((this.camY - halfH) / this.baked.chunkSize));
-    const maxRow = Math.min(
-      this.baked.rows - 1,
-      Math.floor((this.camY + halfH) / this.baked.chunkSize)
-    );
-
+    // 1. Blit only visible baked 512x512 map chunks. Each chunk carries a CHUNK_BLEED border
+    //    of real neighbouring pixels and is drawn overlapping its neighbours, so there are no
+    //    anti-aliased seam lines at fractional zoom.
+    const cs = this.baked.chunkSize;
+    const minCol = Math.max(0, Math.floor((this.camX - halfW) / cs));
+    const maxCol = Math.min(this.baked.cols - 1, Math.floor((this.camX + halfW) / cs));
+    const minRow = Math.max(0, Math.floor((this.camY - halfH) / cs));
+    const maxRow = Math.min(this.baked.rows - 1, Math.floor((this.camY + halfH) / cs));
+    ctx.imageSmoothingEnabled = true;
     for (let r = minRow; r <= maxRow; r++) {
       for (let c = minCol; c <= maxCol; c++) {
         const chunk = this.baked.chunks[r * this.baked.cols + c];
-        ctx.drawImage(chunk, c * this.baked.chunkSize, r * this.baked.chunkSize);
+        ctx.drawImage(chunk, c * cs - CHUNK_BLEED, r * cs - CHUNK_BLEED);
       }
     }
 
     if (snap) {
+      this.trackAcidSplats(snap);
+      this.decals.draw(ctx, this.camX - halfW, this.camY - halfH, this.camX + halfW, this.camY + halfH);
       this.drawSupplyStations(ctx);
       this.drawTraps(ctx, snap);
       this.drawBarricades(ctx, snap);
       this.drawContainers(ctx, snap);
       this.drawDrops(ctx, snap);
       this.drawEnemyTelegraphs(ctx, snap, interpolator, alpha, nowMs);
-      this.drawEnemies(ctx, snap, interpolator, alpha, nowMs);
-      this.drawPlayers(ctx, snap, interpolator, localPlayerId, localAimAngle, alpha);
+      this.actors.drawEnemies(ctx, snap, interpolator, dtSec, nowMs);
+      this.actors.drawPlayers(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.drawProjectiles(ctx, snap);
       this.drawEffects(ctx);
+      this.actors.drawNameplates(ctx, snap);
+      this.actors.prune(snap);
     }
 
     ctx.restore();
@@ -412,18 +574,40 @@ export class CutawayRenderer {
   }
 
   private drawSupplyStations(ctx: CanvasRenderingContext2D): void {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 9px monospace';
     for (const st of this.map.supplyStations) {
-      ctx.fillStyle = st.kind === 'ammo' ? '#3f4b56' : '#3d544c';
-      ctx.fillRect(st.x - 24, st.y - 16, 48, 32);
-      ctx.strokeStyle = st.kind === 'ammo' ? '#fbbf24' : '#34d399';
+      const isAmmo = st.kind === 'ammo';
+      // Cast shadow (light from top-left)
+      ctx.fillStyle = 'rgba(12, 16, 20, 0.3)';
+      ctx.fillRect(st.x - 22, st.y - 12, 52, 34);
+      // Steel workbench with top bevel
+      ctx.fillStyle = '#3b4148';
+      ctx.fillRect(st.x - 26, st.y - 17, 52, 34);
+      ctx.fillStyle = '#4f5760';
+      ctx.fillRect(st.x - 24, st.y - 15, 48, 6);
+      ctx.strokeStyle = '#15191e';
       ctx.lineWidth = 2;
-      ctx.strokeRect(st.x - 24, st.y - 16, 48, 32);
-
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = '700 10px monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(st.kind === 'ammo' ? 'AMMO' : 'MED', st.x, st.y);
+      ctx.strokeRect(st.x - 26, st.y - 17, 52, 34);
+      // Contents
+      if (isAmmo) {
+        ctx.fillStyle = '#556b2f';
+        ctx.fillRect(st.x - 20, st.y - 5, 16, 12);
+        ctx.fillRect(st.x + 2, st.y - 5, 16, 12);
+        ctx.fillStyle = '#c99a3c';
+        for (let i = 0; i < 4; i++) ctx.fillRect(st.x - 18 + i * 4, st.y - 8, 2, 4);
+      } else {
+        ctx.fillStyle = '#e5e7eb';
+        ctx.fillRect(st.x - 12, st.y - 7, 24, 15);
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(st.x - 2, st.y - 5, 4, 11);
+        ctx.fillRect(st.x - 6, st.y - 1.5, 12, 4);
+      }
+      ctx.fillStyle = isAmmo ? '#fbbf24' : '#34d399';
+      ctx.fillRect(st.x - 26, st.y + 17, 52, 2);
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
+      ctx.fillText(isAmmo ? 'AMMO' : 'MED', st.x, st.y + 26);
     }
   }
 
@@ -442,34 +626,53 @@ export class CutawayRenderer {
       }
 
       if (tr.kind === 'wire') {
-        ctx.fillStyle = 'rgba(71, 85, 105, 0.22)';
+        ctx.fillStyle = 'rgba(30, 34, 38, 0.18)';
         ctx.beginPath();
         ctx.arc(tr.x, tr.y, tr.radius, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#cbd5e1';
+        // Coiled concertina loops
+        ctx.strokeStyle = '#1f2937';
+        ctx.lineWidth = 2.6;
+        for (let pass = 0; pass < 2; pass++) {
+          ctx.beginPath();
+          for (let k = 0; k < 9; k++) {
+            const a = (k / 9) * Math.PI * 2;
+            const cx = tr.x + Math.cos(a) * tr.radius * 0.62;
+            const cy = tr.y + Math.sin(a) * tr.radius * 0.62;
+            ctx.moveTo(cx + tr.radius * 0.3, cy);
+            ctx.arc(cx, cy, tr.radius * 0.3, 0, Math.PI * 2);
+          }
+          ctx.stroke();
+          ctx.strokeStyle = '#a8b0b8';
+          ctx.lineWidth = 1.1;
+        }
+      } else {
+        // Explosive barrel: shadow, steel body, rim, hazard band
+        ctx.fillStyle = 'rgba(12, 16, 20, 0.32)';
+        ctx.beginPath();
+        ctx.ellipse(tr.x + 6, tr.y + 7, tr.radius, tr.radius * 0.9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#9f2a22';
+        ctx.beginPath();
+        ctx.arc(tr.x, tr.y, tr.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#3f0f0b';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.strokeStyle = '#c8473b';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        for (let k = 0; k < 6; k++) {
-          const a = (k * Math.PI) / 3;
-          ctx.moveTo(tr.x + Math.cos(a) * (tr.radius * 0.35), tr.y + Math.sin(a) * (tr.radius * 0.35));
-          ctx.lineTo(tr.x + Math.cos(a + 0.9) * tr.radius, tr.y + Math.sin(a + 0.9) * tr.radius);
-        }
+        ctx.arc(tr.x, tr.y, tr.radius - 4, Math.PI * 1.05, Math.PI * 1.75);
         ctx.stroke();
-      } else {
-        ctx.fillStyle = 'rgba(15, 20, 25, 0.28)';
-        ctx.beginPath();
-        ctx.arc(tr.x + 4, tr.y + 5, tr.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#c8322b';
-        ctx.beginPath();
-        ctx.arc(tr.x, tr.y, tr.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#fbbf24';
+        ctx.strokeStyle = '#facc15';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(tr.x, tr.y, tr.radius - 5, 0, Math.PI * 2);
+        ctx.arc(tr.x, tr.y, tr.radius * 0.55, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.fillStyle = '#2b2b2b';
+        ctx.beginPath();
+        ctx.arc(tr.x + tr.radius * 0.35, tr.y - tr.radius * 0.3, 3, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
   }
@@ -488,67 +691,129 @@ export class CutawayRenderer {
 
       const ratio = b.hp / b.maxHp;
       const planks = Math.max(1, Math.ceil(ratio * 4));
+      const horizontal = b.orientation === 'h';
+      // Cast shadow
+      ctx.fillStyle = 'rgba(12, 16, 20, 0.3)';
+      ctx.fillRect(b.x + 6, b.y + 7, b.w, b.h);
       for (let p = 0; p < planks; p++) {
-        ctx.fillStyle = p % 2 === 0 ? '#a16c3c' : '#8a592e';
-        ctx.strokeStyle = '#3d2614';
-        ctx.lineWidth = 1.5;
-        if (b.orientation === 'h') {
-          const py = b.y + 2 + (p * (b.h - 4)) / 4;
-          const ph = Math.max(4, (b.h - 6) / 4);
-          ctx.fillRect(b.x + 2, py, b.w - 4, ph);
-          ctx.strokeRect(b.x + 2, py, b.w - 4, ph);
+        // Slight alternating skew reads as hand-nailed boards
+        const skew = (p % 2 === 0 ? 1 : -1) * 0.04;
+        ctx.save();
+        if (horizontal) {
+          const ph = Math.max(5, (b.h + 8) / 4);
+          const py = b.y - 4 + p * ph;
+          ctx.translate(b.x + b.w / 2, py + ph / 2);
+          ctx.rotate(skew);
+          ctx.fillStyle = p % 2 === 0 ? '#a16c3c' : '#8a592e';
+          ctx.fillRect(-b.w / 2 - 6, -ph / 2 + 0.5, b.w + 12, ph - 1);
+          ctx.strokeStyle = '#3d2614';
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(-b.w / 2 - 6, -ph / 2 + 0.5, b.w + 12, ph - 1);
+          ctx.fillStyle = 'rgba(255, 240, 210, 0.12)';
+          ctx.fillRect(-b.w / 2 - 5, -ph / 2 + 1, b.w + 10, 1.5);
+          ctx.fillStyle = '#d4d4d8';
+          ctx.fillRect(-b.w / 2 + 2, -1, 2, 2);
+          ctx.fillRect(b.w / 2 - 4, -1, 2, 2);
         } else {
-          const px = b.x + 2 + (p * (b.w - 4)) / 4;
-          const pw = Math.max(4, (b.w - 6) / 4);
-          ctx.fillRect(px, b.y + 2, pw, b.h - 4);
-          ctx.strokeRect(px, b.y + 2, pw, b.h - 4);
+          const pw = Math.max(5, (b.w + 8) / 4);
+          const px = b.x - 4 + p * pw;
+          ctx.translate(px + pw / 2, b.y + b.h / 2);
+          ctx.rotate(skew);
+          ctx.fillStyle = p % 2 === 0 ? '#a16c3c' : '#8a592e';
+          ctx.fillRect(-pw / 2 + 0.5, -b.h / 2 - 6, pw - 1, b.h + 12);
+          ctx.strokeStyle = '#3d2614';
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(-pw / 2 + 0.5, -b.h / 2 - 6, pw - 1, b.h + 12);
+          ctx.fillStyle = 'rgba(255, 240, 210, 0.12)';
+          ctx.fillRect(-pw / 2 + 1, -b.h / 2 - 5, 1.5, b.h + 10);
+          ctx.fillStyle = '#d4d4d8';
+          ctx.fillRect(-1, -b.h / 2 + 2, 2, 2);
+          ctx.fillRect(-1, b.h / 2 - 4, 2, 2);
         }
+        ctx.restore();
       }
     }
   }
 
   private drawContainers(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
     for (const c of snap.containers) {
-      ctx.fillStyle = 'rgba(15, 20, 24, 0.25)';
-      ctx.fillRect(c.x - 16, c.y - 10, 38, 28);
+      const w = c.kind === 'weapon' ? 44 : 36;
+      const h = c.kind === 'weapon' ? 26 : 28;
+      const x = c.x - w / 2;
+      const y = c.y - h / 2;
+      ctx.fillStyle = 'rgba(12, 16, 20, 0.32)';
+      ctx.fillRect(x + 6, y + 7, w, h);
 
       if (c.opened) {
-        ctx.fillStyle = '#575c61';
-        ctx.fillRect(c.x - 18, c.y - 14, 36, 28);
-        ctx.strokeStyle = '#2d3238';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(c.x - 18, c.y - 14, 36, 28);
+        // Pried-open empty crate: dark interior, lid shoved aside
+        ctx.fillStyle = '#5b4630';
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = '#2a2018';
+        ctx.fillRect(x + 4, y + 4, w - 8, h - 8);
+        ctx.save();
+        ctx.translate(x + w + 2, y + h * 0.5);
+        ctx.rotate(0.5);
+        ctx.fillStyle = '#7a5c3a';
+        ctx.fillRect(-4, -h / 2, 8, h);
+        ctx.restore();
         continue;
       }
 
       if (c.kind === 'weapon') {
-        ctx.fillStyle = '#4c5b3e';
-        ctx.fillRect(c.x - 20, c.y - 13, 40, 26);
-        ctx.strokeStyle = '#f59e0b';
+        // Olive military hard case with latches
+        ctx.fillStyle = '#4b5a37';
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = '#5e7046';
+        ctx.fillRect(x + 2, y + 2, w - 4, 5);
+        ctx.strokeStyle = '#1c2414';
         ctx.lineWidth = 2;
-        ctx.strokeRect(c.x - 20, c.y - 13, 40, 26);
+        ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = '#d4d4d8';
+        ctx.fillRect(x + 8, y + h / 2 - 2, 5, 4);
+        ctx.fillRect(x + w - 13, y + h / 2 - 2, 5, 4);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(x + w / 2 - 7, y + h - 6, 14, 3);
       } else if (c.kind === 'med') {
         ctx.fillStyle = '#e5e7eb';
-        ctx.fillRect(c.x - 16, c.y - 14, 32, 28);
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(x + 2, y + 2, w - 4, 4);
         ctx.fillStyle = '#dc2626';
-        ctx.fillRect(c.x - 3, c.y - 9, 6, 18);
-        ctx.fillRect(c.x - 9, c.y - 3, 18, 6);
+        ctx.fillRect(c.x - 3, c.y - 8, 6, 16);
+        ctx.fillRect(c.x - 8, c.y - 3, 16, 6);
         ctx.strokeStyle = '#374151';
         ctx.lineWidth = 2;
-        ctx.strokeRect(c.x - 16, c.y - 14, 32, 28);
+        ctx.strokeRect(x, y, w, h);
       } else {
+        // Weathered wooden supply crate: planks + cross brace
         ctx.fillStyle = '#9c7c4e';
-        ctx.fillRect(c.x - 18, c.y - 14, 36, 28);
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = 'rgba(63, 46, 24, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let i = 1; i < 4; i++) {
+          ctx.moveTo(x, y + (h * i) / 4);
+          ctx.lineTo(x + w, y + (h * i) / 4);
+        }
+        ctx.stroke();
+        ctx.strokeStyle = '#5d4426';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(x + 3, y + 3);
+        ctx.lineTo(x + w - 3, y + h - 3);
+        ctx.stroke();
         ctx.strokeStyle = '#3f2e18';
         ctx.lineWidth = 2;
-        ctx.strokeRect(c.x - 18, c.y - 14, 36, 28);
+        ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = 'rgba(255, 236, 200, 0.14)';
+        ctx.fillRect(x + 2, y + 2, w - 4, 2);
       }
 
       if (c.openProgress > 0) {
         ctx.strokeStyle = '#fbbf24';
         ctx.lineWidth = 4;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * c.openProgress);
+        ctx.arc(c.x, c.y, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * c.openProgress);
         ctx.stroke();
       }
     }
@@ -618,11 +883,20 @@ export class CutawayRenderer {
           lockFrac > 0.72
             ? `rgba(254, 202, 202, ${(0.55 + lockFrac * 0.45).toFixed(2)})`
             : `rgba(239, 68, 68, ${(0.3 + lockFrac * 0.65).toFixed(2)})`;
-        ctx.lineWidth = 1.4 + lockFrac * 2.2;
+        // Wide faint glow pass + crisp 1px core (no canvas blur filters)
+        ctx.globalAlpha = 0.28;
+        ctx.lineWidth = 3 + lockFrac * 3;
         ctx.beginPath();
         ctx.moveTo(pos.x, pos.y);
         ctx.lineTo(e.aimTargetX, e.aimTargetY);
         ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 1 + lockFrac * 0.8;
+        ctx.stroke();
+        ctx.fillStyle = lockFrac > 0.72 ? '#fecaca' : '#ef4444';
+        ctx.beginPath();
+        ctx.arc(e.aimTargetX, e.aimTargetY, 2.5 + lockFrac * 2.5, 0, Math.PI * 2);
+        ctx.fill();
         ctx.restore();
       }
 
@@ -643,266 +917,6 @@ export class CutawayRenderer {
         ctx.restore();
       }
     }
-  }
-
-  private drawEnemies(
-    ctx: CanvasRenderingContext2D,
-    snap: Snapshot,
-    interpolator: SnapshotInterpolator,
-    alpha: number,
-    nowMs: number
-  ): void {
-    for (const e of snap.enemies) {
-      const pos = interpolator.getInterpolatedEnemyPos(e.id, e.x, e.y, alpha);
-
-      ctx.fillStyle = 'rgba(15, 20, 24, 0.28)';
-      ctx.beginPath();
-      ctx.arc(pos.x + 4, pos.y + 5, e.radius, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.save();
-      ctx.translate(pos.x, pos.y);
-      ctx.rotate(e.angle);
-
-      if (e.kind === 'juggernaut' || e.kind === 'breacher') {
-        // Boss silhouette
-        ctx.fillStyle = e.kind === 'breacher' ? '#581c87' : '#7f1d1d';
-        ctx.fillRect(-e.radius * 0.9, -e.radius * 0.92, e.radius * 1.8, e.radius * 1.84);
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(-e.radius * 0.9, -e.radius * 0.92, e.radius * 1.8, e.radius * 1.84);
-
-        if (e.kind === 'breacher') {
-          // Heavy curved front ram plate
-          ctx.strokeStyle = '#e2e8f0';
-          ctx.lineWidth = 6;
-          ctx.beginPath();
-          ctx.arc(4, 0, e.radius + 3, -0.85, 0.85);
-          ctx.stroke();
-        } else {
-          // Juggernaut heavy rotary cannon
-          ctx.fillStyle = '#18181b';
-          ctx.fillRect(10, 4, 24, 8);
-        }
-
-        ctx.fillStyle = '#18181b';
-        ctx.beginPath();
-        ctx.arc(0, 0, e.radius * 0.45, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (e.kind === 'shielder') {
-        ctx.fillStyle = e.slowTimer > 0 ? '#6366f1' : '#334155';
-        ctx.beginPath();
-        ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        // Frontal curved ballistic shield
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.arc(3, 0, e.radius + 3, -1.0, 1.0);
-        ctx.stroke();
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(5, 0, e.radius + 3, -0.75, 0.75);
-        ctx.stroke();
-      } else if (e.kind === 'marksman') {
-        ctx.fillStyle = '#1e293b';
-        ctx.beginPath();
-        ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(4, -2, 20, 4);
-        ctx.strokeStyle = '#f87171';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      } else if (e.kind === 'bomber') {
-        const blink = Math.sin(nowMs * 0.025) > 0;
-        ctx.fillStyle = blink ? '#f97316' : '#dc2626';
-        ctx.beginPath();
-        ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#fef08a';
-        ctx.beginPath();
-        ctx.arc(0, 0, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#450a0a';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      } else if (e.kind === 'brute') {
-        ctx.fillStyle = e.slowTimer > 0 ? '#7c3aed' : '#7f1d1d';
-        ctx.fillRect(-e.radius * 0.85, -e.radius * 0.9, e.radius * 1.7, e.radius * 1.8);
-        ctx.fillStyle = '#450a0a';
-        ctx.beginPath();
-        ctx.arc(2, 0, e.radius * 0.55, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (e.kind === 'spitter') {
-        ctx.fillStyle = e.slowTimer > 0 ? '#0ea5e9' : '#65a30d';
-        ctx.beginPath();
-        ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#bef264';
-        ctx.beginPath();
-        ctx.arc(e.radius * 0.45, 0, 5, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillStyle = e.slowTimer > 0 ? '#6366f1' : '#b91c1c';
-        ctx.beginPath();
-        ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#fca5a5';
-        ctx.fillRect(4, -4, 8, 8);
-      }
-
-      if (e.kind !== 'juggernaut' && e.kind !== 'breacher' && e.kind !== 'shielder') {
-        ctx.strokeStyle = '#18181b';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      if (e.hp < e.maxHp && !e.isBoss) {
-        const bw = e.radius * 2;
-        const bx = pos.x - bw * 0.5;
-        const by = pos.y - e.radius - 10;
-        ctx.fillStyle = '#18181b';
-        ctx.fillRect(bx, by, bw, 4);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 4);
-      }
-    }
-  }
-
-  private drawPlayers(
-    ctx: CanvasRenderingContext2D,
-    snap: Snapshot,
-    interpolator: SnapshotInterpolator,
-    localPlayerId: string,
-    localAimAngle: number,
-    alpha: number
-  ): void {
-    for (const p of snap.players) {
-      if (p.status === 'dead') continue;
-      const pos = interpolator.getInterpolatedPlayerPos(p, localPlayerId, alpha);
-      const isLocal = p.id === localPlayerId;
-      const aim = isLocal ? localAimAngle : p.aimAngle;
-      const vestColor = SQUAD_COLORS[p.colorIndex % SQUAD_COLORS.length];
-
-      if (isLocal) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.28)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(pos.x + Math.cos(aim) * 20, pos.y + Math.sin(aim) * 20);
-        ctx.lineTo(pos.x + Math.cos(aim) * 260, pos.y + Math.sin(aim) * 260);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Stim haste cyan aura ring
-      if (p.stimTimer > 0) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 21, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      ctx.fillStyle = 'rgba(12, 16, 20, 0.3)';
-      ctx.beginPath();
-      ctx.arc(pos.x + 4, pos.y + 5, 16, 0, Math.PI * 2);
-      ctx.fill();
-
-      if (p.status === 'downed') {
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 24, 0, Math.PI * 2);
-        ctx.stroke();
-
-        if (p.reviveProgress > 0) {
-          ctx.strokeStyle = '#34d399';
-          ctx.lineWidth = 5;
-          ctx.beginPath();
-          ctx.arc(pos.x, pos.y, 29, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p.reviveProgress);
-          ctx.stroke();
-        }
-      }
-
-      ctx.save();
-      ctx.translate(pos.x, pos.y);
-      ctx.rotate(aim);
-
-      ctx.fillStyle = p.status === 'downed' ? '#7f1d1d' : vestColor;
-      ctx.fillRect(-10, -14, 18, 28);
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(-10, -14, 18, 28);
-
-      const weaponId = getActiveWeaponSlot(p).weaponId;
-      ctx.fillStyle = '#18181b';
-      if (weaponId === 'glock17') {
-        ctx.fillRect(8, 2, 13, 4);
-      } else if (weaponId === 'm870') {
-        ctx.fillRect(6, 1, 22, 5);
-        ctx.fillStyle = '#78350f';
-        ctx.fillRect(10, 1, 8, 5);
-      } else if (weaponId === 'mp5') {
-        ctx.fillRect(6, 1, 18, 5);
-      } else if (weaponId === 'm24') {
-        ctx.fillRect(4, 1, 31, 4);
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(11, -1, 10, 3);
-      } else if (weaponId === 'm249') {
-        ctx.fillRect(4, 0, 27, 7);
-        ctx.fillStyle = '#3f6212';
-        ctx.fillRect(10, 6, 8, 6);
-      } else {
-        ctx.fillRect(5, 1, 25, 5);
-        ctx.fillStyle = '#92400e';
-        ctx.fillRect(9, 1, 8, 5);
-      }
-
-      ctx.fillStyle = '#272c33';
-      ctx.beginPath();
-      ctx.arc(0, 0, 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = isLocal ? 2 : 1.2;
-      ctx.stroke();
-      ctx.restore();
-
-      if (p.reloadTimer > 0) {
-        const def = WEAPONS[getActiveWeaponSlot(p).weaponId];
-        const frac = 1 - Math.min(1, p.reloadTimer / def.reloadSec);
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
-        ctx.stroke();
-      }
-
-      this.drawPlayerTag(ctx, p, pos.x, pos.y);
-    }
-  }
-
-  private drawPlayerTag(ctx: CanvasRenderingContext2D, p: PlayerState, x: number, y: number): void {
-    const bw = 36;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-    ctx.fillRect(x - bw * 0.5, y - 30, bw, 5);
-    ctx.fillStyle = p.status === 'downed' ? '#ef4444' : p.hp > 40 ? '#22c55e' : '#f59e0b';
-    ctx.fillRect(x - bw * 0.5, y - 30, bw * (p.hp / p.maxHp), 5);
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 11px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    const label = p.status === 'downed' ? `${p.name} [DOWN]` : p.ready ? `${p.name} ✓` : p.name;
-    ctx.fillText(label, x, y - 33);
   }
 
   private drawProjectiles(ctx: CanvasRenderingContext2D, snap: Snapshot): void {

@@ -7,3 +7,4 @@ export * from './fortify.js';
 export * from './ai.js';
 export * from './sim.js';
 export * from './bot.js';
+export * from './movement.js';

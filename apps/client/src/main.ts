@@ -4,6 +4,7 @@ import { LocalSoloTransport } from './net/local-solo';
 import { loadCheckpointLocal, type NetTransport } from './net/transport';
 import { TrysteroHostTransport } from './net/trystero-host';
 import { TrysteroPeerTransport } from './net/trystero-peer';
+import { spriteBank } from './render/assets';
 import { CutawayRenderer } from './render/canvas-renderer';
 import { SnapshotInterpolator } from './render/interp';
 import './style.css';
@@ -17,6 +18,9 @@ declare global {
     __chokepointDebug?: {
       getSnapshot: () => Snapshot | null;
       getLocalPlayerId: () => string;
+      getSpriteStatus: () => { ready: boolean; failed: number; total: number };
+      getLocalScreenPos: () => { x: number; y: number } | null;
+      getAimAngle: () => number;
     };
   }
 }
@@ -66,6 +70,18 @@ class ChokepointApp {
         this.audio.setMuted(next);
         return next;
       },
+      onToggleShake: () => {
+        const next = !this.renderer.isShakeEnabled();
+        this.renderer.setShakeEnabled(next);
+        saveFxPref('chokepoint_shake', next);
+        return next;
+      },
+      onToggleTension: () => {
+        const next = !this.audio.isTensionEnabled();
+        this.audio.setTensionEnabled(next);
+        saveFxPref('chokepoint_tension', next);
+        return next;
+      },
       onExitToLobby: () => this.leaveSession(),
     });
 
@@ -84,12 +100,36 @@ class ChokepointApp {
       onCancelLobby: () => this.leaveSession(),
     });
 
+    const shakeOn = loadFxPref('chokepoint_shake');
+    const tensionOn = loadFxPref('chokepoint_tension');
+    this.renderer.setShakeEnabled(shakeOn);
+    this.audio.setTensionEnabled(tensionOn);
+    this.hud.setFxState(shakeOn, tensionOn);
+
+    // Preload Riley Gombart sprites in the background; lobby buttons show progress but stay usable.
+    spriteBank.onProgress((done, total, ready) => this.lobby.setAssetProgress(done, total, ready));
+    void spriteBank.load();
+
     window.addEventListener('resize', () => this.resizeCanvas());
     this.resizeCanvas();
 
     window.__chokepointDebug = {
       getSnapshot: () => this.interpolator.getLatestSnapshot(),
       getLocalPlayerId: () => this.transport?.localPlayerId ?? '',
+      getSpriteStatus: () => ({
+        ready: spriteBank.isReady(),
+        failed: spriteBank.failedCount(),
+        total: spriteBank.total,
+      }),
+      getLocalScreenPos: () => {
+        const snap = this.interpolator.getLatestSnapshot();
+        const id = this.transport?.localPlayerId ?? '';
+        const p = snap?.players.find((pl) => pl.id === id);
+        if (!p) return null;
+        const pos = this.interpolator.getInterpolatedPlayerPos(p, id);
+        return this.renderer.worldToScreenPublic(pos.x, pos.y);
+      },
+      getAimAngle: () => this.lastAimAngle,
     };
 
     requestAnimationFrame((now) => this.frame(now));
@@ -102,6 +142,7 @@ class ChokepointApp {
     this.canvas.width = Math.max(1, Math.floor(w * dpr));
     this.canvas.height = Math.max(1, Math.floor(h * dpr));
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.renderer.setDevicePixelRatio(dpr);
     this.touch.setVisible(this.inMatch);
   }
 
@@ -109,6 +150,7 @@ class ChokepointApp {
     this.leaveSession();
     this.transport = transport;
     this.interpolator.reset();
+    this.renderer.setLocalPlayerId(transport.localPlayerId);
 
     this.unsubs.push(
       transport.onLobbyUpdate((update) => {
@@ -235,16 +277,9 @@ class ChokepointApp {
     const localPlayer = snap?.players.find((p) => p.id === this.transport?.localPlayerId);
     const map = getMapById(snap?.mapId);
 
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    if (localPlayer) {
-      this.lastAimAngle = this.input.getCurrentAimAngle(localPlayer.x, localPlayer.y, (sx, sy) =>
-        this.renderer.screenToWorld(sx, sy, w, h)
-      );
-    }
-
+    // Aim is resolved every render frame against the drawn player & camera (1:1 with the cursor).
     const sampled = this.input.sampleInput(this.lastAimAngle, snap?.phase ?? 'prep');
-    this.interpolator.recordLocalInput(sampled, localPlayer, map);
+    this.interpolator.recordLocalInput(sampled, localPlayer, map, performance.now());
     this.transport.sendInput(sampled);
   }
 
@@ -259,16 +294,16 @@ class ChokepointApp {
 
     if (snap && this.inMatch) {
       const localPlayer = snap.players.find((p) => p.id === localId);
+      // Advance interpolation + camera first so mouse->world uses this frame's exact transform.
+      this.interpolator.getRenderAlpha(nowMs);
+      this.renderer.updateCamera(w, h, snap, this.interpolator, localId, this.lastAimAngle, nowMs, dtSec);
       if (localPlayer) {
-        const pos = this.interpolator.getInterpolatedPlayerPos(
-          localPlayer,
-          localId,
-          this.interpolator.getRenderAlpha(nowMs)
-        );
+        const pos = this.interpolator.getInterpolatedPlayerPos(localPlayer, localId);
         this.lastAimAngle = this.input.getCurrentAimAngle(pos.x, pos.y, (sx, sy) =>
           this.renderer.screenToWorld(sx, sy, w, h)
         );
       }
+      this.audio.tick(snap, localId, dtSec);
       const prompt = this.hud.update(snap, localId);
       this.touch.update(localPlayer, prompt);
     }
@@ -286,6 +321,22 @@ class ChokepointApp {
     );
 
     requestAnimationFrame((t) => this.frame(t));
+  }
+}
+
+function loadFxPref(key: string): boolean {
+  try {
+    return localStorage.getItem(key) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+function saveFxPref(key: string, on: boolean): void {
+  try {
+    localStorage.setItem(key, on ? 'on' : 'off');
+  } catch {
+    // ignore (private mode)
   }
 }
 

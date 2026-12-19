@@ -15,9 +15,9 @@ import {
   triggerExplosion,
   updateReload,
   usePlayerUtility,
-  WEAPONS,
 } from './combat.js';
 import { processPlayerInteract, updateBarbedWire } from './fortify.js';
+import { applyPlayerLocomotion, playerMoveSpeed } from './movement.js';
 import { processAutoPickups, spawnContainersForPrep } from './loot.js';
 import {
   clamp,
@@ -27,14 +27,10 @@ import {
   getMapById,
   isInsideCompound,
   raycastWalls,
-  resolveEntityCollisions,
 } from './map.js';
 import { createRng, Rng } from './rng.js';
 import {
   CheckpointData,
-  DASH_COOLDOWN_SEC,
-  DASH_DURATION_SEC,
-  DASH_SPEED,
   DT,
   GameMode,
   GameState,
@@ -42,10 +38,8 @@ import {
   MapId,
   MARATHON_MAX_WAVE,
   MAX_PLAYERS,
-  PLAYER_DOWNED_SPEED,
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
-  PLAYER_SPEED,
   PlayerInput,
   PlayerState,
   PREP_DURATION_SEC,
@@ -406,37 +400,14 @@ export function stepSimulation(
       my /= mag;
     }
 
-    if (justDash && p.status === 'alive' && p.dashCooldown <= 0) {
-      p.dashTimer = DASH_DURATION_SEC;
-      p.dashCooldown = DASH_COOLDOWN_SEC;
-      if (mag > 0.1) {
-        p.dashDirX = mx;
-        p.dashDirY = my;
-      } else {
-        p.dashDirX = Math.cos(p.aimAngle);
-        p.dashDirY = Math.sin(p.aimAngle);
-      }
-      events.push({ type: 'dash', playerId: p.id, x: p.x, y: p.y });
+    const startX = p.x;
+    const startY = p.y;
+    const maxSpeed = playerMoveSpeed(p.status, getActiveWeaponSlot(p).weaponId, p.stimTimer);
+    if (
+      applyPlayerLocomotion(p, mx, my, justDash, p.aimAngle, p.status, maxSpeed, resolvedMap, state.barricades)
+    ) {
+      events.push({ type: 'dash', playerId: p.id, x: startX, y: startY });
     }
-
-    if (p.dashTimer > 0 && p.status === 'alive') {
-      p.vx = p.dashDirX * DASH_SPEED;
-      p.vy = p.dashDirY * DASH_SPEED;
-    } else if (p.status === 'downed') {
-      p.vx = mx * PLAYER_DOWNED_SPEED;
-      p.vy = my * PLAYER_DOWNED_SPEED;
-    } else {
-      const weaponWeight = WEAPONS[getActiveWeaponSlot(p).weaponId].moveSpeedMul;
-      const stimMul = p.stimTimer > 0 ? 1.32 : 1.0;
-      const speed = PLAYER_SPEED * weaponWeight * stimMul;
-      p.vx = mx * speed;
-      p.vy = my * speed;
-    }
-
-    const pos = { x: p.x + p.vx * DT, y: p.y + p.vy * DT };
-    resolveEntityCollisions(pos, PLAYER_RADIUS, resolvedMap, state.barricades, false);
-    p.x = pos.x;
-    p.y = pos.y;
 
     processAutoPickups(state, p, events);
     processPlayerInteract(state, p, interact, justInteract, resolvedMap, DT, rng, events);

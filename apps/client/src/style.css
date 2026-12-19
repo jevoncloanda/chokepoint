@@ -245,6 +245,27 @@ input[type='password']:focus {
   background: #273240;
 }
 
+/* Non-blocking sprite preload indicator (PLAY SOLO / HOST GAME) */
+.btn.is-loading {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn.is-loading::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: var(--load, 0%);
+  background: rgba(17, 22, 28, 0.55);
+  transition: width 0.15s linear;
+}
+
+.btn-steel.is-loading::after {
+  background: var(--amber);
+}
+
 .btn-amber {
   background: var(--amber);
   color: #11161c;
@@ -475,11 +496,31 @@ input[type='password']:focus {
 }
 
 .hud-right-tools {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 5px;
   pointer-events: auto;
+}
+
+/* FX options popover (screen shake / tension pulse); absolutely positioned, never reflows the bar */
+.fx-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 6px;
+  background: rgba(14, 19, 25, 0.94);
+  border: 1px solid var(--panel-border);
+  z-index: 5;
+}
+
+.fx-panel[hidden] {
+  display: none;
 }
 
 .room-badge {
