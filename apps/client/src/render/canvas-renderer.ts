@@ -71,12 +71,27 @@ interface ImpactParticle {
 
 const MAX_PARTICLES = 140;
 
+/** Fixed warm tungsten ceiling lamps inside each compound (fragile lit refuge in night siege). */
+const COMPOUND_LAMPS: Record<MapId, Array<{ x: number; y: number; r: number }>> = {
+  safehouse: [
+    { x: 1245, y: 1400, r: 225 },
+    { x: 1600, y: 1400, r: 255 },
+    { x: 1955, y: 1400, r: 225 },
+  ],
+  precinct: [
+    { x: 1215, y: 1400, r: 230 },
+    { x: 1600, y: 1400, r: 265 },
+    { x: 1975, y: 1400, r: 230 },
+  ],
+};
+
 /**
- * Door Kickers-inspired muted daylight cutaway 2D Canvas renderer.
+ * Darkwood-inspired gritty cutaway 2D Canvas renderer.
  * - Caches baked 512x512 static map chunks per MapId.
  * - Tapered caliber-distinct tracers, weapon-shaped muzzle flashes, pooled surface impact particles.
- * - Single-pass low-res offscreen dusk lighting on Wave 7+ & Boss waves.
- * - Safe-area edge-of-screen directional chevrons for Downed allies, Bosses, and Prep crates.
+ * - Single-pass low-res offscreen Day-Prep vignette / Night-Siege darkness with player flashlights,
+ *   warm compound ceiling lamps, and combat bursts (zero canvas blur filters).
+ * - Above-darkness telegraphs, nameplates, high-contrast aim reticle, and backed edge chevrons.
  */
 export class CutawayRenderer {
   private map: MapDef;
@@ -103,13 +118,20 @@ export class CutawayRenderer {
   private offY = 0;
   private lastShotKey = '';
 
+  // Smooth Day-Prep <-> Night-Siege lighting transition & lamp damage flicker
+  private currentDarkness = 0;
+  private lampFlickerTimer = 0;
+  private cursorScreenX = 0;
+  private cursorScreenY = 0;
+  private cursorActive = false;
+
   private tracers: TracerFx[] = [];
   private explosions: ExplosionFx[] = [];
   private texts: FloatingTextFx[] = [];
   private particles: ImpactParticle[] = [];
   private particleCursor = 0;
 
-  // Reusable low-res offscreen canvas for single-pass dusk lighting
+  // Reusable low-res offscreen canvas for single-pass Darkwood lighting
   private lightCanvas: HTMLCanvasElement;
   private lightCtx: CanvasRenderingContext2D | null;
 
@@ -332,8 +354,10 @@ export class CutawayRenderer {
         });
       } else if (ev.type === 'barricade_damaged') {
         this.spawnParticles(ev.x, ev.y, 'wood', 5, 0);
+        this.lampFlickerTimer = Math.max(this.lampFlickerTimer, 0.75);
       } else if (ev.type === 'barricade_broken') {
         this.spawnParticles(ev.x, ev.y, 'wood', 12, 0);
+        this.lampFlickerTimer = Math.max(this.lampFlickerTimer, 1.4);
       } else if (ev.type === 'player_revived') {
         this.texts.push({
           x: ev.x,
@@ -345,6 +369,12 @@ export class CutawayRenderer {
         });
       }
     }
+  }
+
+  setCursorScreenPos(x: number, y: number, active: boolean): void {
+    this.cursorScreenX = x;
+    this.cursorScreenY = y;
+    this.cursorActive = active;
   }
 
   setDevicePixelRatio(dpr: number): void {
@@ -494,7 +524,7 @@ export class CutawayRenderer {
       pt.vy *= 0.9;
     }
 
-    ctx.fillStyle = '#2a2f2a';
+    ctx.fillStyle = '#181b1a';
     ctx.fillRect(0, 0, viewportW, viewportH);
 
     this.localPlayerId = localPlayerId;
@@ -502,6 +532,7 @@ export class CutawayRenderer {
     const alpha = interpolator.getRenderAlpha(nowMs);
     this.actors.update(dtSec);
     this.decals.update(dtSec);
+    if (this.lampFlickerTimer > 0) this.lampFlickerTimer = Math.max(0, this.lampFlickerTimer - dtSec);
 
     // Micro screen-shake (visual only; aim math uses the unshaken camera)
     this.shake = Math.max(0, this.shake - dtSec * 22);
@@ -535,79 +566,156 @@ export class CutawayRenderer {
     if (snap) {
       this.trackAcidSplats(snap);
       this.decals.draw(ctx, this.camX - halfW, this.camY - halfH, this.camX + halfW, this.camY + halfH);
-      this.drawSupplyStations(ctx);
+      this.drawSupplyStations(ctx, nowMs);
       this.drawTraps(ctx, snap);
       this.drawBarricades(ctx, snap);
       this.drawContainers(ctx, snap);
       this.drawDrops(ctx, snap);
-      this.drawEnemyTelegraphs(ctx, snap, interpolator, alpha, nowMs);
       this.actors.drawEnemies(ctx, snap, interpolator, dtSec, nowMs);
       this.actors.drawPlayers(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.drawProjectiles(ctx, snap);
       this.drawEffects(ctx);
-      this.actors.drawNameplates(ctx, snap);
-      this.actors.prune(snap);
     }
 
     ctx.restore();
 
     if (snap) {
-      // Single-pass dusk lighting on Wave 7+ or Boss waves
+      // 2. Darkwood Day-Prep overcast vignette / Night-Siege flashlight & warm compound lamp pass
       const hasBoss = snap.enemies.some((e) => e.isBoss);
-      if (snap.wave >= 7 || hasBoss) {
-        this.drawDuskLighting(
-          ctx,
-          viewportW,
-          viewportH,
-          snap,
-          interpolator,
-          localPlayerId,
-          localAimAngle,
-          alpha,
-          hasBoss
-        );
-      }
+      this.drawDarkwoodLighting(
+        ctx,
+        viewportW,
+        viewportH,
+        snap,
+        interpolator,
+        localPlayerId,
+        localAimAngle,
+        alpha,
+        hasBoss,
+        nowMs,
+        dtSec
+      );
 
+      // 3. Above-darkness world overlays (always 100% readable in Night Siege)
+      ctx.save();
+      ctx.translate(this.offX + this.shakeX, this.offY + this.shakeY);
+      ctx.scale(this.zoom, this.zoom);
+      this.drawEnemyTelegraphs(ctx, snap, interpolator, alpha, nowMs);
+      this.drawBomberBeacons(ctx, snap, interpolator, alpha, nowMs);
+      this.actors.drawEnemyHealthBars(ctx, snap, interpolator);
+      this.actors.drawNameplates(ctx, snap);
+      this.drawFloatingTexts(ctx);
+      this.drawAimSightline(ctx, snap, interpolator, localPlayerId, localAimAngle);
+      this.actors.prune(snap);
+      ctx.restore();
+
+      // 4. Screen-space reticle, backed directional chevrons & minimap
+      this.drawAimReticle(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.drawEdgeChevrons(ctx, viewportW, viewportH, snap, interpolator, localPlayerId, alpha, nowMs);
       this.drawMinimap(ctx, viewportW, viewportH, snap, localPlayerId);
     }
   }
 
-  private drawSupplyStations(ctx: CanvasRenderingContext2D): void {
+  private drawSupplyStations(ctx: CanvasRenderingContext2D, nowMs: number): void {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '700 9px monospace';
+    ctx.font = '700 8.5px monospace';
     for (const st of this.map.supplyStations) {
       const isAmmo = st.kind === 'ammo';
-      // Cast shadow (light from top-left)
-      ctx.fillStyle = 'rgba(12, 16, 20, 0.3)';
-      ctx.fillRect(st.x - 22, st.y - 12, 52, 34);
-      // Steel workbench with top bevel
-      ctx.fillStyle = '#3b4148';
-      ctx.fillRect(st.x - 26, st.y - 17, 52, 34);
-      ctx.fillStyle = '#4f5760';
-      ctx.fillRect(st.x - 24, st.y - 15, 48, 6);
-      ctx.strokeStyle = '#15191e';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(st.x - 26, st.y - 17, 52, 34);
-      // Contents
+      // Grounded cast shadow
+      ctx.fillStyle = 'rgba(6, 8, 12, 0.48)';
+      ctx.fillRect(st.x - 24, st.y - 14, 58, 38);
+
       if (isAmmo) {
-        ctx.fillStyle = '#556b2f';
-        ctx.fillRect(st.x - 20, st.y - 5, 16, 12);
-        ctx.fillRect(st.x + 2, st.y - 5, 16, 12);
-        ctx.fillStyle = '#c99a3c';
-        for (let i = 0; i < 4; i++) ctx.fillRect(st.x - 18 + i * 4, st.y - 8, 2, 4);
+        // Heavy dark timber & steel ammo workbench
+        ctx.fillStyle = '#2d241b';
+        ctx.fillRect(st.x - 28, st.y - 18, 56, 36);
+        // Dark timber tabletop planks + steel rim
+        ctx.fillStyle = '#473728';
+        ctx.fillRect(st.x - 25, st.y - 15, 50, 30);
+        ctx.fillStyle = 'rgba(18, 12, 8, 0.45)';
+        ctx.fillRect(st.x - 25, st.y - 5, 50, 1.4);
+        ctx.fillRect(st.x - 25, st.y + 5, 50, 1.4);
+        // Olive-drab metal ammo tins with lid clasps
+        ctx.fillStyle = '#3b4a2b';
+        ctx.fillRect(st.x - 22, st.y - 12, 18, 13);
+        ctx.strokeStyle = '#141a0e';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(st.x - 22, st.y - 12, 18, 13);
+        ctx.fillStyle = '#9ca3af';
+        ctx.fillRect(st.x - 15, st.y - 1, 4, 2);
+
+        ctx.fillStyle = '#354326';
+        ctx.fillRect(st.x - 1, st.y - 12, 17, 13);
+        ctx.strokeRect(st.x - 1, st.y - 12, 17, 13);
+        ctx.fillStyle = '#9ca3af';
+        ctx.fillRect(st.x + 6, st.y - 1, 4, 2);
+
+        // Brass shell box & clipped rifle magazines
+        ctx.fillStyle = '#8b6928';
+        ctx.fillRect(st.x - 21, st.y + 4, 15, 8);
+        ctx.fillStyle = '#eab308';
+        for (let i = 0; i < 4; i++) ctx.fillRect(st.x - 19 + i * 3.4, st.y + 6, 2, 4);
+        ctx.fillStyle = '#1f242a';
+        ctx.fillRect(st.x + 1, st.y + 4, 14, 4);
+        ctx.fillRect(st.x + 3, st.y + 9, 14, 4);
+
+        // Iron corner bolts & outer frame
+        ctx.strokeStyle = '#101317';
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(st.x - 28, st.y - 18, 56, 36);
+        ctx.fillStyle = '#6b7280';
+        for (const [bx, by] of [
+          [-26, -16],
+          [24, -16],
+          [-26, 14],
+          [24, 14],
+        ]) {
+          ctx.fillRect(st.x + bx, st.y + by, 2, 2);
+        }
+        // Subtle warm stenciled tag on dark metal plate
+        ctx.fillStyle = 'rgba(18, 22, 26, 0.85)';
+        ctx.fillRect(st.x - 18, st.y + 20, 36, 11);
+        ctx.fillStyle = '#d99a2b';
+        ctx.fillText('AMMO', st.x, st.y + 25.5);
       } else {
-        ctx.fillStyle = '#e5e7eb';
-        ctx.fillRect(st.x - 12, st.y - 7, 24, 15);
-        ctx.fillStyle = '#dc2626';
-        ctx.fillRect(st.x - 2, st.y - 5, 4, 11);
-        ctx.fillRect(st.x - 6, st.y - 1.5, 12, 4);
+        // Battered white/steel field medical trunk
+        ctx.fillStyle = '#2d333a';
+        ctx.fillRect(st.x - 27, st.y - 17, 54, 34);
+        ctx.fillStyle = '#b9beb8';
+        ctx.fillRect(st.x - 24, st.y - 14, 48, 28);
+        // Subtle wear grime wash over painted trunk lid
+        ctx.fillStyle = 'rgba(42, 46, 44, 0.16)';
+        ctx.fillRect(st.x - 24, st.y + 2, 48, 12);
+        // Dark latch straps across trunk
+        ctx.fillStyle = '#272c32';
+        ctx.fillRect(st.x - 18, st.y - 15, 5, 30);
+        ctx.fillRect(st.x + 13, st.y - 15, 5, 30);
+        // Worn red-cross emblem in center
+        ctx.fillStyle = '#a82222';
+        ctx.fillRect(st.x - 3, st.y - 8, 6, 16);
+        ctx.fillRect(st.x - 8, st.y - 3, 16, 6);
+        // Rolled white gauze bandages tucked beside trunk
+        ctx.fillStyle = '#d6d3c8';
+        ctx.beginPath();
+        ctx.arc(st.x - 21, st.y + 7, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        // Faint pulsing soft green status LED
+        const ledAlpha = 0.55 + 0.35 * Math.sin(nowMs * 0.005);
+        ctx.fillStyle = `rgba(52, 211, 153, ${ledAlpha.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(st.x + 21, st.y - 10, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#11151a';
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(st.x - 27, st.y - 17, 54, 34);
+
+        ctx.fillStyle = 'rgba(18, 22, 26, 0.85)';
+        ctx.fillRect(st.x - 16, st.y + 19, 32, 11);
+        ctx.fillStyle = '#4ade80';
+        ctx.fillText('MED', st.x, st.y + 24.5);
       }
-      ctx.fillStyle = isAmmo ? '#fbbf24' : '#34d399';
-      ctx.fillRect(st.x - 26, st.y + 17, 52, 2);
-      ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
-      ctx.fillText(isAmmo ? 'AMMO' : 'MED', st.x, st.y + 26);
     }
   }
 
@@ -626,13 +734,12 @@ export class CutawayRenderer {
       }
 
       if (tr.kind === 'wire') {
-        ctx.fillStyle = 'rgba(30, 34, 38, 0.18)';
+        ctx.fillStyle = 'rgba(20, 24, 28, 0.24)';
         ctx.beginPath();
         ctx.arc(tr.x, tr.y, tr.radius, 0, Math.PI * 2);
         ctx.fill();
-        // Coiled concertina loops
-        ctx.strokeStyle = '#1f2937';
-        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = '#161b22';
+        ctx.lineWidth = 2.8;
         for (let pass = 0; pass < 2; pass++) {
           ctx.beginPath();
           for (let k = 0; k < 9; k++) {
@@ -643,33 +750,33 @@ export class CutawayRenderer {
             ctx.arc(cx, cy, tr.radius * 0.3, 0, Math.PI * 2);
           }
           ctx.stroke();
-          ctx.strokeStyle = '#a8b0b8';
+          ctx.strokeStyle = '#8b949e';
           ctx.lineWidth = 1.1;
         }
       } else {
-        // Explosive barrel: shadow, steel body, rim, hazard band
-        ctx.fillStyle = 'rgba(12, 16, 20, 0.32)';
+        // Weathered explosive fuel drum: deep shadow, dark rusted crimson body, hazard band
+        ctx.fillStyle = 'rgba(8, 10, 14, 0.44)';
         ctx.beginPath();
         ctx.ellipse(tr.x + 6, tr.y + 7, tr.radius, tr.radius * 0.9, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#9f2a22';
+        ctx.fillStyle = '#8a221b';
         ctx.beginPath();
         ctx.arc(tr.x, tr.y, tr.radius, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#3f0f0b';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#2d0a08';
+        ctx.lineWidth = 2.2;
         ctx.stroke();
-        ctx.strokeStyle = '#c8473b';
+        ctx.strokeStyle = '#b9382e';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(tr.x, tr.y, tr.radius - 4, Math.PI * 1.05, Math.PI * 1.75);
         ctx.stroke();
-        ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#eab308';
+        ctx.lineWidth = 2.8;
         ctx.beginPath();
         ctx.arc(tr.x, tr.y, tr.radius * 0.55, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.fillStyle = '#2b2b2b';
+        ctx.fillStyle = '#1f2328';
         ctx.beginPath();
         ctx.arc(tr.x + tr.radius * 0.35, tr.y - tr.radius * 0.3, 3, 0, Math.PI * 2);
         ctx.fill();
@@ -681,10 +788,10 @@ export class CutawayRenderer {
     for (const b of snap.barricades) {
       if (b.hp <= 0) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.35)';
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.34)';
         ctx.lineWidth = 2;
         ctx.setLineDash([8, 6]);
-        ctx.strokeRect(b.x + 3, b.y + 3, b.w - 6, b.h - 6);
+        ctx.strokeRect(b.x + 4, b.y + 4, b.w - 8, b.h - 8);
         ctx.restore();
         continue;
       }
@@ -692,43 +799,67 @@ export class CutawayRenderer {
       const ratio = b.hp / b.maxHp;
       const planks = Math.max(1, Math.ceil(ratio * 4));
       const horizontal = b.orientation === 'h';
-      // Cast shadow
-      ctx.fillStyle = 'rgba(12, 16, 20, 0.3)';
+      const damaged = ratio < 0.72;
+
+      // Grounded cast shadow
+      ctx.fillStyle = 'rgba(8, 10, 14, 0.45)';
       ctx.fillRect(b.x + 6, b.y + 7, b.w, b.h);
+
+      const boardTones = ['#6e4b2a', '#5a3b1f', '#785330', '#51351c'];
       for (let p = 0; p < planks; p++) {
-        // Slight alternating skew reads as hand-nailed boards
-        const skew = (p % 2 === 0 ? 1 : -1) * 0.04;
+        const skew = (p % 2 === 0 ? 1 : -1) * (0.035 + (p === 2 ? 0.02 : 0));
         ctx.save();
         if (horizontal) {
-          const ph = Math.max(5, (b.h + 8) / 4);
+          const ph = Math.max(5.5, (b.h + 8) / 4);
           const py = b.y - 4 + p * ph;
           ctx.translate(b.x + b.w / 2, py + ph / 2);
           ctx.rotate(skew);
-          ctx.fillStyle = p % 2 === 0 ? '#a16c3c' : '#8a592e';
-          ctx.fillRect(-b.w / 2 - 6, -ph / 2 + 0.5, b.w + 12, ph - 1);
-          ctx.strokeStyle = '#3d2614';
-          ctx.lineWidth = 1.4;
-          ctx.strokeRect(-b.w / 2 - 6, -ph / 2 + 0.5, b.w + 12, ph - 1);
-          ctx.fillStyle = 'rgba(255, 240, 210, 0.12)';
-          ctx.fillRect(-b.w / 2 - 5, -ph / 2 + 1, b.w + 10, 1.5);
-          ctx.fillStyle = '#d4d4d8';
-          ctx.fillRect(-b.w / 2 + 2, -1, 2, 2);
-          ctx.fillRect(b.w / 2 - 4, -1, 2, 2);
+          ctx.fillStyle = boardTones[p % boardTones.length];
+          ctx.fillRect(-b.w / 2 - 7, -ph / 2 + 0.5, b.w + 14, ph - 1);
+          // Wood grain line
+          ctx.fillStyle = 'rgba(22, 12, 6, 0.45)';
+          ctx.fillRect(-b.w / 2 - 4, 0, b.w + 8, 1);
+          if (damaged && p % 2 === 1) {
+            // Splintered damage crack
+            ctx.strokeStyle = '#1a0e06';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(-12 + p * 8, -ph / 2);
+            ctx.lineTo(-4 + p * 8, 0);
+            ctx.lineTo(-10 + p * 8, ph / 2);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = '#1c1108';
+          ctx.lineWidth = 1.6;
+          ctx.strokeRect(-b.w / 2 - 7, -ph / 2 + 0.5, b.w + 14, ph - 1);
+          // Iron nail heads
+          ctx.fillStyle = '#9ca3af';
+          ctx.fillRect(-b.w / 2 + 2, -1.5, 2.5, 2.5);
+          ctx.fillRect(b.w / 2 - 5, -1.5, 2.5, 2.5);
         } else {
-          const pw = Math.max(5, (b.w + 8) / 4);
+          const pw = Math.max(5.5, (b.w + 8) / 4);
           const px = b.x - 4 + p * pw;
           ctx.translate(px + pw / 2, b.y + b.h / 2);
           ctx.rotate(skew);
-          ctx.fillStyle = p % 2 === 0 ? '#a16c3c' : '#8a592e';
-          ctx.fillRect(-pw / 2 + 0.5, -b.h / 2 - 6, pw - 1, b.h + 12);
-          ctx.strokeStyle = '#3d2614';
-          ctx.lineWidth = 1.4;
-          ctx.strokeRect(-pw / 2 + 0.5, -b.h / 2 - 6, pw - 1, b.h + 12);
-          ctx.fillStyle = 'rgba(255, 240, 210, 0.12)';
-          ctx.fillRect(-pw / 2 + 1, -b.h / 2 - 5, 1.5, b.h + 10);
-          ctx.fillStyle = '#d4d4d8';
-          ctx.fillRect(-1, -b.h / 2 + 2, 2, 2);
-          ctx.fillRect(-1, b.h / 2 - 4, 2, 2);
+          ctx.fillStyle = boardTones[p % boardTones.length];
+          ctx.fillRect(-pw / 2 + 0.5, -b.h / 2 - 7, pw - 1, b.h + 14);
+          ctx.fillStyle = 'rgba(22, 12, 6, 0.45)';
+          ctx.fillRect(0, -b.h / 2 - 4, 1, b.h + 8);
+          if (damaged && p % 2 === 1) {
+            ctx.strokeStyle = '#1a0e06';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(-pw / 2, -12 + p * 8);
+            ctx.lineTo(0, -4 + p * 8);
+            ctx.lineTo(pw / 2, -10 + p * 8);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = '#1c1108';
+          ctx.lineWidth = 1.6;
+          ctx.strokeRect(-pw / 2 + 0.5, -b.h / 2 - 7, pw - 1, b.h + 14);
+          ctx.fillStyle = '#9ca3af';
+          ctx.fillRect(-1.5, -b.h / 2 + 2, 2.5, 2.5);
+          ctx.fillRect(-1.5, b.h / 2 - 5, 2.5, 2.5);
         }
         ctx.restore();
       }
@@ -737,76 +868,85 @@ export class CutawayRenderer {
 
   private drawContainers(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
     for (const c of snap.containers) {
-      const w = c.kind === 'weapon' ? 44 : 36;
-      const h = c.kind === 'weapon' ? 26 : 28;
+      const w = c.kind === 'weapon' ? 46 : 38;
+      const h = c.kind === 'weapon' ? 28 : 30;
       const x = c.x - w / 2;
       const y = c.y - h / 2;
-      ctx.fillStyle = 'rgba(12, 16, 20, 0.32)';
+      ctx.fillStyle = 'rgba(8, 10, 14, 0.45)';
       ctx.fillRect(x + 6, y + 7, w, h);
 
       if (c.opened) {
-        // Pried-open empty crate: dark interior, lid shoved aside
-        ctx.fillStyle = '#5b4630';
+        // Pried-open empty crate: dark interior, splintered lid shoved aside
+        ctx.fillStyle = '#3d2e20';
         ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#2a2018';
+        ctx.fillStyle = '#17120d';
         ctx.fillRect(x + 4, y + 4, w - 8, h - 8);
+        ctx.strokeStyle = '#120d09';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(x, y, w, h);
         ctx.save();
         ctx.translate(x + w + 2, y + h * 0.5);
         ctx.rotate(0.5);
-        ctx.fillStyle = '#7a5c3a';
+        ctx.fillStyle = '#57412b';
         ctx.fillRect(-4, -h / 2, 8, h);
+        ctx.strokeStyle = '#17110b';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(-4, -h / 2, 8, h);
         ctx.restore();
         continue;
       }
 
       if (c.kind === 'weapon') {
-        // Olive military hard case with latches
-        ctx.fillStyle = '#4b5a37';
+        // Weathered olive military steel case with reinforcing ribs & metal latches
+        ctx.fillStyle = '#374429';
         ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#5e7046';
+        ctx.fillStyle = '#475736';
         ctx.fillRect(x + 2, y + 2, w - 4, 5);
-        ctx.strokeStyle = '#1c2414';
-        ctx.lineWidth = 2;
+        ctx.fillStyle = 'rgba(12, 16, 10, 0.35)';
+        ctx.fillRect(x + 6, y + 8, w - 12, 2);
+        ctx.fillRect(x + 6, y + h - 10, w - 12, 2);
+        ctx.strokeStyle = '#11160d';
+        ctx.lineWidth = 2.2;
         ctx.strokeRect(x, y, w, h);
-        ctx.fillStyle = '#d4d4d8';
-        ctx.fillRect(x + 8, y + h / 2 - 2, 5, 4);
-        ctx.fillRect(x + w - 13, y + h / 2 - 2, 5, 4);
-        ctx.fillStyle = '#f59e0b';
-        ctx.fillRect(x + w / 2 - 7, y + h - 6, 14, 3);
+        ctx.fillStyle = '#9ca3af';
+        ctx.fillRect(x + 7, y + h / 2 - 2.5, 5, 5);
+        ctx.fillRect(x + w - 12, y + h / 2 - 2.5, 5, 5);
+        ctx.fillStyle = '#d99a2b';
+        ctx.fillRect(x + w / 2 - 8, y + h - 6, 16, 3);
       } else if (c.kind === 'med') {
-        ctx.fillStyle = '#e5e7eb';
+        // Battered field med case
+        ctx.fillStyle = '#b4b8b2';
         ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = '#cdd1cb';
         ctx.fillRect(x + 2, y + 2, w - 4, 4);
-        ctx.fillStyle = '#dc2626';
+        ctx.fillStyle = '#272c32';
+        ctx.fillRect(x + 5, y, 4, h);
+        ctx.fillRect(x + w - 9, y, 4, h);
+        ctx.fillStyle = '#b42323';
         ctx.fillRect(c.x - 3, c.y - 8, 6, 16);
         ctx.fillRect(c.x - 8, c.y - 3, 16, 6);
-        ctx.strokeStyle = '#374151';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#1a1f25';
+        ctx.lineWidth = 2.2;
         ctx.strokeRect(x, y, w, h);
       } else {
-        // Weathered wooden supply crate: planks + cross brace
-        ctx.fillStyle = '#9c7c4e';
+        // Banded dark-wood survival supply crate
+        ctx.fillStyle = '#6b5031';
         ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = 'rgba(63, 46, 24, 0.55)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(26, 18, 10, 0.65)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         for (let i = 1; i < 4; i++) {
           ctx.moveTo(x, y + (h * i) / 4);
           ctx.lineTo(x + w, y + (h * i) / 4);
         }
         ctx.stroke();
-        ctx.strokeStyle = '#5d4426';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(x + 3, y + 3);
-        ctx.lineTo(x + w - 3, y + h - 3);
-        ctx.stroke();
-        ctx.strokeStyle = '#3f2e18';
-        ctx.lineWidth = 2;
+        // Iron strapping bands
+        ctx.fillStyle = '#262b30';
+        ctx.fillRect(x + 6, y, 4, h);
+        ctx.fillRect(x + w - 10, y, 4, h);
+        ctx.strokeStyle = '#1c130a';
+        ctx.lineWidth = 2.2;
         ctx.strokeRect(x, y, w, h);
-        ctx.fillStyle = 'rgba(255, 236, 200, 0.14)';
-        ctx.fillRect(x + 2, y + 2, w - 4, 2);
       }
 
       if (c.openProgress > 0) {
@@ -1067,24 +1207,146 @@ export class CutawayRenderer {
       ctx.lineWidth = 4 * (1 - t);
       ctx.stroke();
     }
+  }
 
+  private drawFloatingTexts(ctx: CanvasRenderingContext2D): void {
     ctx.font = '700 12px monospace';
     ctx.textAlign = 'center';
     for (const ft of this.texts) {
       const a = Math.max(0, 1 - ft.age / ft.maxAge);
       ctx.globalAlpha = a;
+      ctx.fillStyle = 'rgba(10, 12, 16, 0.78)';
+      ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
       ctx.fillStyle = ft.color;
       ctx.fillText(ft.text, ft.x, ft.y);
     }
     ctx.globalAlpha = 1;
   }
 
+  /** Pulsing Bomber beacons drawn above darkness so volatile rushers are always fair to spot. */
+  private drawBomberBeacons(
+    ctx: CanvasRenderingContext2D,
+    snap: Snapshot,
+    interpolator: SnapshotInterpolator,
+    alpha: number,
+    nowMs: number
+  ): void {
+    const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.022);
+    for (const e of snap.enemies) {
+      if (e.kind !== 'bomber') continue;
+      const pos = interpolator.getInterpolatedEnemyPos(e.id, e.x, e.y, alpha);
+      ctx.fillStyle = `rgba(249, 115, 22, ${(0.22 + pulse * 0.25).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, 12 + pulse * 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = pulse > 0.45 ? '#fef08a' : '#ef4444';
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /** Subtle high-contrast broken laser sightline drawn above darkness. */
+  private drawAimSightline(
+    ctx: CanvasRenderingContext2D,
+    snap: Snapshot,
+    interpolator: SnapshotInterpolator,
+    localPlayerId: string,
+    localAimAngle: number
+  ): void {
+    const local = snap.players.find((p) => p.id === localPlayerId);
+    if (!local || local.status === 'dead') return;
+    const pos = interpolator.getInterpolatedPlayerPos(local, localPlayerId);
+    const cos = Math.cos(localAimAngle);
+    const sin = Math.sin(localAimAngle);
+
+    let maxLen = 290;
+    if (this.cursorActive) {
+      const cw = this.screenToWorld(this.cursorScreenX, this.cursorScreenY);
+      maxLen = Math.max(48, Math.min(380, Math.hypot(cw.x - pos.x, cw.y - pos.y) - 14));
+    }
+
+    ctx.save();
+    ctx.setLineDash([7, 7]);
+    ctx.strokeStyle = 'rgba(255, 244, 232, 0.28)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(pos.x + cos * 36, pos.y + sin * 36);
+    ctx.lineTo(pos.x + cos * maxLen, pos.y + sin * maxLen);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.34)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  /** Crisp high-contrast tactical crosshair reticle at the cursor (or projected aim point). */
+  private drawAimReticle(
+    ctx: CanvasRenderingContext2D,
+    snap: Snapshot,
+    interpolator: SnapshotInterpolator,
+    localPlayerId: string,
+    localAimAngle: number
+  ): void {
+    const local = snap.players.find((p) => p.id === localPlayerId);
+    if (!local || local.status === 'dead') return;
+    let rx = this.cursorScreenX;
+    let ry = this.cursorScreenY;
+    if (!this.cursorActive) {
+      const pos = interpolator.getInterpolatedPlayerPos(local, localPlayerId);
+      const sp = this.worldToScreen(
+        pos.x + Math.cos(localAimAngle) * 140,
+        pos.y + Math.sin(localAimAngle) * 140
+      );
+      rx = sp.x;
+      ry = sp.y;
+    }
+
+    const gap = 5;
+    const arm = 7;
+    ctx.save();
+    ctx.translate(Math.round(rx) + 0.5, Math.round(ry) + 0.5);
+    // Dark outline pass for contrast on bright wood/concrete & night lighting
+    ctx.strokeStyle = 'rgba(8, 10, 14, 0.88)';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-gap - arm, 0);
+    ctx.lineTo(-gap, 0);
+    ctx.moveTo(gap, 0);
+    ctx.lineTo(gap + arm, 0);
+    ctx.moveTo(0, -gap - arm);
+    ctx.lineTo(0, -gap);
+    ctx.moveTo(0, gap);
+    ctx.lineTo(0, gap + arm);
+    ctx.stroke();
+
+    // Crisp off-white tactical brackets
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.94)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // High-contrast micro center dot
+    ctx.fillStyle = '#0d1014';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f87171';
+    ctx.beginPath();
+    ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   /**
-   * Single-pass low-res offscreen dusk lighting (Wave 7+ & Boss waves).
-   * Moderate twilight opacity (~35% max) with soft destination-out cutouts
-   * for player flashlight cones, personal halos, muzzle flashes, and explosions.
+   * Darkwood Day-Prep vs. Night-Siege Lighting (single-pass low-res offscreen buffer, zero blur):
+   * - Prep: overcast dusk edge vignette (~0.14-0.18) so outer scouting stays clear.
+   * - Wave Siege: smoothly transitions into deep night (~0.58 W1-3, ~0.76 W4+ / Boss).
+   * - Punches player manual-aim flashlight cones (~390 reach, 55 deg) + personal halos (~112),
+   *   3 warm tungsten compound ceiling lamps (with damage/boss flicker), muzzle flashes & blasts.
    */
-  private drawDuskLighting(
+  private drawDarkwoodLighting(
     ctx: CanvasRenderingContext2D,
     viewportW: number,
     viewportH: number,
@@ -1093,10 +1355,37 @@ export class CutawayRenderer {
     localPlayerId: string,
     localAimAngle: number,
     alpha: number,
-    hasBoss: boolean
+    hasBoss: boolean,
+    nowMs: number,
+    dtSec: number
   ): void {
     const lctx = this.lightCtx;
     if (!lctx) return;
+
+    const targetDarkness =
+      snap.phase === 'prep'
+        ? 0.0
+        : hasBoss || snap.wave >= 4
+          ? 0.76
+          : 0.58;
+
+    const blend = 1 - Math.exp(-2.4 * dtSec);
+    this.currentDarkness += (targetDarkness - this.currentDarkness) * blend;
+
+    // 1. Overcast dusk / late-afternoon atmospheric edge vignette (always active in Prep, subtle in Wave)
+    if (this.currentDarkness < 0.28) {
+      const vigStrength = 0.16 * (1 - this.currentDarkness / 0.28);
+      const cx = viewportW * 0.5;
+      const cy = viewportH * 0.5;
+      const outerR = Math.hypot(cx, cy);
+      const vig = ctx.createRadialGradient(cx, cy, outerR * 0.42, cx, cy, outerR);
+      vig.addColorStop(0, 'rgba(12, 16, 22, 0)');
+      vig.addColorStop(1, `rgba(10, 14, 18, ${vigStrength.toFixed(3)})`);
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, viewportW, viewportH);
+    }
+
+    if (this.currentDarkness < 0.02) return;
 
     const scale = 0.32;
     const lw = Math.max(64, Math.round(viewportW * scale));
@@ -1106,23 +1395,22 @@ export class CutawayRenderer {
       this.lightCanvas.height = lh;
     }
 
-    const darkness = hasBoss ? 0.36 : Math.min(0.35, 0.24 + (snap.wave - 7) * 0.03);
-
     lctx.globalCompositeOperation = 'source-over';
     lctx.clearRect(0, 0, lw, lh);
-    lctx.fillStyle = `rgba(10, 17, 30, ${darkness.toFixed(2)})`;
+    lctx.fillStyle = `rgba(7, 10, 16, ${this.currentDarkness.toFixed(3)})`;
     lctx.fillRect(0, 0, lw, lh);
 
     lctx.globalCompositeOperation = 'destination-out';
 
-    const cutoutCircle = (wx: number, wy: number, worldRadius: number) => {
+    const cutoutCircle = (wx: number, wy: number, worldRadius: number, strength = 1.0) => {
       const sp = this.worldToScreen(wx, wy, viewportW, viewportH);
       const sx = sp.x * scale;
       const sy = sp.y * scale;
       const sr = worldRadius * this.zoom * scale;
       if (sr <= 1) return;
-      const g = lctx.createRadialGradient(sx, sy, sr * 0.15, sx, sy, sr);
-      g.addColorStop(0, 'rgba(0,0,0,1)');
+      const g = lctx.createRadialGradient(sx, sy, sr * 0.14, sx, sy, sr);
+      g.addColorStop(0, `rgba(0,0,0,${strength.toFixed(2)})`);
+      g.addColorStop(0.65, `rgba(0,0,0,${(strength * 0.52).toFixed(2)})`);
       g.addColorStop(1, 'rgba(0,0,0,0)');
       lctx.fillStyle = g;
       lctx.beginPath();
@@ -1130,51 +1418,80 @@ export class CutawayRenderer {
       lctx.fill();
     };
 
+    // Warm compound ceiling lamps (fragile lit refuge with subtle flicker on barricade hit or Boss wave)
+    const lamps = COMPOUND_LAMPS[snap.mapId] ?? COMPOUND_LAMPS.safehouse;
+    const flickerActive = this.lampFlickerTimer > 0 || hasBoss;
+    const flickerWave = flickerActive
+      ? 0.84 + 0.16 * Math.sin(nowMs * 0.043) * Math.cos(nowMs * 0.019)
+      : 0.97 + 0.03 * Math.sin(nowMs * 0.004);
+
+    for (let i = 0; i < lamps.length; i++) {
+      const lamp = lamps[i];
+      const f = i === 1 ? flickerWave : 0.92 + 0.08 * flickerWave;
+      cutoutCircle(lamp.x, lamp.y, lamp.r * f, 0.82 * f);
+    }
+
+    // Living players: tight personal ambient halo (~112) + manual-aim flashlight cone (~390 reach, 55 deg)
+    const halfConeRad = 0.48; // ~55 deg total spread
     for (const p of snap.players) {
       if (p.status === 'dead') continue;
       const pos = interpolator.getInterpolatedPlayerPos(p, localPlayerId, alpha);
-      const aim = p.id === localPlayerId ? localAimAngle : p.aimAngle;
+      const aim = p.id === localPlayerId ? localAimAngle : interpolator.getInterpolatedPlayerAim(p);
 
-      // Personal halo
-      cutoutCircle(pos.x, pos.y, 145);
+      cutoutCircle(pos.x, pos.y, 112, 0.92);
 
-      // Forward flashlight cone
       const sp = this.worldToScreen(pos.x, pos.y, viewportW, viewportH);
       const sx = sp.x * scale;
       const sy = sp.y * scale;
-      const coneLen = 360 * this.zoom * scale;
-      const coneGrad = lctx.createRadialGradient(sx, sy, 4, sx, sy, coneLen);
-      coneGrad.addColorStop(0, 'rgba(0,0,0,0.95)');
-      coneGrad.addColorStop(0.7, 'rgba(0,0,0,0.65)');
+      const coneLen = 390 * this.zoom * scale;
+      const coneGrad = lctx.createRadialGradient(sx, sy, 3, sx, sy, coneLen);
+      coneGrad.addColorStop(0, 'rgba(0,0,0,0.98)');
+      coneGrad.addColorStop(0.55, 'rgba(0,0,0,0.84)');
+      coneGrad.addColorStop(0.85, 'rgba(0,0,0,0.36)');
       coneGrad.addColorStop(1, 'rgba(0,0,0,0)');
       lctx.fillStyle = coneGrad;
       lctx.beginPath();
       lctx.moveTo(sx, sy);
-      lctx.arc(sx, sy, coneLen, aim - 0.38, aim + 0.38);
+      lctx.arc(sx, sy, coneLen, aim - halfConeRad, aim + halfConeRad);
       lctx.closePath();
       lctx.fill();
     }
 
-    // Muzzle flash cutouts
+    // Dynamic combat illumination bursts (muzzle flashes & explosions)
     for (const tr of this.tracers) {
-      if (tr.age < 0.06) {
-        cutoutCircle(tr.x1, tr.y1, 130);
+      if (tr.age < 0.07) {
+        cutoutCircle(tr.x1, tr.y1, 155, 0.95);
       }
     }
-
-    // Explosion cutouts
     for (const ex of this.explosions) {
-      cutoutCircle(ex.x, ex.y, ex.radius * 1.45);
+      const fade = 1 - ex.age / ex.maxAge;
+      cutoutCircle(ex.x, ex.y, ex.radius * 1.6, Math.min(1, fade * 1.2));
     }
 
     lctx.globalCompositeOperation = 'source-over';
     ctx.drawImage(this.lightCanvas, 0, 0, viewportW, viewportH);
+
+    // Subtle warm tungsten amber tint over compound lamp pools
+    const tintStrength = Math.min(0.11, this.currentDarkness * 0.14) * flickerWave;
+    if (tintStrength > 0.01) {
+      for (const lamp of lamps) {
+        const sp = this.worldToScreen(lamp.x, lamp.y, viewportW, viewportH);
+        const sr = lamp.r * 0.85 * this.zoom;
+        const warm = ctx.createRadialGradient(sp.x, sp.y, sr * 0.08, sp.x, sp.y, sr);
+        warm.addColorStop(0, `rgba(255, 192, 102, ${tintStrength.toFixed(3)})`);
+        warm.addColorStop(1, 'rgba(255, 192, 102, 0)');
+        ctx.fillStyle = warm;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
   /**
-   * Slim, safe-area-inset edge-of-screen directional chevrons for:
+   * Slim, safe-area-inset edge-of-screen directional chevrons with crisp dark backing rings:
    * - Downed Teammates (pulsing red/white cross)
-   * - Active Bosses (red)
+   * - Active Bosses (red/amber)
    * - Nearest Unopened Supply/Weapon Crates during Prep (amber)
    */
   private drawEdgeChevrons(
@@ -1187,9 +1504,10 @@ export class CutawayRenderer {
     alpha: number,
     nowMs: number
   ): void {
-    const padX = 28;
-    const padTop = viewportH < 480 ? 52 : 64;
-    const padBottom = viewportH < 480 ? 64 : 76;
+    const isDesktop = viewportW >= 960 && viewportH >= 600;
+    const padX = isDesktop ? 34 : 28;
+    const padTop = isDesktop ? 76 : viewportH < 480 ? 52 : 64;
+    const padBottom = isDesktop ? 92 : viewportH < 480 ? 64 : 76;
     const cx = viewportW * 0.5;
     const cy = viewportH * 0.5;
     const rx = Math.max(40, viewportW * 0.5 - padX);
@@ -1209,7 +1527,7 @@ export class CutawayRenderer {
         sp.y >= padTop &&
         sp.y <= viewportH - padBottom
       ) {
-        return; // Already visible on screen
+        return;
       }
 
       const dx = sp.x - cx;
@@ -1221,17 +1539,26 @@ export class CutawayRenderer {
       const ex = Math.max(padX, Math.min(viewportW - padX, cx + dx * t));
       const ey = Math.max(padTop, Math.min(viewportH - padBottom, cy + dy * t));
 
+      // Crisp dark backing disc so chevrons never blend into dark world edges
       ctx.save();
       ctx.translate(ex, ey);
+      ctx.fillStyle = 'rgba(10, 14, 19, 0.86)';
+      ctx.beginPath();
+      ctx.arc(0, 0, isDesktop ? 15 : 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
       ctx.rotate(angle);
       ctx.fillStyle = color;
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(10, 0);
-      ctx.lineTo(-7, -7);
-      ctx.lineTo(-3, 0);
-      ctx.lineTo(-7, 7);
+      ctx.moveTo(9, 0);
+      ctx.lineTo(-6, -6.5);
+      ctx.lineTo(-2.5, 0);
+      ctx.lineTo(-6, 6.5);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
@@ -1239,7 +1566,11 @@ export class CutawayRenderer {
 
       if (isDownedCross) {
         ctx.save();
-        ctx.translate(ex - Math.cos(angle) * 14, ey - Math.sin(angle) * 14);
+        ctx.translate(ex - Math.cos(angle) * 20, ey - Math.sin(angle) * 20);
+        ctx.fillStyle = 'rgba(10, 14, 19, 0.88)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+        ctx.fill();
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(-5, -1.8, 10, 3.6);
         ctx.fillRect(-1.8, -5, 3.6, 10);
@@ -1247,7 +1578,6 @@ export class CutawayRenderer {
       }
     };
 
-    // 1. Downed teammates
     const pulse = Math.sin(nowMs * 0.012) > 0;
     for (const p of snap.players) {
       if (p.status !== 'downed' || p.id === localPlayerId) continue;
@@ -1255,14 +1585,12 @@ export class CutawayRenderer {
       drawChevron(pos.x, pos.y, pulse ? '#ef4444' : '#ffffff', '#7f1d1d', true);
     }
 
-    // 2. Active Bosses
     for (const e of snap.enemies) {
       if (!e.isBoss) continue;
       const pos = interpolator.getInterpolatedEnemyPos(e.id, e.x, e.y, alpha);
       drawChevron(pos.x, pos.y, '#dc2626', '#fbbf24', false);
     }
 
-    // 3. Nearest unopened crates during Prep (up to 3)
     if (snap.phase === 'prep') {
       const local = snap.players.find((p) => p.id === localPlayerId);
       const refX = local ? local.x : this.camX;
@@ -1286,23 +1614,24 @@ export class CutawayRenderer {
     localPlayerId: string
   ): void {
     const compact = viewportH < 480;
-    const mapW = compact ? 112 : 152;
+    const isDesktop = viewportW >= 960 && viewportH >= 600;
+    const mapW = isDesktop ? (viewportW >= 1600 ? 176 : 162) : compact ? 112 : 148;
     const mapH = Math.round((mapW * this.map.height) / this.map.width);
-    const x0 = viewportW - mapW - 12;
-    const y0 = compact ? 48 : 56;
+    const x0 = viewportW - mapW - (isDesktop ? 16 : 12);
+    const y0 = isDesktop ? 66 : compact ? 48 : 56;
     const sx = mapW / this.map.width;
     const sy = mapH / this.map.height;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(18, 22, 27, 0.82)';
+    ctx.fillStyle = 'rgba(14, 18, 23, 0.86)';
     ctx.fillRect(x0, y0, mapW, mapH);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
+    ctx.lineWidth = 1.6;
     ctx.strokeRect(x0, y0, mapW, mapH);
 
     for (const z of this.map.zones) {
       if (z.kind === 'compound_floor') {
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.25)';
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.26)';
         ctx.fillRect(x0 + z.x * sx, y0 + z.y * sy, z.w * sx, z.h * sy);
       } else if (z.kind === 'outbuilding_floor') {
         ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
@@ -1318,7 +1647,7 @@ export class CutawayRenderer {
 
     for (const e of snap.enemies) {
       ctx.fillStyle = e.isBoss ? '#facc15' : '#ef4444';
-      const sz = e.isBoss ? 5 : 3;
+      const sz = e.isBoss ? 5.5 : 3;
       ctx.fillRect(x0 + e.x * sx - sz * 0.5, y0 + e.y * sy - sz * 0.5, sz, sz);
     }
 
@@ -1331,7 +1660,7 @@ export class CutawayRenderer {
             ? '#ffffff'
             : SQUAD_COLORS[p.colorIndex % SQUAD_COLORS.length];
       ctx.beginPath();
-      ctx.arc(x0 + p.x * sx, y0 + p.y * sy, p.id === localPlayerId ? 3.5 : 2.6, 0, Math.PI * 2);
+      ctx.arc(x0 + p.x * sx, y0 + p.y * sy, p.id === localPlayerId ? 3.8 : 2.8, 0, Math.PI * 2);
       ctx.fill();
     }
 

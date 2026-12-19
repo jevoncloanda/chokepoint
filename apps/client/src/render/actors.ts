@@ -170,16 +170,6 @@ export class ActorPainter {
       const vel = isLocal ? interp.getLocalVelocity() : { vx: p.vx, vy: p.vy };
       const squad = SQUAD_COLORS[p.colorIndex % SQUAD_COLORS.length];
 
-      if (isLocal) {
-        // Faint aim guide
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.22)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(pos.x + Math.cos(aim) * 48, pos.y + Math.sin(aim) * 48);
-        ctx.lineTo(pos.x + Math.cos(aim) * 280, pos.y + Math.sin(aim) * 280);
-        ctx.stroke();
-      }
-
       // Soft elliptical ground shadow (top-left light → bottom-right)
       ctx.fillStyle = 'rgba(10, 14, 18, 0.32)';
       ctx.beginPath();
@@ -427,16 +417,26 @@ export class ActorPainter {
       }
       this.drawEnemyGear(ctx, e, nowMs);
       ctx.restore();
+    }
+  }
 
-      if (e.hp < e.maxHp && !e.isBoss) {
-        const bw = r * 2;
-        const bx = pos.x - bw * 0.5;
-        const by = pos.y - r - 14;
-        ctx.fillStyle = 'rgba(12, 16, 22, 0.85)';
-        ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 3);
-      }
+  /** Enemy HP bars drawn above the night-siege darkness layer so combat stays 100% readable. */
+  drawEnemyHealthBars(
+    ctx: CanvasRenderingContext2D,
+    snap: Snapshot,
+    interp: SnapshotInterpolator
+  ): void {
+    for (const e of snap.enemies) {
+      if (e.hp >= e.maxHp || e.isBoss) continue;
+      const pos = interp.getInterpolatedEnemyPos(e.id, e.x, e.y);
+      const r = e.radius;
+      const bw = r * 2;
+      const bx = pos.x - bw * 0.5;
+      const by = pos.y - r - 14;
+      ctx.fillStyle = 'rgba(10, 14, 18, 0.88)';
+      ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 3);
     }
   }
 

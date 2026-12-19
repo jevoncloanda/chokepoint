@@ -149,6 +149,14 @@ export class InputManager {
     return this.lastAimAngle;
   }
 
+  getMouseScreenPos(): { x: number; y: number; active: boolean } {
+    return {
+      x: this.mouseScreenX,
+      y: this.mouseScreenY,
+      active: this.hasMouseAim && !this.touch.aimActive,
+    };
+  }
+
   sampleInput(aimAngle: number, phase: GamePhase = 'prep'): PlayerInput {
     const inp = createNeutralInput(this.seq++);
 
