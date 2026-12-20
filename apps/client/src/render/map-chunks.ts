@@ -1,4 +1,4 @@
-import type { MapDef, MapId } from '@chokepoint/engine';
+import { COMPOUND_OFFSET, type MapDef, type MapId } from '@chokepoint/engine';
 
 export const CHUNK_SIZE = 512;
 /**
@@ -7,12 +7,85 @@ export const CHUNK_SIZE = 512;
  */
 export const CHUNK_BLEED = 2;
 
-export interface BakedMapChunks {
-  cols: number;
-  rows: number;
-  chunkSize: number;
-  chunks: HTMLCanvasElement[];
-  lamps: Array<{ x: number; y: number; r: number }>;
+export const CHUNK_CACHE_CAP = 32;
+const CHUNK_TEXTURE_SIZE = CHUNK_SIZE + CHUNK_BLEED * 2;
+
+interface Chunk {
+  key: number;
+  used: number;
+  ctx: CanvasRenderingContext2D;
+}
+
+export class MapChunkCache {
+  private readonly pool: Chunk[] = [];
+  private clock = 0;
+  private bakes = 0;
+  readonly lamps: Array<{ x: number; y: number; r: number }> = [];
+  cols = 0;
+  rows = 0;
+
+  constructor(private map: MapDef) {
+    this.setMap(map);
+  }
+
+  setMap(map: MapDef): void {
+    this.map = map;
+    this.cols = Math.ceil(map.width / CHUNK_SIZE);
+    this.rows = Math.ceil(map.height / CHUNK_SIZE);
+    for (const chunk of this.pool) chunk.key = -1;
+    this.lamps.length = 0;
+    for (const room of map.zones) {
+      if (room.lampRadius !== undefined) {
+        this.lamps.push({ x: room.x + room.w / 2, y: room.y + room.h / 2, r: room.lampRadius });
+      }
+    }
+  }
+
+  getStats() {
+    return { allocated: this.pool.length, bakes: this.bakes, capacity: CHUNK_CACHE_CAP, cols: this.cols, rows: this.rows };
+  }
+
+  has(col: number, row: number): boolean {
+    const key = row * this.cols + col;
+    return this.pool.some((chunk) => chunk.key === key);
+  }
+
+  get(col: number, row: number): HTMLCanvasElement {
+    const key = row * this.cols + col;
+    let oldest: Chunk | undefined;
+    const used = ++this.clock;
+    for (const chunk of this.pool) {
+      if (chunk.key === key) {
+        chunk.used = used;
+        return chunk.ctx.canvas;
+      }
+      if (!oldest || chunk.key === -1 || (oldest.key !== -1 && chunk.used < oldest.used)) oldest = chunk;
+    }
+
+    let chunk: Chunk;
+    if (oldest && (oldest.key === -1 || this.pool.length >= CHUNK_CACHE_CAP)) {
+      chunk = oldest;
+    } else {
+      const surface = document.createElement('canvas');
+      surface.width = CHUNK_TEXTURE_SIZE;
+      surface.height = CHUNK_TEXTURE_SIZE;
+      chunk = { key, used, ctx: surface.getContext('2d')! };
+      this.pool.push(chunk);
+    }
+
+    chunk.key = key;
+    chunk.used = used;
+    const { ctx } = chunk;
+    const x = col * CHUNK_SIZE - CHUNK_BLEED;
+    const y = row * CHUNK_SIZE - CHUNK_BLEED;
+    ctx.clearRect(0, 0, CHUNK_TEXTURE_SIZE, CHUNK_TEXTURE_SIZE);
+    ctx.save();
+    ctx.translate(-x, -y);
+    renderStaticWorldToContext(ctx, this.map, x, y, CHUNK_TEXTURE_SIZE, CHUNK_TEXTURE_SIZE);
+    ctx.restore();
+    this.bakes++;
+    return ctx.canvas;
+  }
 }
 
 /** Deterministic spatial hash in [0, 1). World-space, so every chunk agrees on every texel. */
@@ -21,45 +94,6 @@ function hash2(ix: number, iy: number, salt = 0): number {
   n = (n ^ (n >>> 13)) >>> 0;
   n = Math.imul(n, 1274126177) >>> 0;
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
-}
-
-/**
- * Bakes static map geometry into 512x512 (+bleed) offscreen tiles once per map using a gritty,
- * Darkwood-inspired weathered survival palette: dark-walnut timber planks, scuffed institutional
- * stone tiles, cracked charcoal asphalt, muddy forest-olive turf, heavy cutaway concrete walls
- * with room-corner AO, distinct timber/steel doorframes, and detailed grounded interior props.
- */
-export function bakeMapChunks(map: MapDef): BakedMapChunks {
-  const cols = Math.ceil(map.width / CHUNK_SIZE);
-  const rows = Math.ceil(map.height / CHUNK_SIZE);
-  const chunks: HTMLCanvasElement[] = [];
-  const size = CHUNK_SIZE + CHUNK_BLEED * 2;
-
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const ox = col * CHUNK_SIZE - CHUNK_BLEED;
-        const oy = row * CHUNK_SIZE - CHUNK_BLEED;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, size, size);
-        ctx.clip();
-        ctx.translate(-ox, -oy);
-        renderStaticWorldToContext(ctx, map, ox, oy, size, size);
-        ctx.restore();
-      }
-      chunks.push(canvas);
-    }
-  }
-
-  const lamps = map.zones.flatMap((room) =>
-    room.lampRadius === undefined ? [] : [{ x: room.x + room.w / 2, y: room.y + room.h / 2, r: room.lampRadius }]
-  );
-  return { cols, rows, chunkSize: CHUNK_SIZE, chunks, lamps };
 }
 
 interface View {
@@ -210,6 +244,25 @@ function drawGrass(ctx: CanvasRenderingContext2D, z: View, v: View, precinct: bo
       ctx.fillStyle = 'rgba(92, 90, 80, 0.42)';
       ctx.fillRect(px, py, 2.5, 2);
     }
+  });
+  ctx.restore();
+}
+
+function drawDirtTrail(ctx: CanvasRenderingContext2D, z: View, v: View): void {
+  const horizontal = z.w >= z.h;
+  ctx.save();
+  clipRect(ctx, z.x, z.y, z.w, z.h);
+  ctx.fillStyle = '#373329';
+  ctx.fillRect(z.x, z.y, z.w, z.h);
+  ctx.fillStyle = '#27261e';
+  for (const lane of [0.32, 0.68]) {
+    if (horizontal) ctx.fillRect(z.x, z.y + z.h * lane - 8, z.w, 16);
+    else ctx.fillRect(z.x + z.w * lane - 8, z.y, 16, z.h);
+  }
+  forCells(z.x, z.y, z.w, z.h, v, 25, 0, (x, y) => {
+    const grit = hash2(x, y, 204);
+    ctx.fillStyle = grit < 0.4 ? '#494137' : '#302e24';
+    ctx.fillRect(x + grit * 17, y + grit * 21, 2 + grit * 5, 2);
   });
   ctx.restore();
 }
@@ -559,6 +612,27 @@ const DRESSING: Record<MapId, Dressing[]> = {
     { kind: 'shelf', x: 1360, y: 270, w: 38, h: 126 },
     { kind: 'desk', x: 2956, y: 2370, w: 68, h: 38, chair: 's' },
     { kind: 'desk', x: 2956, y: 2530, w: 68, h: 38, chair: 'n' },
+  ],
+};
+
+const OUTER_DRESSING: Record<MapId, Dressing[]> = {
+  safehouse: [
+    { kind: 'bed', x: 494, y: 668, w: 64, h: 101, color: '#414c43' },
+    { kind: 'shelf', x: 593, y: 668, w: 172, h: 22 },
+    { kind: 'bed', x: 4610, y: 860, w: 70, h: 92, color: '#596662' },
+    { kind: 'bed', x: 4693, y: 860, w: 70, h: 92, color: '#68736d' },
+    { kind: 'shelf', x: 5030, y: 905, w: 18, h: 148 },
+    { kind: 'rack', x: 744, y: 3870, w: 176, h: 32 },
+    { kind: 'rack', x: 1015, y: 3870, w: 132, h: 32 },
+  ],
+  precinct: [
+    { kind: 'rack', x: 316, y: 1610, w: 153, h: 32 },
+    { kind: 'rack', x: 537, y: 1610, w: 104, h: 32 },
+    { kind: 'shelf', x: 312, y: 1795, w: 30, h: 145 },
+    { kind: 'bed', x: 4670, y: 844, w: 65, h: 100, color: '#616e66' },
+    { kind: 'bed', x: 4750, y: 844, w: 65, h: 100, color: '#697671' },
+    { kind: 'lcounter', x: 4990, y: 862, w: 103, h: 125, leg: 26 },
+    { kind: 'rack', x: 972, y: 3875, w: 145, h: 26 },
   ],
 };
 
@@ -1136,6 +1210,8 @@ function renderStaticWorldToContext(
     if (!overlaps(z.x, z.y, z.w, z.h, v)) continue;
     if (z.kind === 'grass') {
       drawGrass(ctx, z, v, precinct);
+    } else if (z.surface === 'dirt') {
+      drawDirtTrail(ctx, z, v);
     } else if (z.kind === 'road' || z.kind === 'parking_lot') {
       drawAsphalt(ctx, z, v, z.kind === 'parking_lot');
     } else if (z.kind === 'sidewalk') {
@@ -1202,7 +1278,31 @@ function renderStaticWorldToContext(
   // 3. Interior dressing (flat, non-colliding)
   for (const d of DRESSING[map.id] ?? []) {
     const b = dressingBounds(d);
+    if (!overlaps(b.x + COMPOUND_OFFSET.x, b.y + COMPOUND_OFFSET.y, b.w, b.h, v)) continue;
+    ctx.save();
+    ctx.translate(COMPOUND_OFFSET.x, COMPOUND_OFFSET.y);
+    drawDressing(ctx, d);
+    ctx.restore();
+  }
+
+  for (const d of OUTER_DRESSING[map.id]) {
+    const b = dressingBounds(d);
     if (overlaps(b.x, b.y, b.w, b.h, v)) drawDressing(ctx, d);
+  }
+  for (const site of map.zones) {
+    if (!site.poi || !site.label || !overlaps(site.x, site.y, site.w, site.h, v)) continue;
+    ctx.save();
+    ctx.font = '800 13px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const center = site.x + site.w / 2;
+    const y = site.y + (site.kind === 'outbuilding_floor' ? 40 : 35);
+    const w = ctx.measureText(site.label).width + 18;
+    ctx.fillStyle = '#151911d9';
+    ctx.fillRect(center - w / 2, y - 10, w, 21);
+    ctx.fillStyle = '#a7aa8f';
+    ctx.fillText(site.label, center, y);
+    ctx.restore();
   }
 
   drawSupplyStations(ctx, map, v);
@@ -1353,37 +1453,21 @@ function renderStaticWorldToContext(
  */
 function drawPerimeterFoliage(ctx: CanvasRenderingContext2D, map: MapDef, v: View): void {
   // Offset wooded banks frame each map and push in farther where lots give way to grass.
-  const banks: View[] = map.id === 'safehouse'
-    ? [
-        { x: 0, y: 0, w: 2240, h: 290 },
-        { x: 0, y: 240, w: 285, h: 2150 },
-        { x: 238, y: 1690, w: 575, h: 710 },
-        { x: 2660, y: 0, w: 540, h: 1050 },
-        { x: 2590, y: 2035, w: 610, h: 765 },
-      ]
-    : [
-        { x: 0, y: 0, w: 2380, h: 200 },
-        { x: 0, y: 180, w: 600, h: 890 },
-        { x: 0, y: 1070, w: 142, h: 1010 },
-        { x: 2700, y: 610, w: 500, h: 1120 },
-        { x: 120, y: 2580, w: 2440, h: 220 },
-      ];
+  const b = map.compoundBounds;
   const ground = map.zones.filter((z) => z.kind !== 'grass');
-  const spots: Array<{ x: number; y: number; r: number; dead: boolean }> = [];
   forCells(0, 0, map.width, map.height, v, 106, 96, (cx, cy) => {
     const x = cx + 22 + hash2(cx, cy, 171) * 66;
     const y = cy + 22 + hash2(cx, cy, 172) * 66;
     const r = 23 + hash2(cx, cy, 173) * 28;
-    if (!banks.some((bank) => x >= bank.x && y >= bank.y && x < bank.x + bank.w && y < bank.y + bank.h)) return;
+    const clearing = map.id === 'safehouse' ? 420 : 645;
+    if (x > b.x - clearing && x < b.x + b.w + clearing &&
+        y > b.y - clearing && y < b.y + b.h + clearing) return;
+    if (map.id === 'precinct' && hash2(cx, cy, 177) < 0.55) return;
     if (x < 32 || y < 32 || x > map.width - 32 || y > map.height - 32) return;
     if (ground.some((z) => overlaps(x - r, y - r, r * 2, r * 2, z, 22))) return;
     if (map.containerSpawns.some((loot) => Math.hypot(loot.x - x, loot.y - y) < r + 60)) return;
-    if (map.enemySpawns.some((spawn) => Math.hypot(spawn.x - x, spawn.y - y) < r + 28)) return;
-    spots.push({ x, y, r, dead: hash2(cx, cy, 174) < 0.28 });
-  });
-
-  for (const s of spots) {
-    if (!overlaps(s.x - s.r - 20, s.y - s.r - 20, s.r * 2 + 40, s.r * 2 + 40, v)) continue;
+    const s = { x, y, r, dead: hash2(cx, cy, 174) < 0.28 };
+    if (!overlaps(s.x - s.r - 20, s.y - s.r - 20, s.r * 2 + 40, s.r * 2 + 40, v)) return;
 
     // Grounded dark tree cast shadow
     ctx.fillStyle = 'rgba(6, 8, 6, 0.44)';
@@ -1448,5 +1532,5 @@ function drawPerimeterFoliage(ctx: CanvasRenderingContext2D, map: MapDef, v: Vie
         ctx.stroke();
       }
     }
-  }
+  });
 }

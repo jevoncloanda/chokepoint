@@ -646,7 +646,8 @@ input[type='password']:focus {
   background: var(--grunge), rgba(18, 14, 14, 0.94);
   border: 1px solid var(--crimson-bright);
   border-radius: 2px;
-  padding: 5px 9px;
+  padding: 5px 7px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -679,7 +680,7 @@ input[type='password']:focus {
 .interact-prompt {
   position: absolute;
   left: 50%;
-  bottom: calc(64px + var(--safe-b));
+  bottom: calc(144px + var(--safe-b));
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -692,7 +693,8 @@ input[type='password']:focus {
   font-weight: 800;
   letter-spacing: 0.06em;
   color: var(--bone);
-  white-space: nowrap;
+  max-width: calc(100% - 24px - var(--safe-l) - var(--safe-r));
+  width: max-content;
   z-index: 2;
 }
 
@@ -705,6 +707,7 @@ input[type='password']:focus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   width: 20px;
   height: 20px;
   border-radius: 2px;
@@ -715,6 +718,7 @@ input[type='password']:focus {
 }
 
 .prompt-prog {
+  flex: 0 0 auto;
   width: 54px;
   height: 6px;
   background: #242622;
@@ -732,10 +736,10 @@ input[type='password']:focus {
   position: absolute;
   left: calc(10px + var(--safe-l));
   bottom: calc(10px + var(--safe-b));
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: 62vw;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(252px, calc(100% - 194px - var(--safe-l) - var(--safe-r)));
+  gap: 5px;
   z-index: 2;
 }
 
@@ -743,10 +747,19 @@ input[type='password']:focus {
   background: var(--grunge), rgba(16, 18, 16, 0.92);
   border: 1px solid var(--panel-border);
   border-radius: 2px;
-  padding: 5px 9px;
+  padding: 5px 7px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+button.slot-chip {
+  font: inherit;
+  text-align: left;
+  pointer-events: auto;
+  touch-action: manipulation;
+  cursor: pointer;
 }
 
 .slot-chip.active {
@@ -775,6 +788,7 @@ input[type='password']:focus {
   font-size: 12px;
   font-weight: 800;
   color: var(--bone);
+  overflow-wrap: anywhere;
 }
 
 .slot-val small {
@@ -887,14 +901,14 @@ input[type='password']:focus {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: 12px;
   pointer-events: auto;
   z-index: 16;
 }
 
 .touch-chip-row {
   display: flex;
-  gap: 6px;
+  gap: 12px;
 }
 
 .touch-chip {
@@ -902,7 +916,9 @@ input[type='password']:focus {
   border: 1px solid var(--panel-border-hi);
   color: var(--bone);
   border-radius: 2px;
-  padding: 6px 10px;
+  min-width: 47px;
+  min-height: 34px;
+  padding: 5px 9px;
   font-family: inherit;
   font-size: 10px;
   font-weight: 800;
@@ -911,7 +927,7 @@ input[type='password']:focus {
 
 .touch-main-row {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
 }
 
@@ -934,8 +950,8 @@ input[type='password']:focus {
 }
 
 .use-pad {
-  width: 74px;
-  height: 74px;
+  width: 68px;
+  height: 68px;
   border-color: var(--tungsten);
   color: var(--tungsten-bright);
 }
@@ -1058,7 +1074,7 @@ input[type='password']:focus {
   }
 
   .interact-prompt {
-    bottom: calc(92px + var(--safe-b));
+    bottom: calc(104px + var(--safe-b));
     padding: 9px 16px;
     font-size: 15px;
     gap: 10px;
@@ -1078,8 +1094,9 @@ input[type='password']:focus {
   .loadout-bar {
     left: calc(16px + var(--safe-l));
     bottom: calc(16px + var(--safe-b));
-    gap: 9px;
-    max-width: 72vw;
+    grid-template-columns: repeat(4, max-content);
+    width: auto;
+    gap: 12px;
   }
 
   .slot-chip {
@@ -1223,8 +1240,7 @@ input[type='password']:focus {
   }
 
   .loadout-bar {
-    max-width: 52vw;
-    gap: 4px;
+    gap: 5px;
   }
 
   .slot-chip {
@@ -1241,8 +1257,13 @@ input[type='password']:focus {
   }
 
   .interact-prompt {
-    bottom: calc(54px + var(--safe-b));
     padding: 4px 10px;
     font-size: 11px;
+  }
+}
+
+@media (pointer: coarse) {
+  .interact-prompt {
+    bottom: calc(144px + var(--safe-b));
   }
 }

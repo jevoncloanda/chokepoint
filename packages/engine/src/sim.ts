@@ -238,9 +238,7 @@ function startWavePhase(state: GameState, map: MapDef, rng: Rng, events: SimEven
     if (p) p.ready = false;
   }
 
-  if (bossKind) {
-    spawnSpecificEnemy(state, bossKind, map, rng);
-  }
+  state.pendingBoss = bossKind && !spawnSpecificEnemy(state, bossKind, map, rng) ? bossKind : undefined;
 
   events.push({
     type: 'wave_start',
@@ -444,6 +442,9 @@ export function stepSimulation(
       startWavePhase(state, resolvedMap, rng, events);
     }
   } else if (state.phase === 'wave') {
+    if (state.pendingBoss && spawnSpecificEnemy(state, state.pendingBoss, resolvedMap, rng)) {
+      state.pendingBoss = undefined;
+    }
     if (state.enemiesRemainingToSpawn > 0) {
       state.spawnTimer -= DT;
       if (state.spawnTimer <= 0) {
@@ -466,7 +467,7 @@ export function stepSimulation(
     if (state.playerOrder.length > 0 && aliveCount === 0 && downedCount === 0) {
       state.phase = 'gameover';
       events.push({ type: 'game_over', wave: state.wave });
-    } else if (state.enemiesRemainingToSpawn <= 0 && state.enemies.length === 0) {
+    } else if (!state.pendingBoss && state.enemiesRemainingToSpawn <= 0 && state.enemies.length === 0) {
       transitionToNextPrep(state, resolvedMap, events);
     }
   }
@@ -484,7 +485,7 @@ export function createSnapshot(state: GameState): Snapshot {
     phase: state.phase,
     wave: state.wave,
     phaseTimer: Math.round(state.phaseTimer * 10) / 10,
-    enemiesRemaining: state.enemies.length + state.enemiesRemainingToSpawn,
+    enemiesRemaining: state.enemies.length + state.enemiesRemainingToSpawn + (state.pendingBoss ? 1 : 0),
     totalKills: state.totalKills,
     players: state.playerOrder
       .map((id) => state.players[id])

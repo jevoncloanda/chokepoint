@@ -2,7 +2,7 @@ import { rayCircleT, rayRectT } from './map.js';
 import type { MapDef, Rect } from './types.js';
 
 const CELL = 32;
-const MAX_FIELDS = 32;
+const MAX_FIELDS = 24;
 type Point = { x: number; y: number };
 
 interface NavigationGrid {
@@ -11,6 +11,7 @@ interface NavigationGrid {
   blocked: Uint8Array;
   obstacles: Rect[];
   fields: Map<number, Int16Array>;
+  queue: Int16Array;
 }
 
 const grids = new WeakMap<MapDef, Map<number, NavigationGrid>>();
@@ -37,7 +38,7 @@ function gridFor(map: MapDef, radius: number): NavigationGrid {
     }
   }
 
-  const grid = { cols, rows, blocked, obstacles, fields: new Map<number, Int16Array>() };
+  const grid = { cols, rows, blocked, obstacles, fields: new Map<number, Int16Array>(), queue: new Int16Array(blocked.length) };
   mapGrids.set(radius, grid);
   return grid;
 }
@@ -94,29 +95,32 @@ function routeField(grid: NavigationGrid, goal: number): Int16Array {
   const cached = grid.fields.get(goal);
   if (cached) return cached;
 
-  const next = new Int16Array(grid.blocked.length).fill(-1);
-  const queue = new Int16Array(next.length);
+  let next: Int16Array;
+  if (grid.fields.size >= MAX_FIELDS) {
+    const oldest = grid.fields.keys().next().value!;
+    next = grid.fields.get(oldest)!;
+    grid.fields.delete(oldest);
+  } else {
+    next = new Int16Array(grid.blocked.length);
+  }
+  next.fill(-1);
+  const queue = grid.queue;
   queue[0] = goal;
   next[goal] = goal;
   let tail = 1;
   for (let head = 0; head < tail; head++) {
     const i = queue[head];
     const col = i % grid.cols;
-    const neighbors = [
-      col > 0 ? i - 1 : -1,
-      col + 1 < grid.cols ? i + 1 : -1,
-      i - grid.cols,
-      i + grid.cols,
-    ];
     // Cardinal links between clear cells cannot span an expanded obstacle on either map.
-    for (const n of neighbors) {
+    for (let dir = 0; dir < 4; dir++) {
+      if ((dir === 0 && col === 0) || (dir === 1 && col === grid.cols - 1)) continue;
+      const n = dir === 0 ? i - 1 : dir === 1 ? i + 1 : dir === 2 ? i - grid.cols : i + grid.cols;
       if (n < 0 || n >= next.length || grid.blocked[n] || next[n] !== -1) continue;
       next[n] = i;
       queue[tail++] = n;
     }
   }
 
-  if (grid.fields.size >= MAX_FIELDS) grid.fields.delete(grid.fields.keys().next().value!);
   grid.fields.set(goal, next);
   return next;
 }

@@ -21,11 +21,14 @@ declare global {
       getSpriteStatus: () => { ready: boolean; failed: number; total: number };
       getLocalScreenPos: () => { x: number; y: number } | null;
       getAimAngle: () => number;
+      getChunkCacheStats: () => ReturnType<CutawayRenderer['getChunkCacheStats']>;
+      getMinimapBounds: () => ReturnType<CutawayRenderer['getMinimapBounds']>;
     };
   }
 }
 
 class ChokepointApp {
+  private pendingHudSwap = false;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private renderer: CutawayRenderer;
@@ -64,6 +67,7 @@ class ChokepointApp {
     this.input = new InputManager(this.canvas, unlockAudio);
 
     this.hud = new HudView(appEl, {
+      onSwapWeapon: () => { this.pendingHudSwap = true; unlockAudio(); },
       onToggleReady: () => this.input.triggerReadyToggle(),
       onToggleMute: () => {
         const next = !this.audio.isMuted();
@@ -130,6 +134,8 @@ class ChokepointApp {
         return this.renderer.worldToScreenPublic(pos.x, pos.y);
       },
       getAimAngle: () => this.lastAimAngle,
+      getChunkCacheStats: () => this.renderer.getChunkCacheStats(),
+      getMinimapBounds: () => this.renderer.getMinimapBounds(window.innerWidth, window.innerHeight),
     };
 
     requestAnimationFrame((now) => this.frame(now));
@@ -265,6 +271,7 @@ class ChokepointApp {
     this.transport?.disconnect();
     this.transport = null;
     this.inMatch = false;
+    this.pendingHudSwap = false;
     this.input.resetForMatch();
     this.interpolator.reset();
     this.hud.hide();
@@ -280,6 +287,8 @@ class ChokepointApp {
 
     // Aim is resolved every render frame against the drawn player & camera (1:1 with the cursor).
     const sampled = this.input.sampleInput(this.lastAimAngle, snap?.phase ?? 'prep');
+    sampled.swap ||= this.pendingHudSwap;
+    this.pendingHudSwap = false;
     this.interpolator.recordLocalInput(sampled, localPlayer, map, performance.now());
     this.transport.sendInput(sampled);
   }
@@ -311,6 +320,7 @@ class ChokepointApp {
       this.touch.update(localPlayer, prompt);
     }
 
+    this.renderer.setMinimapAnchor(this.hud.minimapTop, this.hud.minimapRight);
     this.renderer.render(
       this.ctx,
       w,

@@ -1,5 +1,41 @@
 # CHOKEPOINT — Implementation Progress
 
+## 5600×4800 Worlds, Loot Variety, Chunk Cache, and HUD
+
+Each compound keeps its footprint and room sizes. The Safehouse still has its L-shaped homestead, and the Precinct keeps its U-shaped station and two-stage sally port. Both maps now span 5600×4800, with eight outer points of interest each. The longest direct runs from the compounds take about 10–12 seconds at base movement speed. The bent suburban road connects to muddy trails, while the Precinct's wider avenues link to fenced yards and service alleys.
+
+| Map | Outer points of interest |
+|---|---|
+| Safehouse | Abandoned tool shed, corner mart, delivery van roadblock, neighbor shack, rural clinic, hunter's cabin, neighbor's garage, gas station canopy |
+| Precinct | Fenced impound, roadside diner, generator annex, National Guard checkpoint, urgent care, subway utility annex, construction yard, armored bank van crash |
+
+Prep lasts 55 seconds with a siren at 10 seconds remaining. Early-Ready still starts the wave immediately when all living players are ready inside. Wave enemies use valid exterior spawn points 1100–1750 units beyond the compound bounds and at least 1000 units from active players, even while the squad is scavenging. Spawns also check for enemy crowding and active barricades.
+
+| Container | Visual and guaranteed loot | Additional rolls |
+|---|---|---|
+| Weapon case | Olive steel case, primary weapon and 26–46 ammo | M870, MP5, AK-47, M24, or M249, with heavier weapons more likely on later waves |
+| Med cabinet | Weathered white locker, medkit or stim, and 8–16 salvage | Medkits are more common |
+| Patrol trunk | Rounded cruiser hatch, 20–38 ammo and 12–24 salvage | Frag, MP5, M870, or a loaded replacement G17 for the sidearm slot |
+| Tool cache | Rusted tool chest and 25–45 salvage | — |
+| Supply crate | Banded wood crate, 16–34 ammo and 14–28 salvage | Utility or occasional primary weapon |
+
+Nearby containers show the relevant action and leave an opened shell. The minimap uses muted rust for weapon cases, green for medicine, and subdued neutral or amber tones for the rest. Co-op sends a complete loot state at match start and late join and transmits it again on changes, including opening progress. The wire format has a new room protocol ID so clients on older builds cannot join by mistake. The transport interface and existing checkpoint format remain compatible with their current callers.
+
+Both maps use a single on-demand LRU pool of 32 reusable 512×512 chunk canvases with a 2 px bleed. That caps raw chunk pixel storage at about 32.5 MiB, plus browser overhead. Visible tiles bake on demand, with at most one tile warmed ahead on a frame with time to spare. The minimap reads the whole map definition independently of the chunk pool.
+
+The HUD uses a single desktop loadout row and a two-row mobile grid, with the interact strip above both the loadout and touch pads. Weapon cards handle swapping, leaving RLD and UTIL above DASH and the contextual USE pad. The canvas minimap anchors below the measured top bar so wrapped portrait controls stay clear.
+
+### Verification
+
+- Type checks passed for the engine, client, and worker.
+- All 23 engine tests passed. Coverage includes the five loot tables, legal spawn bands, both maps' geometry and reachability, and deterministic wave-one clears with 1, 4, and 6 players per map.
+- The production build produced 25 files totaling 364,722 bytes (432 KiB allocated on disk).
+- Purity and renderer audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- All three Playwright specs passed without screenshots. The bounding-box checks cover 390×844 portrait, 844×390 landscape, and 1280×720 desktop.
+- A headless Chromium cache probe traversed all 220 tile positions across the two maps using 32 canvas elements. An 844×390 DPR 2 production-browser walking probe measured 2.3 ms p95 JS frame work on both maps, with maxima of 19.5 ms on Safehouse and 13.6 ms on Precinct. Physical Android memory and timing were outside this probe.
+
+---
+
 ## Asymmetric Safehouse and Precinct (`feat/asymmetric-maps`)
 
 - **Safehouse** has an L-shaped homestead with a living room, a kitchen and dining wing, a narrow hall into the northeast garage, and a recessed front porch. The offset neighborhood road bends around the lot. Loot is spread among a northwest woodshed, an east corner mart, a south delivery van roadblock, and a southwest shack in the trees.

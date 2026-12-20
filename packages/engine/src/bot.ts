@@ -4,6 +4,7 @@ import { navigationWaypoint } from './navigation.js';
 import {
   BARRICADE_COST,
   PLAYER_RADIUS,
+  PREP_DURATION_SEC,
   createNeutralInput,
   GameState,
   MapDef,
@@ -68,7 +69,7 @@ export function computeBotInputs(
       // 1. Pick up weapon drop if we have no primary
       if (!p.primary) {
         const drop = state.drops.find(
-          (d) => d.kind === 'weapon' && dist(p.x, p.y, d.x, d.y) < 420
+          (d) => d.kind === 'weapon' && d.weaponId !== 'glock17' && dist(p.x, p.y, d.x, d.y) < 420
         );
         if (drop) {
           const d = dist(p.x, p.y, drop.x, drop.y);
@@ -85,7 +86,7 @@ export function computeBotInputs(
       }
 
       // 2. Scavenge a nearby unopened crate early in Prep if we need a primary or salvage
-      if (state.phaseTimer > 16 && (!p.primary || p.salvage < 30)) {
+      if (state.phaseTimer > PREP_DURATION_SEC - 29 && (!p.primary || p.salvage < 30)) {
         let bestContainer = null;
         let bestDist = 750;
         for (const c of state.containers) {

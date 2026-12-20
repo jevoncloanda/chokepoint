@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyPlayerLocomotion,
   circleIntersectsRect,
+  COMPOUND_OFFSET,
   createGameState,
   createNeutralInput,
   DT,
@@ -54,7 +55,7 @@ function run(
 describe('smooth locomotion & wall sliding', () => {
   it('accelerates to top speed within a few ticks and stops crisply', () => {
     const map = MAPS.safehouse;
-    const b = body(1600, 1300);
+    const b = body(1600 + COMPOUND_OFFSET.x, 1300 + COMPOUND_OFFSET.y);
     const speed = playerMoveSpeed('alive', 'glock17', 0);
     applyPlayerLocomotion(b, 1, 0, false, 0, 'alive', speed, map, []);
     expect(b.vx).toBeGreaterThan(speed * 0.7);
@@ -70,21 +71,21 @@ describe('smooth locomotion & wall sliding', () => {
   it('slides along a wall when pushing diagonally into it instead of sticking', () => {
     const map = MAPS.safehouse;
     // Just inside the safehouse north wall (y 1000..1024), west room. Push up-right.
-    const b = body(1200, 1024 + PLAYER_RADIUS + 2);
+    const b = body(1200 + COMPOUND_OFFSET.x, 1024 + COMPOUND_OFFSET.y + PLAYER_RADIUS + 2);
     const x0 = b.x;
     run(map, b, 0.7071, -0.7071, 10);
     // Kept most of the parallel component (~170 u/s * 0.5 s ≈ 85).
     expect(b.x - x0).toBeGreaterThan(60);
-    expect(b.y).toBeGreaterThanOrEqual(1024 + PLAYER_RADIUS - 0.5);
+    expect(b.y).toBeGreaterThanOrEqual(1024 + COMPOUND_OFFSET.y + PLAYER_RADIUS - 0.5);
   });
 
   it('glides past a door jamb corner when entering a doorway slightly off-centre', () => {
     const map = MAPS.safehouse;
     // North door gap x 1500..1700. Start outside, aligned so the circle clips the west jamb corner.
-    const b = body(1500 + PLAYER_RADIUS - 6, 940);
+    const b = body(1500 + COMPOUND_OFFSET.x + PLAYER_RADIUS - 6, 940 + COMPOUND_OFFSET.y);
     run(map, b, 0, 1, 30);
     // Ended up inside the compound (south of the wall) rather than trapped on the corner.
-    expect(b.y).toBeGreaterThan(1060);
+    expect(b.y).toBeGreaterThan(1060 + COMPOUND_OFFSET.y);
   });
 
   it('never traps, tunnels or NaNs while dashing into geometry on both maps', () => {

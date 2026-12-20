@@ -37,6 +37,39 @@ async function assertNoOverflow(page: Page): Promise<void> {
   expect(overflow.sh).toBeLessThanOrEqual(overflow.ih + 1);
 }
 
+async function assertBottomHudSpacing(page: Page, touch: boolean): Promise<void> {
+  const prompt = page.getByTestId('interact-prompt');
+  const loadout = page.getByTestId('loadout-bar');
+  const touchPads = page.getByTestId('touch-pads');
+  await expect(prompt).toBeVisible();
+  await expect(loadout).toBeVisible();
+  const topBar = (await page.getByTestId('hud-top').boundingBox())!;
+  await expect.poll(async () => page.evaluate(() => {
+    const debug = (window as unknown as { __chokepointDebug: {
+      getMinimapBounds: () => { y: number };
+    } }).__chokepointDebug;
+    return debug.getMinimapBounds().y;
+  })).toBeGreaterThanOrEqual(topBar.y + topBar.height + 8);
+  const promptBox = (await prompt.boundingBox())!;
+  const loadoutBox = (await loadout.boundingBox())!;
+  expect(promptBox.y + promptBox.height + 12).toBeLessThanOrEqual(loadoutBox.y);
+  if (touch) {
+    await expect(touchPads).toBeVisible();
+    const padsBox = (await touchPads.boundingBox())!;
+    expect(promptBox.y + promptBox.height + 12).toBeLessThanOrEqual(padsBox.y);
+    expect(loadoutBox.x + loadoutBox.width + 10).toBeLessThanOrEqual(padsBox.x);
+    const dash = (await page.getByTestId('touch-dash').boundingBox())!;
+    const use = (await page.getByTestId('touch-use').boundingBox())!;
+    const reload = (await page.getByTestId('touch-reload').boundingBox())!;
+    const utility = (await page.getByTestId('touch-util').boundingBox())!;
+    expect(dash.x + dash.width + 10).toBeLessThanOrEqual(use.x);
+    expect(reload.x + reload.width + 10).toBeLessThanOrEqual(utility.x);
+    expect(Math.max(reload.y + reload.height, utility.y + utility.height) + 10).toBeLessThanOrEqual(use.y);
+  } else {
+    await expect(touchPads).toBeHidden();
+  }
+}
+
 async function walkToward(page: Page, targetX: number, targetY: number, tolerance = 48): Promise<void> {
   for (let step = 0; step < 75; step++) {
     const snap = await getSnap(page);
@@ -165,11 +198,13 @@ async function runSoloSmokeFlow(
     .toBeLessThan(startMag);
 
   // 4. Move right past central counter, clear north of it, then approach North Doorway
-  const doorTargetY = mapId === 'precinct' ? 1012 : 1048;
-  const crateTargetY = mapId === 'precinct' ? 820 : 860;
-  await walkToward(page, 1710, 1340, 28);
-  await walkToward(page, 1710, 1110, 28);
-  await walkToward(page, 1600, doorTargetY, 32);
+  const northDoor = startSnap.barricades.find((b) => b.id === 'door_n')!;
+  const yardCase = startSnap.containers.find((c) => c.id === 'crate_yard_n')!;
+  const doorX = northDoor.x + northDoor.w / 2;
+  await walkToward(page, startX + 110, startY, 28);
+  await walkToward(page, doorX + 110, northDoor.y + (mapId === 'precinct' ? 150 : 110), 28);
+  await walkToward(page, doorX, northDoor.y + 50, 24);
+  await assertBottomHudSpacing(page, viewport.width < 900);
 
   const movedSnap = (await getSnap(page))!;
   expect(Math.hypot(movedSnap.players[0].x - startX, movedSnap.players[0].y - startY)).toBeGreaterThan(
@@ -186,7 +221,9 @@ async function runSoloSmokeFlow(
     .toBeGreaterThan(0);
 
   // 5. Pass north through barricaded doorway to yard weapon crate and hold E to open it
-  await walkToward(page, 1600, crateTargetY, 36);
+  await walkToward(page, yardCase.x, yardCase.y + 25, 30);
+  await expect(page.getByTestId('interact-prompt')).toContainText('Open Weapon Case');
+  await assertBottomHudSpacing(page, viewport.width < 900);
   await page.keyboard.down('KeyE');
   await page.waitForTimeout(1300);
   await page.keyboard.up('KeyE');
@@ -340,6 +377,12 @@ test('Mobile touch aim lock: left-stick touch never snaps aimAngle to bottom-lef
   await page.waitForTimeout(120);
   expect(Math.abs(await getAim())).toBeLessThan(0.12);
 
+  const northDoor = (await getSnap(page))!.barricades.find((b) => b.id === 'door_n')!;
+  await walkToward(page, northDoor.x + northDoor.w / 2, northDoor.y + 48, 20);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId('btn-dismiss-rotate').click();
+  await expect(page.getByTestId('interact-prompt')).toContainText(/Barricade|Repair/);
+  await assertBottomHudSpacing(page, true);
   await assertNoOverflow(page);
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

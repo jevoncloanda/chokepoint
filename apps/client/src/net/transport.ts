@@ -125,3 +125,24 @@ export async function fetchIceServers(): Promise<RTCIceServer[]> {
     return fallback;
   }
 }
+
+/** Full loot frames carry their revision so a peer can reject deltas that arrive before their loot. */
+export type WireSnapshot = Omit<Snapshot, 'containers' | 'drops'> & {
+  lootTick: number;
+  containers?: Snapshot['containers'];
+  drops?: Snapshot['drops'];
+};
+
+export function snapshotForWire(snap: Snapshot, previous: Snapshot | null, lootTick: number): WireSnapshot {
+  const { containers, drops, ...frame } = snap;
+  if (!previous || snap.wave !== previous.wave || containers.length !== previous.containers.length ||
+      drops.length !== previous.drops.length ||
+      containers.some((item, i) => {
+        const old = previous.containers[i];
+        return item.id !== old.id || item.opened !== old.opened ||
+          item.openProgress !== old.openProgress || item.openerId !== old.openerId;
+      }) || drops.some((item, i) => item.id !== previous.drops[i].id)) {
+    return { ...snap, lootTick: snap.tick };
+  }
+  return { ...frame, lootTick };
+}

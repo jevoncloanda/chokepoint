@@ -5,12 +5,26 @@ import {
   AUTO_PICKUP_RADIUS,
   FloorDropState,
   GameState,
+  LootContainerKind,
   LootContainerState,
   MapDef,
   PlayerState,
   SimEvent,
   UtilityType,
 } from './types.js';
+
+export const CONTAINER_PROMPTS: Record<LootContainerKind, string> = {
+  weapon_case: 'Open Weapon Case',
+  med_cabinet: 'Search Med Cabinet',
+  patrol_trunk: 'Search Patrol Trunk',
+  tool_cache: 'Loot Tool Cache',
+  supply_crate: 'Open Supply Crate',
+};
+
+const PATROL_WEAPONS = ['glock17', 'mp5', 'm870'] as const;
+const FIELD_WEAPONS = ['m870', 'mp5', 'ak47'] as const;
+const HEAVY_WEAPONS = ['m24', 'm249'] as const;
+const FIELD_UTILITIES: readonly UtilityType[] = ['frag', 'stim', 'medkit'];
 
 export function spawnContainersForPrep(state: GameState, map: MapDef): void {
   state.containers = map.containerSpawns.map((sp) => ({
@@ -61,28 +75,35 @@ export function openContainer(
 
   const dropsToSpawn: Array<Omit<FloorDropState, 'id' | 'x' | 'y'>> = [];
 
-  if (container.kind === 'weapon') {
-    const weaponId = rng.pick(PRIMARY_WEAPONS);
-    dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId });
-    dropsToSpawn.push({ kind: 'ammo', amount: rng.int(26, 46) });
-    if (rng.next() < 0.65) {
-      dropsToSpawn.push({ kind: 'salvage', amount: rng.int(12, 22) });
+  switch (container.kind) {
+    case 'weapon_case': {
+      const heavyOdds = Math.min(0.62, 0.14 + (state.wave - 1) * 0.055);
+      const weaponId = rng.next() < heavyOdds ? rng.pick(HEAVY_WEAPONS) : rng.pick(FIELD_WEAPONS);
+      dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId }, { kind: 'ammo', amount: rng.int(26, 46) });
+      break;
     }
-  } else if (container.kind === 'med') {
-    const medUtil: UtilityType = rng.next() < 0.62 ? 'medkit' : 'stim';
-    dropsToSpawn.push({ kind: 'utility', amount: 1, utilityType: medUtil });
-    dropsToSpawn.push({ kind: 'salvage', amount: rng.int(10, 18) });
-    if (rng.next() < 0.45) {
-      dropsToSpawn.push({ kind: 'ammo', amount: rng.int(16, 28) });
-    }
-  } else {
-    dropsToSpawn.push({ kind: 'salvage', amount: rng.int(18, 30) });
-    dropsToSpawn.push({ kind: 'ammo', amount: rng.int(22, 38) });
-    if (rng.next() < 0.62) {
+    case 'med_cabinet':
+      dropsToSpawn.push(
+        { kind: 'utility', amount: 1, utilityType: rng.next() < 0.7 ? 'medkit' : 'stim' },
+        { kind: 'salvage', amount: rng.int(8, 16) },
+      );
+      break;
+    case 'patrol_trunk': {
+      // Patrol weapons include a loaded G17 replacement for the existing sidearm slot.
+      dropsToSpawn.push({ kind: 'ammo', amount: rng.int(20, 38) }, { kind: 'salvage', amount: rng.int(12, 24) });
       const roll = rng.next();
-      const util: UtilityType = roll < 0.42 ? 'frag' : roll < 0.74 ? 'stim' : 'medkit';
-      dropsToSpawn.push({ kind: 'utility', amount: 1, utilityType: util });
+      if (roll < 0.36) dropsToSpawn.push({ kind: 'utility', amount: 1, utilityType: 'frag' });
+      else if (roll < 0.72) dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId: rng.pick(PATROL_WEAPONS) });
+      break;
     }
+    case 'tool_cache':
+      dropsToSpawn.push({ kind: 'salvage', amount: rng.int(25, 45) });
+      break;
+    case 'supply_crate':
+      dropsToSpawn.push({ kind: 'salvage', amount: rng.int(14, 28) }, { kind: 'ammo', amount: rng.int(16, 34) });
+      if (rng.next() < 0.52) dropsToSpawn.push({ kind: 'utility', amount: 1, utilityType: rng.pick(FIELD_UTILITIES) });
+      else if (rng.next() < 0.24) dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId: rng.pick(PRIMARY_WEAPONS) });
+      break;
   }
 
   const baseAngle = rng.range(0, Math.PI * 2);
@@ -155,22 +176,28 @@ export function pickupInteractiveDrop(
   const drop = state.drops[idx];
 
   if (drop.kind === 'weapon' && drop.weaponId) {
-    const previous = player.primary;
-    player.primary = createWeaponSlot(drop.weaponId);
-    player.activeSlot = 'primary';
-    player.reloadTimer = 0;
-    state.drops.splice(idx, 1);
-
-    if (previous) {
-      state.drops.push({
-        id: `drop_${state.nextEntitySeq++}`,
-        kind: 'weapon',
-        x: drop.x,
-        y: drop.y,
-        amount: 1,
-        weaponId: previous.weaponId,
-      });
+    const weapon = WEAPONS[drop.weaponId];
+    if (weapon.slot === 'sidearm') {
+      if (player.sidearm.mag >= weapon.magSize) return false;
+      player.sidearm = createWeaponSlot(drop.weaponId);
+      if (player.activeSlot === 'sidearm') player.reloadTimer = 0;
+    } else {
+      const previous = player.primary;
+      player.primary = createWeaponSlot(drop.weaponId);
+      player.activeSlot = 'primary';
+      player.reloadTimer = 0;
+      if (previous) {
+        state.drops.push({
+          id: `drop_${state.nextEntitySeq++}`,
+          kind: 'weapon',
+          x: drop.x,
+          y: drop.y,
+          amount: 1,
+          weaponId: previous.weaponId,
+        });
+      }
     }
+    state.drops.splice(idx, 1);
     events.push({
       type: 'pickup',
       playerId: player.id,

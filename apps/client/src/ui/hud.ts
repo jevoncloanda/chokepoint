@@ -12,6 +12,7 @@ import {
 } from '@chokepoint/engine';
 
 export interface HudCallbacks {
+  onSwapWeapon: () => void;
   onToggleReady: () => void;
   onToggleMute: () => boolean;
   onToggleShake: () => boolean;
@@ -33,6 +34,16 @@ export interface NetTelemetry {
  */
 export class HudView {
   readonly el: HTMLElement;
+  minimapTop = 0;
+  minimapRight = 0;
+  private loadoutMarkup = '';
+  private squadSignature = '';
+  private lastSnapshot: Snapshot | null = null;
+  private lastLocalId = '';
+  private lastCompact = false;
+  private lastPrompt: InteractPrompt | null = null;
+  private promptText: HTMLElement;
+  private promptProgress: HTMLElement;
   private squadStrip: HTMLElement;
   private phasePill: HTMLElement;
   private readyBtn: HTMLButtonElement;
@@ -59,10 +70,10 @@ export class HudView {
 
     this.el.innerHTML = `
       <div class="screen-vignette" data-testid="screen-vignette" aria-hidden="true"></div>
-      <div class="hud-top">
+      <div class="hud-top" data-testid="hud-top">
         <div class="squad-strip" data-testid="squad-strip"></div>
         <div class="phase-group">
-          <div class="phase-pill" data-testid="phase-pill">PREP 0:45</div>
+          <div class="phase-pill" data-testid="phase-pill">PREP 0:55</div>
           <button type="button" class="hud-btn ready-btn" data-testid="btn-ready">READY 0/1 [F]</button>
         </div>
         <div class="hud-right-tools">
@@ -85,7 +96,11 @@ export class HudView {
         <div class="boss-bar-track"><i class="boss-bar-fill" data-testid="boss-bar-fill"></i></div>
       </div>
 
-      <div class="interact-prompt" data-testid="interact-prompt" hidden></div>
+      <div class="interact-prompt" data-testid="interact-prompt" hidden>
+        <span class="prompt-key">E</span>
+        <span class="prompt-text"></span>
+        <span class="prompt-prog" hidden><i></i></span>
+      </div>
       <div class="loadout-bar" data-testid="loadout-bar"></div>
 
       <div class="gameover-overlay" data-testid="gameover-overlay" hidden>
@@ -110,7 +125,17 @@ export class HudView {
     this.bossFillEl = this.el.querySelector('[data-testid="boss-bar-fill"]') as HTMLElement;
     this.bossHpText = this.el.querySelector('[data-testid="boss-hp-text"]') as HTMLElement;
     this.loadoutEl = this.el.querySelector('[data-testid="loadout-bar"]') as HTMLElement;
+    const top = this.el.querySelector<HTMLElement>('.hud-top')!;
+    new ResizeObserver(() => {
+      this.minimapTop = top.offsetTop + top.offsetHeight + 12;
+      this.minimapRight = this.el.clientWidth - top.offsetLeft - top.offsetWidth;
+    }).observe(top);
+    this.loadoutEl.addEventListener('click', (event) => {
+      if (event.target instanceof Element && event.target.closest('button[data-swap]')) callbacks.onSwapWeapon();
+    });
     this.promptEl = this.el.querySelector('[data-testid="interact-prompt"]') as HTMLElement;
+    this.promptText = this.promptEl.querySelector<HTMLElement>('.prompt-text')!;
+    this.promptProgress = this.promptEl.querySelector<HTMLElement>('.prompt-prog')!;
     this.endOverlayEl = this.el.querySelector('[data-testid="gameover-overlay"]') as HTMLElement;
     this.endTitleEl = this.el.querySelector('[data-testid="end-title"]') as HTMLElement;
     this.endStatsEl = this.el.querySelector('[data-testid="gameover-stats"]') as HTMLElement;
@@ -167,9 +192,17 @@ export class HudView {
 
   hide(): void {
     this.el.hidden = true;
+    this.lastSnapshot = null;
   }
 
   update(snap: Snapshot, localPlayerId: string): InteractPrompt | null {
+    const compact = window.innerHeight <= 460;
+    if (snap === this.lastSnapshot && localPlayerId === this.lastLocalId && compact === this.lastCompact) {
+      return this.lastPrompt;
+    }
+    this.lastSnapshot = snap;
+    this.lastLocalId = localPlayerId;
+    this.lastCompact = compact;
     const map = getMapById(snap.mapId);
 
     // 1. Top phase pill
@@ -191,11 +224,15 @@ export class HudView {
     }
 
     // 2. Squad status strip & Ready count
-    this.squadStrip.innerHTML = '';
     let localPlayer: PlayerState | undefined;
     let livingCount = 0;
     let readyInsideCount = 0;
 
+    const squadSignature = JSON.stringify([
+      localPlayerId, snap.phase, snap.players.map((p) => [p.id, p.name, p.status, p.ready, p.hp, p.maxHp]),
+    ]);
+    const squadChanged = squadSignature !== this.squadSignature;
+    if (squadChanged) this.squadStrip.replaceChildren();
     for (const p of snap.players) {
       if (p.id === localPlayerId) localPlayer = p;
       if (p.status === 'alive') {
@@ -204,21 +241,24 @@ export class HudView {
           readyInsideCount += 1;
         }
       }
+      if (!squadChanged) continue;
       const item = document.createElement('div');
       item.className = `squad-pill ${p.status === 'downed' ? 'is-downed' : ''} ${p.status === 'dead' ? 'is-dead' : ''} ${p.id === localPlayerId ? 'is-local' : ''}`;
       const hpPct = Math.round((p.hp / p.maxHp) * 100);
       item.innerHTML = `
-        <span class="sq-name">${p.name}${p.ready && snap.phase === 'prep' ? ' ✓' : ''}</span>
+        <span class="sq-name"></span>
         <span class="sq-bar"><i style="width:${hpPct}%"></i></span>
       `;
+      item.querySelector<HTMLElement>('.sq-name')!.textContent =
+        p.name + (p.ready && snap.phase === 'prep' ? ' ✓' : '');
       this.squadStrip.appendChild(item);
     }
+    this.squadSignature = squadSignature;
 
     // 3. Early-Ready button during Prep (shows Ready X/Y [F])
     if (snap.phase === 'prep' && localPlayer && localPlayer.status === 'alive') {
       this.readyBtn.hidden = false;
       const inCompound = isInsideCompound(localPlayer.x, localPlayer.y, map);
-      const compact = window.innerHeight <= 460;
       const keyTag = compact ? '' : ' [F]';
       if (localPlayer.ready && !inCompound) {
         this.readyBtn.textContent = `ENTER BASE (${readyInsideCount}/${livingCount})`;
@@ -270,31 +310,29 @@ export class HudView {
               : 'NONE';
       const utilLabel = localPlayer.utility ? `${utilName} ×${localPlayer.utilityCount}` : 'NONE';
 
-      this.loadoutEl.innerHTML = `
-        <div class="slot-chip ${localPlayer.activeSlot === 'primary' && localPlayer.primary ? 'active' : ''}">
-          <span class="slot-key">1 · PRI</span>
+      const primaryActive = localPlayer.activeSlot === 'primary' && Boolean(localPlayer.primary);
+      const status = localPlayer.reloadTimer > 0
+        ? `RELOADING ${activeDef.name}`
+        : localPlayer.stimTimer > 0 ? `STIM ${localPlayer.stimTimer.toFixed(1)}s` : '';
+      const markup = `
+        <button type="button" data-swap class="slot-chip ${primaryActive ? 'active' : ''}" aria-pressed="${primaryActive}">
+          <span class="slot-key">PRI</span>
           <span class="slot-val">${primaryName} <small>${primaryMag}</small></span>
-        </div>
-        <div class="slot-chip ${localPlayer.activeSlot === 'sidearm' || !localPlayer.primary ? 'active' : ''}">
-          <span class="slot-key">2 · SIDE</span>
+        </button>
+        <button type="button" data-swap class="slot-chip ${primaryActive ? '' : 'active'}" aria-pressed="${!primaryActive}">
+          <span class="slot-key">SIDE</span>
           <span class="slot-val">G17 <small>${sidearmMag} ∞</small></span>
-        </div>
+        </button>
         <div class="slot-chip ${localPlayer.stimTimer > 0 ? 'stim-active' : ''}">
-          <span class="slot-key">RMB · UTIL</span>
+          <span class="slot-key">UTIL</span>
           <span class="slot-val">${utilLabel}</span>
         </div>
         <div class="slot-chip resource-chip">
-          <span class="slot-key">RES</span>
+          <span class="slot-key">${status || 'RES'}</span>
           <span class="slot-val">AMMO ${localPlayer.ammo} · SALV ${localPlayer.salvage}</span>
         </div>
-        ${
-          localPlayer.reloadTimer > 0
-            ? `<div class="slot-chip reload-chip">RELOADING ${activeDef.name}...</div>`
-            : localPlayer.stimTimer > 0
-              ? `<div class="slot-chip stim-chip">STIM ${localPlayer.stimTimer.toFixed(1)}s</div>`
-              : ''
-        }
       `;
+      if (markup !== this.loadoutMarkup) this.loadoutEl.innerHTML = this.loadoutMarkup = markup;
     }
 
     // 6. Contextual interact prompt
@@ -304,18 +342,14 @@ export class HudView {
       prompt = findBestInteractPrompt(pseudoState, localPlayer, map);
     }
 
+    this.promptEl.hidden = !prompt;
+    this.lastPrompt = prompt;
     if (prompt) {
-      this.promptEl.hidden = false;
-      const dimClass = prompt.affordable === false ? 'cant-afford' : '';
-      const pct = prompt.progress ? Math.round(prompt.progress * 100) : 0;
-      this.promptEl.className = `interact-prompt ${dimClass}`;
-      this.promptEl.innerHTML = `
-        <span class="prompt-key">E</span>
-        <span class="prompt-text">${prompt.label}</span>
-        ${pct > 0 ? `<span class="prompt-prog"><i style="width:${pct}%"></i></span>` : ''}
-      `;
-    } else {
-      this.promptEl.hidden = true;
+      this.promptEl.classList.toggle('cant-afford', prompt.affordable === false);
+      if (this.promptText.textContent !== prompt.label) this.promptText.textContent = prompt.label;
+      const pct = Math.round((prompt.progress ?? 0) * 100);
+      this.promptProgress.hidden = pct === 0;
+      (this.promptProgress.firstElementChild as HTMLElement).style.width = `${pct}%`;
     }
 
     // 7. Victory / Game Over screen
