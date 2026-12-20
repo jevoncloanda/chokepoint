@@ -46,6 +46,7 @@ export class HudView {
   readonly el: HTMLElement;
   private topBar: HTMLElement;
   private minimapAnchor: { top: number; right: number } | null = null;
+  private cameraBand: { headerBottom: number; dockTop: number } | null = null;
   private readonly loadoutSlots: Array<{ chip: HTMLElement; name: HTMLElement; detail: HTMLElement | null }>;
   private readonly loadoutStatus: HTMLElement;
   private squadSignature = '';
@@ -190,6 +191,7 @@ export class HudView {
     this.topBar = this.el.querySelector<HTMLElement>('.hud-top')!;
     const invalidateLayout = () => {
       this.minimapAnchor = null;
+      this.cameraBand = null;
       this.promptLayout = null;
     };
     this.layoutObserver = new ResizeObserver(invalidateLayout);
@@ -268,6 +270,16 @@ export class HudView {
       this.minimapAnchor = { top: bar.bottom - layer.top + 12, right: layer.right - bar.right };
     }
     return this.minimapAnchor;
+  }
+
+  getCameraBand(): { headerBottom: number; dockTop: number } {
+    if (!this.cameraBand) {
+      this.cameraBand = {
+        headerBottom: this.topBar.getBoundingClientRect().bottom,
+        dockTop: this.loadoutEl.getBoundingClientRect().top,
+      };
+    }
+    return this.cameraBand;
   }
 
   show(telemetry: NetTelemetry): void {

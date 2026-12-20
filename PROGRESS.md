@@ -1,5 +1,21 @@
 # CHOKEPOINT — Implementation Progress
 
+## Solid Doors, Vertical Camera Safety, and Floor Pickups
+
+- Exterior and interior leaves require a deliberate interaction. Closed doors block players, squadmates, enemies, and incoming ranged attacks. Open doors admit every actor and retain their reinforcement. A tap swings the leaf. Holding the action for 0.42 seconds builds or repairs, and 0.6 seconds upgrades. Finishing reinforcement closes the leaf once the threshold is clear.
+- Squad shots pass through closed wood, steel, and spiked reinforcement. A closed plain leaf stops the shot. Bots tap doors in their route and shut exterior doors after returning inside during a siege. Co-op v06 shares the same collision rules and sends leaf changes through the existing fortification delta.
+- Horizontal look-ahead stays wide. Vertical look-ahead scales to the visible world height and clamps the Operator between the measured header and loadout, with room for recoil and pixel snapping.
+- Floor pickups use a 2× atlas with distinct medkit, ammo tin, salvage, frag, and stim silhouettes and six firearm profiles. The renderer bakes the atlas once and draws visible items with one blit each.
+
+### Verification
+
+- Typecheck and all 46 engine tests passed. Tests cover closed-door movement and spit, tap and hold behavior, bot door handling, window and lane geometry, and 1-, 4-, and 6-bot survival runs. Training keeps its single trainee when offered larger rosters.
+- The production client build contains 28 files totaling 558,724 bytes (624 KiB on disk). The audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- All 13 Playwright specs passed without screenshots. The new 844×390 DPR 2 test checks the Operator's safe band throughout full up and down aim.
+- A separate browser run confirmed both weapon and ammo atlas blits and measured 1.9 ms p95 across 300 render callbacks at 844×390 and DPR 2. A wire-format probe verified that an opened reinforced interior door survives a checkpoint and advances the co-op fortification revision.
+
+---
+
 ## Tap-to-Close Single Doors, Crawlable Windows, Zombie Animations, Organic Acid FX & Prop Realism Audit
 
 - **Tap-to-Open/Close Doors & Realistic Single Doors:**

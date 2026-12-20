@@ -71,9 +71,15 @@ import {
   type SimEvent,
 } from '../src/index.js';
 
-function assertStateHealthy(state: GameState): void {
+function assertStateHealthy(state: GameState, checkDoors = false): void {
   const map = getMapById(state.mapId);
   const solids = [...map.walls, ...map.lowCover];
+  if (checkDoors) {
+    for (const b of state.barricades) if (b.doorOpen === false) solids.push(b);
+    for (const door of state.interiorDoors) {
+      if (door.status === 'closed' && !state.barricades.some((b) => b.id === door.id)) solids.push(door);
+    }
+  }
   expect(Number.isFinite(state.phaseTimer)).toBe(true);
   expect(state.enemies.length).toBeLessThanOrEqual(MAX_ACTIVE_ENEMIES);
 
@@ -365,7 +371,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
       expect(state.targetWaves).toBe(1);
       function tick(input: Partial<PlayerInput> = {}): void {
         events.push(...stepSimulation(state, { p: { ...createNeutralInput(state.tick + 1), ...input } }));
-        assertStateHealthy(state);
+        assertStateHealthy(state, true);
       }
       function walk(target: { x: number; y: number }): void {
         for (let i = 0; i < 110; i++) {
@@ -769,7 +775,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(p.primary?.weaponId).toBe(weaponDrop!.weaponId);
   });
 
-  it('supports building barricades, blocking/bashing by enemies, and players walking through', () => {
+  it('keeps closed reinforced doors solid and lets zombies and players through an opened leaf', () => {
     const state = createGameState({
       seed: 99,
       players: [{ id: 'p1', name: 'Builder' }],
@@ -796,6 +802,16 @@ describe('CHOKEPOINT pure co-op engine', () => {
     holdBuild();
     expect(northDoor.hp).toBe(northDoor.maxHp);
 
+    for (let t = 0; t < 8; t++) {
+      stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), moveY: -1, dash: t === 0 } });
+    }
+    expect(p.y).toBeGreaterThanOrEqual(northDoor.y + northDoor.h + PLAYER_RADIUS - 1);
+    expect(northDoor.doorOpen).toBe(false);
+
+    stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } });
+    stepSimulation(state, {});
+    expect(northDoor.doorOpen).toBe(true);
+    expect(northDoor.hp).toBe(northDoor.maxHp);
     for (let t = 4; t <= 24; t++) {
       const moveNorth = createNeutralInput(state.tick + 1);
       moveNorth.moveY = -1;
@@ -823,6 +839,23 @@ describe('CHOKEPOINT pure co-op engine', () => {
       slowTimer: 0,
     });
 
+    const brute = state.enemies[0];
+    for (let t = 0; t < 17; t++) stepSimulation(state, {});
+    expect(brute.y).toBeGreaterThan(northDoor.y + northDoor.h);
+    expect(northDoor.hp).toBe(northDoor.maxHp);
+    brute.y = northDoor.y - 26;
+    brute.attackCooldown = 0;
+    // An open doorway cannot close on an actor standing in the leaf's path.
+    brute.y = northDoor.y + northDoor.h / 2;
+    Object.assign(p, { y: northDoor.y + northDoor.h + 55 });
+    stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } });
+    stepSimulation(state, {});
+    expect(northDoor.doorOpen).toBe(true);
+    brute.y = northDoor.y - 55;
+    stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } });
+    stepSimulation(state, {});
+    expect(northDoor.doorOpen).toBe(false);
+
     let broken = false;
     for (let t = 30; t <= 160; t++) {
       const evs = stepSimulation(state, { p1: createNeutralInput(state.tick + 1) });
@@ -835,7 +868,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(northDoor.hp).toBe(0);
   });
 
-  it('holds to plate and spike a healthy doorway, repairs first, and shoots through steel tiers', () => {
+  it('holds to plate and spike doors, repairs first, and shoots through all reinforced tiers', () => {
     const state = createGameState({ seed: 31, players: [{ id: 'p', name: 'Builder' }] });
     const p = state.players.p;
     const map = MAPS.safehouse;
@@ -849,7 +882,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     };
     hold(BARRICADE_BUILD_HOLD_SEC + DT);
     expect([door.tier, door.hp, p.salvage]).toEqual([1, 120, 150 - BARRICADE_COST]);
-    expect(findBestInteractPrompt(state, p, map, door.id)).toBeNull();
+    expect(findBestInteractPrompt(state, p, map, door.id)).toMatchObject({ label: 'Open Door' });
     expect(door.tier).toBe(1);
     state.workbenchTier = 2;
     door.hp -= 12;
@@ -860,21 +893,23 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(door.tier).toBe(1);
     hold(BARRICADE_UPGRADE_SEC + DT);
     expect([door.tier, door.hp, p.salvage]).toEqual([2, 240, 150 - 2 * BARRICADE_COST - STEEL_BARRICADE_COST]);
-    expect(findBestInteractPrompt(state, p, map, door.id)).toBeNull();
+    expect(findBestInteractPrompt(state, p, map, door.id)).toMatchObject({ label: 'Open Door' });
     state.workbenchTier = 3;
     expect(findBestInteractPrompt(state, p, map)).toMatchObject({ upgradeTier: 3, cost: SPIKED_BARRICADE_COST });
     hold(BARRICADE_UPGRADE_SEC + DT);
     expect([door.tier, door.hp, p.salvage]).toEqual([3, 450,
       150 - 2 * BARRICADE_COST - STEEL_BARRICADE_COST - SPIKED_BARRICADE_COST]);
 
-    for (const tier of [1, 2, 3] as const) {
-      door.tier = tier;
+    for (const tier of [0, 1, 2, 3] as const) {
+      door.tier = tier || 1;
+      door.hp = tier ? 120 * tier : 0;
+      door.doorOpen = false;
       const enemy = spawnSpecificEnemy(state, 'brute', map, createRng(3), { x: p.x, y: door.y - 30 })!;
       p.aimAngle = -Math.PI / 2;
       p.fireCooldown = 0;
       const before = enemy.hp;
       fireWeapon(state, p, map, createRng(2), []);
-      expect(before - enemy.hp).toBe(tier === 1 ? 0 : WEAPONS.glock17.damage);
+      expect(before - enemy.hp).toBe(tier === 0 ? 0 : WEAPONS.glock17.damage);
       state.enemies.length = 0;
     }
   });
@@ -885,7 +920,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
         const state = createGameState({ seed: 12, players: [{ id: 'p', name: 'Guard' }] });
         state.phase = 'wave';
         const door = state.barricades.find((b) => b.id === 'door_n')!;
-        Object.assign(door, { tier, hp: 120 * tier, maxHp: 120 * tier });
+        Object.assign(door, { tier, hp: 120 * tier, maxHp: 120 * tier, doorOpen: false });
         const x = door.x + door.w / 2;
         Object.assign(state.players.p, { x, y: door.y + door.h + 60 });
         const enemy = spawnSpecificEnemy(state, kind, MAPS.safehouse, createRng(1), {
@@ -902,6 +937,60 @@ describe('CHOKEPOINT pure co-op engine', () => {
         expect(circleIntersectsRect(enemy.x, enemy.y, enemy.radius - 1, door)).toBe(false);
       }
     }
+  });
+
+  it('stops incoming spit at closed reinforced leaves and allows it through an open leaf', () => {
+    const map = MAPS.safehouse;
+    const state = createGameState({ players: [{ id: 'p', name: 'Lead' }] });
+    const door = state.barricades.find((b) => b.id === 'door_n')!;
+    const x = door.x + door.w / 2;
+    Object.assign(door, { hp: door.maxHp, doorOpen: false });
+    Object.assign(state.players.p, { x, y: door.y + door.h + 40 });
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 1;
+    state.spawnTimer = 99;
+    const spitter = spawnSpecificEnemy(state, 'spitter', map, createRng(4), { x, y: door.y - 118 })!;
+    spitter.attackCooldown = 0;
+    stepSimulation(state, {});
+    expect(state.projectiles).toHaveLength(0);
+    state.projectiles.push({
+      id: 'test_acid', kind: 'acid', ownerId: spitter.id, x, y: door.y - 10,
+      vx: 0, vy: 320, radius: 6, damage: 14, ttl: 1,
+    });
+    expect(stepSimulation(state, {})).toContainEqual(expect.objectContaining({ type: 'acid_splat', x, y: door.y }));
+    expect(state.players.p.hp).toBe(PLAYER_MAX_HP);
+    stepSimulation(state, { p: { ...createNeutralInput(state.tick + 1), interact: true } });
+    stepSimulation(state, {});
+    expect(door.doorOpen).toBe(true);
+    for (let t = 0; t < 24 && state.players.p.hp === PLAYER_MAX_HP; t++) stepSimulation(state, {});
+    expect(state.players.p.hp).toBeLessThan(PLAYER_MAX_HP);
+  });
+
+  it('squadmates tap a closed door on recall and close it after crossing in a siege', () => {
+    const map = MAPS.safehouse;
+    const state = createGameState({ map, botCount: 1, players: [{ id: 'p', name: 'Lead' }] });
+    const bot = state.players['bot:voss'];
+    const north = state.barricades.find((b) => b.id === 'door_n')!;
+    Object.assign(north, { doorOpen: false, hp: north.maxHp });
+    const x = north.x + north.w / 2;
+    Object.assign(bot, { x, y: north.y - 59 });
+    state.phaseTimer = 10;
+    const events: SimEvent[] = [];
+    for (let t = 0; t < 34 && bot.y < north.y + north.h + PLAYER_RADIUS; t++) {
+      events.push(...stepSimulation(state, {}));
+      assertStateHealthy(state);
+    }
+    expect(events).toContainEqual(expect.objectContaining({ type: 'door_toggled', doorId: north.id, open: true }));
+    expect(bot.y).toBeGreaterThan(north.y + north.h);
+    expect(north.hp).toBe(north.maxHp);
+
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 1;
+    state.spawnTimer = 99;
+    Object.assign(bot, { y: north.y + north.h + PLAYER_RADIUS + 5, vx: 0, vy: 220 });
+    for (let t = 0; t < 3; t++) events.push(...stepSimulation(state, {}));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'door_toggled', doorId: north.id, open: false }));
+    expect(north.doorOpen).toBe(false);
   });
 
   it('keeps fortified rooms reachable with every sandbag installed and exposes each build spot', () => {
@@ -1130,7 +1219,9 @@ describe('CHOKEPOINT pure co-op engine', () => {
     const gate = state.barricades.find((b) => b.id === 'courtyard_gate')!;
     const sally = state.barricades.find((b) => b.id === 'door_s')!;
     gate.hp = gate.maxHp;
+    gate.doorOpen = false;
     sally.hp = sally.maxHp;
+    sally.doorOpen = false;
     const { hp, radius, speed } = ENEMY_CONFIGS.brute;
     state.enemies.push({
       id: 'south_brute', kind: 'brute', x: 1635 + COMPOUND_OFFSET.x, y: 2150 + COMPOUND_OFFSET.y,
@@ -1253,7 +1344,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
         for (let tick = 0; tick < 8100; tick++) {
           const { lead, peer } = computeBotInputs(state);
           const events = stepSimulation(state, { lead, peer });
-          if (validate) assertStateHealthy(state);
+          if (validate) assertStateHealthy(state, true);
           if (state.phase === 'gameover') throw new Error(`Lost wave ${state.wave} on ${mapId} at tick ${tick}`);
           if (events.some((e) => e.type === 'wave_clear' && e.wave === 3)) return state;
         }
@@ -1274,14 +1365,14 @@ describe('CHOKEPOINT pure co-op engine', () => {
           const state = createGameState({ seed: 2026 + count * 17, mapId, players });
           state.workbenchTier = 3;
           const front = state.barricades.find((door) => door.id === 'door_n')!;
-          Object.assign(front, { tier: 2, hp: 300, maxHp: 300 });
+          Object.assign(front, { tier: 2, hp: 300, maxHp: 300, doorOpen: false });
           for (const slot of state.traps) {
             if (slot.bounds) Object.assign(slot, { built: true, hp: slot.maxHp });
           }
           const maxTicks = count === 1 ? 2400 : 2800;
           for (let t = 0; t < maxTicks; t++) {
             const events = stepSimulation(state, computeBotInputs(state));
-            if (checkCollisions) assertStateHealthy(state);
+            if (checkCollisions) assertStateHealthy(state, true);
             if (events.some((e) => e.type === 'wave_clear')) return state;
           }
           throw new Error(`${mapId} with ${count} bots did not clear wave one`);
@@ -1362,7 +1453,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(player.salvage).toBe(salvageBeforeRepair - WORKLAMP_REPAIR_COST);
   });
 
-  it('kickable interior wooden doors auto-kick open without snagging, slow enemies, and reset between waves', () => {
+  it('interior doors require a tap, block movement and attacks, and reset between waves', () => {
     for (const mapId of ['safehouse', 'precinct', 'clinic'] as const) {
       const state = createGameState({ seed: 909, mapId, players: [{ id: 'p1', name: 'Lead' }] });
       const map = getMapById(mapId);
@@ -1371,19 +1462,29 @@ describe('CHOKEPOINT pure co-op engine', () => {
       expect(door.status).toBe('closed');
       expect(door.hp).toBe(door.maxHp);
 
-      // Player approaches closed interior door -> auto-kicks open without snagging
+      // Walking and dashing cannot open a closed interior leaf.
       const player = state.players.p1;
       const cx = door.x + door.w * 0.5;
       const cy = door.y + door.h * 0.5;
       player.x = door.orientation === 'h' ? cx : door.x - PLAYER_RADIUS - 10;
       player.y = door.orientation === 'h' ? door.y - PLAYER_RADIUS - 10 : cy;
-      const kickEvents = stepSimulation(state, {});
-      expect(kickEvents.some((e) => e.type === 'door_kicked' && e.doorId === door.id), mapId).toBe(true);
-      expect(door.status, mapId).toBe('open');
+      const movement = door.orientation === 'h' ? { moveY: 1 } : { moveX: 1 };
+      for (let t = 0; t < 9; t++) stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), ...movement, dash: t === 0 } });
+      expect(door.status).toBe('closed');
+      expect(door.orientation === 'h' ? player.y : player.x)
+        .toBeLessThan((door.orientation === 'h' ? door.y : door.x) - PLAYER_RADIUS + 1);
+      stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } });
+      expect(stepSimulation(state, {})).toContainEqual(expect.objectContaining({ type: 'door_toggled', doorId: door.id, open: true }));
+      expect(door.status).toBe('open');
+      for (let t = 0; t < 12; t++) stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), ...movement } });
+      expect(door.orientation === 'h' ? player.y : player.x)
+        .toBeGreaterThan((door.orientation === 'h' ? door.y + door.h : door.x + door.w) + PLAYER_RADIUS);
 
       // Re-close door for enemy bashing check
       door.status = 'closed';
       door.hp = door.maxHp;
+      const board = state.barricades.find((b) => b.id === door.id);
+      if (board) board.doorOpen = false;
       state.phase = 'wave';
       state.enemiesRemainingToSpawn = 0;
       // Put player on one side and swarmer on the opposite side of the closed interior door
@@ -1491,7 +1592,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(doorN.maxHp).toBe(BARRICADE_MAX_HP);
     p1.salvage = 400;
     p1.x = doorN.x + doorN.w * 0.5;
-    p1.y = doorN.y + doorN.h + 10;
+    p1.y = doorN.y + doorN.h + 28;
     for (let i = 0; i < Math.ceil(BARRICADE_BUILD_HOLD_SEC / DT) + 1; i++) {
       const inp = createNeutralInput(state.tick + 1);
       inp.interact = true;
@@ -1638,7 +1739,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
 
     // 2. Standard zombie (swarmer) crawls over unboarded window in ~1.5s and is shootable mid-crawl
     // Board all doors so the swarmer chooses the unboarded window route cleanly
-    for (const b of state.barricades) b.hp = b.maxHp;
+    for (const b of state.barricades) Object.assign(b, { hp: b.maxHp, doorOpen: false });
     const crawler = spawnSpecificEnemy(state, 'swarmer', map, createRng(3), { x: cx, y: cy + outDir * 30 })!;
     let enteredCrawl = false;
     let midCrawlShotHit = false;
@@ -1725,6 +1826,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     // 1. bash: brute hitting a barricaded door
     const door = state.barricades.find((b) => b.id === 'door_n')!;
     door.hp = door.maxHp;
+    door.doorOpen = false;
     Object.assign(p, { x: door.x + door.w * 0.5, y: door.y + door.h + 70 });
     const basher = spawnSpecificEnemy(state, 'brute', map, createRng(1), {
       x: door.x + door.w * 0.5, y: door.y - ENEMY_CONFIGS.brute.radius - 2,

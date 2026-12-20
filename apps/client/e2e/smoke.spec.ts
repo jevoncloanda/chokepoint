@@ -14,6 +14,7 @@ interface DebugSnap {
     x: number;
     y: number;
     ready: boolean;
+    prevInteract: boolean;
     salvage: number;
     sidearm: { mag: number };
     primary: { weaponId: string; mag: number } | null;
@@ -21,7 +22,7 @@ interface DebugSnap {
   barricades: Array<{ id: string; x: number; y: number; w: number; h: number; hp: number; tier: number; doorOpen?: boolean }>;
   traps: Array<{ id: string; kind: string; x: number; y: number; built: boolean }>;
   containers: Array<{ id: string; x: number; y: number; opened: boolean }>;
-  interiorDoors?: Array<{ id: string; status: string }>;
+  interiorDoors?: Array<{ id: string; status: string; x: number; y: number; w: number; h: number }>;
   windows?: Array<{ id: string; x: number; y: number; w: number; h: number; glassIntact: boolean; tier: number; hp: number }>;
   worklamps?: Array<{ id: string; built: boolean }>;
   workbenchTier?: number;
@@ -144,6 +145,13 @@ async function startWave(page: Page, wave: number): Promise<void> {
   } finally {
     await page.keyboard.up('KeyG');
   }
+}
+
+async function tapInteract(page: Page): Promise<void> {
+  await expect.poll(async () => (await getSnap(page))?.players[0].prevInteract).toBe(false);
+  await page.keyboard.down('KeyE');
+  await page.waitForTimeout(100);
+  await page.keyboard.up('KeyE');
 }
 
 async function runSoloSmokeFlow(
@@ -270,15 +278,19 @@ async function runSoloSmokeFlow(
   const doorX = northDoor.x + northDoor.w / 2;
   if (mapId === 'clinic') {
     await walkToward(page, doorX + 55, startY - 120, 28);
-    await walkToward(page, doorX + 55, northDoor.y + 110, 28);
-    await walkToward(page, doorX, northDoor.y + 50, 24);
-    await expect
-      .poll(async () => (await getSnap(page))?.interiorDoors?.find((d) => d.id === 'exam_corridor')?.status)
+    const exam = startSnap.interiorDoors!.find((door) => door.id === 'exam_corridor')!;
+    await walkToward(page, doorX + 55, exam.y + exam.h + 33, 22);
+    await expect.poll(async () => (await getSnap(page))?.interiorDoors?.find((d) => d.id === exam.id)?.status)
+      .toBe('closed');
+    await tapInteract(page);
+    await expect.poll(async () => (await getSnap(page))?.interiorDoors?.find((d) => d.id === exam.id)?.status)
       .toBe('open');
+    await walkToward(page, doorX + 55, northDoor.y + 110, 28);
+    await walkToward(page, doorX, northDoor.y + northDoor.h + 45, 22);
   } else {
     await walkToward(page, startX + 110, startY, 28);
     await walkToward(page, doorX + 110, northDoor.y + (mapId === 'precinct' ? 150 : 110), 28);
-    await walkToward(page, doorX, northDoor.y + 50, 24);
+    await walkToward(page, doorX, northDoor.y + northDoor.h + 45, 22);
   }
   await assertBottomHudSpacing(page, viewport.width < 900);
 
@@ -288,17 +300,13 @@ async function runSoloSmokeFlow(
   );
 
   // Tap E (< 0.42s) to close the unbarricaded door for free, tap again to reopen, then hold E (~0.58s) to barricade
-  await page.keyboard.down('KeyE');
-  await page.waitForTimeout(90);
-  await page.keyboard.up('KeyE');
+  await tapInteract(page);
   await expect
     .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.doorOpen)
     .toBe(false);
   expect((await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.hp).toBe(0);
 
-  await page.keyboard.down('KeyE');
-  await page.waitForTimeout(90);
-  await page.keyboard.up('KeyE');
+  await tapInteract(page);
   await expect
     .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.doorOpen)
     .toBe(true);
@@ -312,7 +320,9 @@ async function runSoloSmokeFlow(
     .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.hp ?? 0)
     .toBeGreaterThan(0);
 
-  // 5. Pass north through barricaded doorway to yard weapon crate and hold E to open it
+  // 5. Swing the reinforced leaf open before crossing to the yard crate.
+  await tapInteract(page);
+  await expect.poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === northDoor.id)?.doorOpen).toBe(true);
   await walkToward(page, yardCase.x, yardCase.y + 25, 30);
   await expect(page.getByTestId('interact-prompt')).toContainText('Open Weapon Case');
   await assertBottomHudSpacing(page, viewport.width < 900);
@@ -336,7 +346,7 @@ test('Desktop 1280x720 Precinct solo smoke flow: select Precinct, move, shoot, b
   await runSoloSmokeFlow(page, { width: 1280, height: 720 }, 'precinct');
 });
 
-test('Desktop 1280x720 Clinic solo smoke flow: select Clinic, auto-kick interior door, shoot, barricade, open crate', async ({
+test('Desktop 1280x720 Clinic solo smoke flow: select Clinic, open interior door, shoot, barricade, open crate', async ({
   page,
 }) => {
   await runSoloSmokeFlow(page, { width: 1280, height: 720 }, 'clinic');
@@ -425,10 +435,10 @@ test.describe('Dual-stick controls', () => {
     await sendStick('aim', 'pointerdown');
     await sendStick('aim', 'pointermove', 0, -25);
     await expect.poll(() => angleError(-Math.PI / 2)).toBeLessThan(0.06);
-    await expect.poll(async () => (await getScreen()).y).toBeGreaterThan(235);
+    await expect.poll(async () => (await getScreen()).y).toBeGreaterThan(214);
     const halfDeflectionY = (await getScreen()).y;
     await sendStick('aim', 'pointermove', 0, -52);
-    await expect.poll(async () => (await getScreen()).y).toBeGreaterThan(Math.max(300, halfDeflectionY + 60));
+    await expect.poll(async () => (await getScreen()).y).toBeGreaterThan(Math.max(240, halfDeflectionY + 16));
     await sendStick('aim', 'pointermove', 0, 0);
     await expect.poll(async () => Math.abs((await getScreen()).y - 195)).toBeLessThan(15);
     expect(await angleError(-Math.PI / 2)).toBeLessThan(0.06);
@@ -443,7 +453,7 @@ test.describe('Dual-stick controls', () => {
     expect(await angleError(Math.PI)).toBeLessThan(0.12);
 
     const northDoor = (await getSnap(page))!.barricades.find((b) => b.id === 'door_n')!;
-    await walkToward(page, northDoor.x + northDoor.w / 2, northDoor.y + 48, 20);
+    await walkToward(page, northDoor.x + northDoor.w / 2, northDoor.y + northDoor.h + 45, 20);
     const popup = page.getByTestId('interact-prompt');
     const projectedDoor = () => page.evaluate(({ x, y }) => window.__chokepointDebug!.projectWorld(x, y), {
       x: northDoor.x + northDoor.w / 2, y: northDoor.y + northDoor.h / 2,
@@ -886,6 +896,53 @@ test('Touch builds a tripwire and holds for steel and spiked doorway upgrades', 
     await assertNoOverflow(page);
     expect(errors).toEqual([]);
     expect(missing).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('Full vertical touch aim keeps the Operator inside the 844×390 HUD-safe band', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, viewport: { width: 844, height: 390 }, hasTouch: true, deviceScaleFactor: 2 });
+  try {
+    const page = await context.newPage();
+    await page.goto('/');
+    await page.getByTestId('btn-solo').tap();
+    await expect(page.getByTestId('hud-layer')).toBeVisible();
+    await expect.poll(async () => (await getSnap(page))?.players.length).toBe(1);
+    const stick = page.getByTestId('touch-aim-zone');
+    const send = (event: string, dy = 0) => stick.evaluate((zone, { event, dy }) => {
+      const box = zone.getBoundingClientRect();
+      zone.dispatchEvent(new PointerEvent(event, {
+        pointerId: 42, pointerType: 'touch', bubbles: true,
+        clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 + dy,
+      }));
+    }, { event, dy });
+    await send('pointerdown');
+    for (const dy of [-60, 60]) {
+      await send('pointermove', dy);
+      const positions = await page.evaluate(async () => {
+        const debug = window.__chokepointDebug!;
+        const header = document.querySelector('[data-testid="hud-top"]')!.getBoundingClientRect();
+        const loadout = document.querySelector('[data-testid="loadout-bar"]')!.getBoundingClientRect();
+        const p = debug.getSnapshot()!.players[0];
+        const samples: number[] = [];
+        await new Promise<void>((resolve) => {
+          const sample = () => {
+            samples.push(debug.projectWorld(p.x, p.y).y);
+            if (samples.length < 34) requestAnimationFrame(sample);
+            else resolve();
+          };
+          requestAnimationFrame(sample);
+        });
+        return { samples, top: Math.max(98, header.bottom + 23), bottom: Math.min(272, loadout.top - 23) };
+      });
+      expect(Math.min(...positions.samples)).toBeGreaterThan(positions.top);
+      expect(Math.max(...positions.samples)).toBeLessThan(positions.bottom);
+      if (dy < 0) expect(positions.samples.at(-1)).toBeGreaterThan(230);
+      else expect(positions.samples.at(-1)).toBeLessThan(160);
+    }
+    await send('pointerup');
+    await assertNoOverflow(page);
   } finally {
     await context.close();
   }

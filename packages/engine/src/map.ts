@@ -6,6 +6,7 @@ import {
   BENCH_MEDKIT_COST,
   BENCH_T2_WEAPON_COST,
   DoorwayBarricadeState,
+  GameState,
   INTERIOR_DOOR_MAX_HP,
   InteriorDoorState,
   MapDef,
@@ -830,15 +831,22 @@ export function circleIntersectsRect(cx: number, cy: number, radius: number, rec
   return dx * dx + dy * dy < radius * radius;
 }
 
+export function isInteriorDoorClosed(door: InteriorDoorState, barricades: readonly DoorwayBarricadeState[]): boolean {
+  for (const b of barricades) {
+    if (b.interior && b.id === door.id) return b.doorOpen === false;
+  }
+  return door.status === 'closed' && door.hp > 0;
+}
+
 /**
- * Resolve circle movement against world bounds, walls, low cover, and active barricades (for enemies).
+ * Resolve circle movement against the map and closed doors. Sandbags block only enemies.
  */
 export function resolveEntityCollisions(
   pos: { x: number; y: number },
   radius: number,
   map: MapDef,
   barricades: readonly DoorwayBarricadeState[],
-  blockedByBarricades: boolean,
+  blockedBySandbags: boolean,
   interiorDoors?: readonly InteriorDoorState[],
   traps?: readonly TrapSlotState[],
   ignoreWindowId?: string,
@@ -858,25 +866,17 @@ export function resolveEntityCollisions(
     for (let i = 0; i < map.lowCover.length; i++) {
       resolveCircleRect(pos, radius, map.lowCover[i]);
     }
-    if (blockedByBarricades) {
-      for (let i = 0; i < barricades.length; i++) {
-        const b = barricades[i];
-        if (b.hp > 0 || (!b.interior && b.doorOpen === false && (b.leafHp ?? 1) > 0)) {
-          resolveCircleRect(pos, radius, b);
-        }
+    for (const b of barricades) {
+      if (!b.interior && b.doorOpen === false) resolveCircleRect(pos, radius, b);
+    }
+    if (interiorDoors) {
+      for (const door of interiorDoors) {
+        if (isInteriorDoorClosed(door, barricades)) resolveCircleRect(pos, radius, door);
       }
-      if (interiorDoors) {
-        for (let i = 0; i < interiorDoors.length; i++) {
-          const d = interiorDoors[i];
-          if (d.status === 'closed' && d.hp > 0) {
-            resolveCircleRect(pos, radius, d);
-          }
-        }
-      }
-      if (traps) {
-        for (const trap of traps) {
-          if (trap.kind === 'sandbag' && trap.built && trap.bounds) resolveCircleRect(pos, radius, trap.bounds);
-        }
+    }
+    if (blockedBySandbags && traps) {
+      for (const trap of traps) {
+        if (trap.kind === 'sandbag' && trap.built && trap.bounds) resolveCircleRect(pos, radius, trap.bounds);
       }
     }
     pos.x = clamp(pos.x, radius + 4, map.width - radius - 4);
@@ -937,7 +937,8 @@ export function raycastWalls(
   y1: number,
   x2: number,
   y2: number,
-  map: MapDef
+  map: MapDef,
+  doors?: Pick<GameState, 'barricades' | 'interiorDoors'>,
 ): { hit: boolean; x: number; y: number; t: number } {
   let bestT = 1;
   let hit = false;
@@ -948,12 +949,47 @@ export function raycastWalls(
       hit = true;
     }
   }
+  if (doors) {
+    const t = closedDoorHitT(doors, x1, y1, x2, y2);
+    if (t < bestT) {
+      bestT = t;
+      hit = true;
+    }
+  }
   return {
     hit,
     t: bestT,
     x: x1 + (x2 - x1) * bestT,
     y: y1 + (y2 - y1) * bestT,
   };
+}
+
+/** Closed leaves stop enemy attacks. Reinforced leaves have squad firing gaps. */
+export function closedDoorHitT(
+  doors: Pick<GameState, 'barricades' | 'interiorDoors'>,
+  x1: number, y1: number, x2: number, y2: number, squadShot = false,
+): number {
+  let best = 1;
+  for (const door of doors.barricades) {
+    if (door.doorOpen !== false || (squadShot && door.hp > 0)) continue;
+    const t = rayRectT(x1, y1, x2, y2, door);
+    if (t !== null && t < best) best = t;
+  }
+  for (const door of doors.interiorDoors) {
+    if (door.status !== 'closed' || door.hp <= 0) continue;
+    // Linked doors already contributed their leaf or firing gap above.
+    let linked = false;
+    for (const b of doors.barricades) {
+      if (b.interior && b.id === door.id) {
+        linked = true;
+        break;
+      }
+    }
+    if (linked) continue;
+    const t = rayRectT(x1, y1, x2, y2, door);
+    if (t !== null && t < best) best = t;
+  }
+  return best;
 }
 
 export function rayCircleT(

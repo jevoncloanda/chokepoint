@@ -2,10 +2,12 @@ import { applyDamageToPlayer, killEnemyAtIndex } from './combat.js';
 import { bashBarricade, bashWindow } from './fortify.js';
 import {
   circleIntersectsRect,
+  closedDoorHitT,
   clamp,
   dist,
   distSq,
   isInsideCompound,
+  isInteriorDoorClosed,
   rayRectT,
   raycastWalls,
   resolveEntityCollisions,
@@ -210,7 +212,7 @@ function findWaveSpawn(state: GameState, map: MapDef, rng: Rng, radius: number) 
         distSq(spawn.x, spawn.y, player.x, player.y) < playerClearance ** 2;
     })) continue;
     if (state.enemies.some((e) => distSq(spawn.x, spawn.y, e.x, e.y) < (radius + e.radius + 8) ** 2)) continue;
-    if (state.barricades.some((b) => b.hp > 0 && circleIntersectsRect(spawn.x, spawn.y, radius, b))) continue;
+    if (state.barricades.some((b) => b.doorOpen === false && circleIntersectsRect(spawn.x, spawn.y, radius, b))) continue;
     return spawn;
   }
   return null;
@@ -371,7 +373,7 @@ function pickBreachWindow(
     if (b.interior) continue;
     const bx = b.x + b.w * 0.5;
     const by = b.y + b.h * 0.5;
-    const doorPenalty = b.hp > 0 ? 220 : b.doorOpen === false ? 80 : 0;
+    const doorPenalty = b.doorOpen !== false ? 0 : b.hp > 0 ? 220 : 80;
     const score = dist(e.x, e.y, bx, by) + dist(bx, by, target.x, target.y) + doorPenalty;
     if (score < bestDoorScore) bestDoorScore = score;
   }
@@ -517,7 +519,7 @@ export function updateEnemies(
 
         // A charge can break wood but stops at fortifications that survive the hit.
         for (const b of state.barricades) {
-          if (b.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, b)) {
+          if (b.hp > 0 && b.doorOpen === false && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, b)) {
             triggerEnemyAnim(e, 'bash', 0.42);
             bashBarricade(state, b, e, cfg.barricadeDamage, events);
             if (b.hp > 0) e.chargeTimer = 0;
@@ -540,10 +542,13 @@ export function updateEnemies(
           break;
         }
         for (const d of state.interiorDoors) {
-          if (d.status === 'closed' && d.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, d)) {
+          const bar = state.barricades.find((b) => b.interior && b.id === d.id);
+          if (!bar?.hp && isInteriorDoorClosed(d, state.barricades) &&
+              circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, d)) {
             triggerEnemyAnim(e, 'bash', 0.42);
             d.hp = 0;
             d.status = 'broken';
+            if (bar) bar.doorOpen = true;
             events.push({
               type: 'door_broken',
               doorId: d.id,
@@ -575,7 +580,8 @@ export function updateEnemies(
           for (const pid of state.playerOrder) {
             const p = state.players[pid];
             if (!p || p.status === 'dead') continue;
-            if (dist(e.x, e.y, p.x, p.y) <= e.radius + PLAYER_RADIUS + 10) {
+            if (dist(e.x, e.y, p.x, p.y) <= e.radius + PLAYER_RADIUS + 10 &&
+                closedDoorHitT(state, e.x, e.y, p.x, p.y) === 1) {
               triggerEnemyAnim(e, 'attack', 0.36);
               applyDamageToPlayer(p, 34, events);
               e.attackCooldown = 0.45;
@@ -648,7 +654,7 @@ export function updateEnemies(
     const navTarget = breachWin ? breachWin.outside : target;
     const goal = navigationWaypoint(map, e, navTarget, e.radius);
     const blockingBarricade = state.barricades.find((b) =>
-      b.hp > 0 && distToBarricade(e.x, e.y, b) <= e.radius + 26 &&
+      b.hp > 0 && b.doorOpen === false && distToBarricade(e.x, e.y, b) <= e.radius + 26 &&
       rayRectT(e.x, e.y, goal.x, goal.y, b) !== null
     );
     const blockingClosedExterior = !blockingBarricade && state.barricades.find((b) =>
@@ -662,7 +668,8 @@ export function updateEnemies(
       rayRectT(e.x, e.y, goal.x, goal.y, trap.bounds) !== null);
     const blockingDoor = !blockingBarricade && !blockingClosedExterior
       ? state.interiorDoors.find((d) =>
-          d.status === 'closed' && d.hp > 0 && distToBarricade(e.x, e.y, d) <= e.radius + 26 &&
+          isInteriorDoorClosed(d, state.barricades) && !state.barricades.some((b) => b.id === d.id && b.hp > 0) &&
+          distToBarricade(e.x, e.y, d) <= e.radius + 26 &&
           rayRectT(e.x, e.y, goal.x, goal.y, d) !== null
         )
       : undefined;
@@ -670,7 +677,8 @@ export function updateEnemies(
     const distToPlayer = dist(e.x, e.y, target.x, target.y);
 
     // ===== BOMBER CONTACT DETONATION =====
-    if (e.kind === 'bomber' && distToPlayer <= e.radius + PLAYER_RADIUS + 12) {
+    if (e.kind === 'bomber' && distToPlayer <= e.radius + PLAYER_RADIUS + 12 &&
+        closedDoorHitT(state, e.x, e.y, target.x, target.y) === 1) {
       killEnemyAtIndex(state, i, e.id, events);
       continue;
     }
@@ -817,14 +825,14 @@ export function updateEnemies(
 
     // 2. Marksman sightline laser lock (~1.1s, strictly respects solid wall LOS)
     if (e.kind === 'marksman') {
-      const los = raycastWalls(e.x, e.y, target.x, target.y, map);
+      const los = raycastWalls(e.x, e.y, target.x, target.y, map, state);
       if (!los.hit && distToPlayer <= cfg.range && distToPlayer > 95) {
         e.angle = Math.atan2(target.y - e.y, target.x - e.x);
         e.vx = 0;
         e.vy = 0;
         const maxRayX = e.x + Math.cos(e.angle) * cfg.range;
         const maxRayY = e.y + Math.sin(e.angle) * cfg.range;
-        const rayClip = raycastWalls(e.x, e.y, maxRayX, maxRayY, map);
+        const rayClip = raycastWalls(e.x, e.y, maxRayX, maxRayY, map, state);
         e.aimTargetX = rayClip.x;
         e.aimTargetY = rayClip.y;
 
@@ -833,7 +841,7 @@ export function updateEnemies(
           if (e.aimTimer >= MARKSMAN_LOCK_SEC) {
             e.aimTimer = 0;
             e.attackCooldown = cfg.attackIntervalSec;
-            const shotLos = raycastWalls(e.x, e.y, target.x, target.y, map);
+            const shotLos = raycastWalls(e.x, e.y, target.x, target.y, map, state);
             const sx = e.x + Math.cos(e.angle) * (e.radius + 4);
             const sy = e.y + Math.sin(e.angle) * (e.radius + 4);
             events.push({
@@ -860,7 +868,7 @@ export function updateEnemies(
 
     // 3. Juggernaut Boss sustained burst fire while advancing
     if (e.kind === 'juggernaut') {
-      const los = raycastWalls(e.x, e.y, target.x, target.y, map);
+      const los = raycastWalls(e.x, e.y, target.x, target.y, map, state);
       if (!los.hit && distToPlayer <= cfg.range && distToPlayer > 85) {
         e.angle = Math.atan2(target.y - e.y, target.x - e.x);
         if ((e.burstRemaining ?? 0) <= 0 && e.attackCooldown <= 0) {
@@ -912,7 +920,7 @@ export function updateEnemies(
 
     // 4. Spitter ranged acid attack (with telegraph wind-up & spit heave anim)
     if (e.kind === 'spitter' && distToPlayer <= cfg.range && distToPlayer > 70) {
-      const los = raycastWalls(e.x, e.y, target.x, target.y, map);
+      const los = raycastWalls(e.x, e.y, target.x, target.y, map, state);
       if (!los.hit) {
         e.angle = Math.atan2(target.y - e.y, target.x - e.x);
         e.vx = 0;
@@ -942,7 +950,8 @@ export function updateEnemies(
     }
 
     // 5. Melee attack on player
-    if (distToPlayer <= e.radius + PLAYER_RADIUS + 10) {
+    if (distToPlayer <= e.radius + PLAYER_RADIUS + 10 &&
+        closedDoorHitT(state, e.x, e.y, target.x, target.y) === 1) {
       e.angle = Math.atan2(target.y - e.y, target.x - e.x);
       e.vx = 0;
       e.vy = 0;

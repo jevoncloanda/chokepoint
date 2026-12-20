@@ -4,7 +4,6 @@ import {
   getMapById,
   getWorkbenchUpgradeCost,
   MARKSMAN_LOCK_SEC,
-  WEAPONS,
   WORKLAMP_LIGHT_RADIUS,
   type EnemyKind,
   type LootContainerKind,
@@ -17,6 +16,7 @@ import {
 } from '@chokepoint/engine';
 import { ActorPainter, SQUAD_COLORS } from './actors';
 import { DecalPool } from './decals';
+import { FloorPickupPainter } from './floor-pickups';
 import { drawOrganicAcidGlobule, drawWindowUnit } from './effects';
 import { drawConcertinaWire, drawDeployable, drawHingedDoor } from './fortification-art';
 import type { SnapshotInterpolator } from './interp';
@@ -110,6 +110,8 @@ export class CutawayRenderer {
   private leadY = 0;
   private targetLeadX = 0;
   private targetLeadY = 0;
+  private headerBottom = 0;
+  private dockTop = Infinity;
   private shake = 0;
   private shakeEnabled = true;
   private shakeX = 0;
@@ -118,6 +120,7 @@ export class CutawayRenderer {
   private localPlayerId = '';
   private actors = new ActorPainter();
   private decals = new DecalPool();
+  private readonly floorPickups = new FloorPickupPainter();
   private acidLast = new Map<string, { x: number; y: number }>();
   private acidSeen = new Set<string>();
   private acidDropTimer = 0;
@@ -503,6 +506,11 @@ export class CutawayRenderer {
     this.targetLeadY = y;
   }
 
+  setCameraBand(headerBottom: number, dockTop: number): void {
+    this.headerBottom = headerBottom;
+    this.dockTop = dockTop > 0 ? dockTop : Infinity;
+  }
+
   /**
    * Camera follow: locked to the rendered (already 60 FPS-smooth) local player position, plus a
    * smoothed look-ahead toward the current input. Only the look-ahead is smoothed, so the player
@@ -521,21 +529,43 @@ export class CutawayRenderer {
     this.camFrameMs = nowMs;
     this.zoom = CutawayRenderer.zoomForViewport(viewportW, viewportH);
     interpolator.getRenderAlpha(nowMs);
+    let playerX: number | undefined;
+    let playerY: number | undefined;
+    const worldViewW = viewportW / this.zoom;
+    const worldViewH = viewportH / this.zoom;
     if (snap) {
       const local = snap.players.find((p) => p.id === localPlayerId) ?? snap.players[0];
       if (local) {
         const lp = interpolator.getInterpolatedPlayerPos(local, localPlayerId);
+        playerX = lp.x;
+        playerY = lp.y;
         const k = 1 - Math.exp(-8 * dtSec);
-        this.leadX += (this.targetLeadX - this.leadX) * k;
-        this.leadY += (this.targetLeadY - this.leadY) * k;
+        const limitX = Math.min(205, worldViewW * 0.24);
+        const verticalScale = Math.min(1, worldViewH * 0.20 / 205);
+        const targetX = Math.max(-limitX, Math.min(limitX, this.targetLeadX));
+        this.leadX += (targetX - this.leadX) * k;
+        this.leadY += (this.targetLeadY * verticalScale - this.leadY) * k;
         this.camX = lp.x + this.leadX;
         this.camY = lp.y + this.leadY;
       }
     }
-    const halfW = Math.min(this.map.width / 2, viewportW / (2 * this.zoom));
-    const halfH = Math.min(this.map.height / 2, viewportH / (2 * this.zoom));
+    const halfW = Math.min(this.map.width / 2, worldViewW / 2);
+    const halfH = Math.min(this.map.height / 2, worldViewH / 2);
     this.camX = Math.max(halfW, Math.min(this.map.width - halfW, this.camX));
     this.camY = Math.max(halfH, Math.min(this.map.height - halfH, this.camY));
+    if (playerX !== undefined && playerY !== undefined) {
+      // Keep space for the Operator sprite, pixel snapping, and the later recoil offset.
+      const pad = 24 + MAX_SHAKE_PX + 1;
+      const minY = Math.max(this.headerBottom + pad, Math.min(104, viewportH * 0.265));
+      const maxY = Math.min(this.dockTop - pad, viewportH - Math.min(122, viewportH * 0.315));
+      const top = minY < maxY ? minY : viewportH / 2;
+      const bottom = minY < maxY ? maxY : top;
+      this.camY = Math.max(playerY + (viewportH / 2 - bottom) / this.zoom,
+        Math.min(playerY + (viewportH / 2 - top) / this.zoom, this.camY));
+      const horizontalPad = Math.min(pad, viewportW / 2);
+      const maxOffsetX = (viewportW / 2 - horizontalPad) / this.zoom;
+      this.camX = Math.max(playerX - maxOffsetX, Math.min(playerX + maxOffsetX, this.camX));
+    }
     // Snap the world origin to whole device pixels to avoid sub-pixel shimmer on static tiles.
     const d = this.dpr;
     this.offX = Math.round((viewportW * 0.5 - this.camX * this.zoom) * d) / d;
@@ -723,7 +753,7 @@ export class CutawayRenderer {
       this.drawDoors(ctx, snap, dtSec);
       this.drawWorkbenchOverlay(ctx, snap);
       this.drawContainers(ctx, snap, localPlayerId, halfW, halfH);
-      this.drawDrops(ctx, snap);
+      this.drawDrops(ctx, snap, halfW, halfH);
       this.actors.drawEnemies(ctx, snap, interpolator, dtSec, nowMs);
       this.actors.drawPlayers(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.drawProjectiles(ctx, snap, nowMs);
@@ -867,11 +897,17 @@ export class CutawayRenderer {
     const easing = 1 - Math.exp(-15 * dtSec);
     for (const door of snap.barricades) {
       if (door.interior && door.hp <= 0) continue;
-      const direction = door.orientation === 'h'
+      let direction = door.orientation === 'h'
         ? Math.sign(door.y - (bounds.y + bounds.h / 2))
         : Math.sign(bounds.x + bounds.w / 2 - door.x);
-      const isClosed = door.hp > 0 || door.doorOpen === false;
-      const target = isClosed ? 0 : (direction || 1) * swing;
+      if (door.interior && door.doorOpen) {
+        for (const leaf of snap.interiorDoors) {
+          if (leaf.id !== door.id) continue;
+          direction = leaf.orientation === 'h' ? leaf.swingDir : -leaf.swingDir;
+          break;
+        }
+      }
+      const target = door.doorOpen === false ? 0 : (direction || 1) * swing;
       const angle = this.easeDoor(door.id, target, easing);
       const shudder = this.impactShudder.get(door.id) ?? 0;
       const jitter = shudder > 0 ? Math.sin(shudder * 76) * shudder * 2.8 : 0;
@@ -1293,49 +1329,10 @@ export class CutawayRenderer {
     }
   }
 
-  private drawDrops(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
-    for (const d of snap.drops) {
-      ctx.save();
-      if (d.kind === 'salvage') {
-        ctx.fillStyle = '#f59e0b';
-        ctx.beginPath();
-        ctx.arc(d.x, d.y, 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#451a03';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      } else if (d.kind === 'ammo') {
-        ctx.fillStyle = '#cbd5e1';
-        ctx.fillRect(d.x - 8, d.y - 6, 16, 12);
-        ctx.strokeStyle = '#1e293b';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(d.x - 8, d.y - 6, 16, 12);
-      } else if (d.kind === 'weapon' && d.weaponId) {
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(d.x - 26, d.y - 10, 52, 20);
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(d.x - 26, d.y - 10, 52, 20);
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '700 9px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(WEAPONS[d.weaponId].name, d.x, d.y);
-      } else if (d.kind === 'utility') {
-        ctx.fillStyle =
-          d.utilityType === 'medkit'
-            ? '#ef4444'
-            : d.utilityType === 'stim'
-              ? '#0284c7'
-              : '#4d7c0f';
-        ctx.beginPath();
-        ctx.arc(d.x, d.y, 11, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
-      ctx.restore();
+  private drawDrops(ctx: CanvasRenderingContext2D, snap: Snapshot, halfW: number, halfH: number): void {
+    for (const drop of snap.drops) {
+      if (Math.abs(drop.x - this.camX) > halfW + 40 || Math.abs(drop.y - this.camY) > halfH + 24) continue;
+      this.floorPickups.draw(ctx, drop);
     }
   }
 

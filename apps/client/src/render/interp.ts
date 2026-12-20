@@ -15,6 +15,8 @@ import {
   type WeaponId,
 } from '@chokepoint/engine';
 
+const EMPTY_BARRICADES: Snapshot['barricades'] = [];
+
 interface PendingInput {
   seq: number;
   moveX: number;
@@ -193,7 +195,8 @@ export class SnapshotInterpolator {
     b.prevDash = inp.dash;
     const [mx, my] = unitMove(inp.moveX, inp.moveY);
     const speed = playerMoveSpeed(this.predStatus, this.predWeapon, b.stimTimer);
-    applyPlayerLocomotion(b, mx, my, justDash, inp.aimAngle, this.predStatus, speed, map, snap?.barricades ?? []);
+    applyPlayerLocomotion(b, mx, my, justDash, inp.aimAngle, this.predStatus, speed, map,
+      snap?.barricades ?? EMPTY_BARRICADES, snap?.interiorDoors);
   }
 
   recordLocalInput(

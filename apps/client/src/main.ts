@@ -352,6 +352,8 @@ class ChokepointApp {
       this.input.updateTouchAim(dtSec);
       const lead = this.input.cameraLead(w, h);
       this.renderer.setCameraLead(lead.x, lead.y);
+      const band = this.hud.getCameraBand();
+      this.renderer.setCameraBand(band.headerBottom, band.dockTop);
       this.renderer.updateCamera(w, h, snap, this.interpolator, localId, nowMs, dtSec);
       if (localPlayer) {
         const pos = this.interpolator.getInterpolatedPlayerPos(localPlayer, localId);
