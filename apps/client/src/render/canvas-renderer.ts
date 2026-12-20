@@ -71,20 +71,6 @@ interface ImpactParticle {
 
 const MAX_PARTICLES = 140;
 
-/** Fixed warm tungsten ceiling lamps inside each compound (fragile lit refuge in night siege). */
-const COMPOUND_LAMPS: Record<MapId, Array<{ x: number; y: number; r: number }>> = {
-  safehouse: [
-    { x: 1245, y: 1400, r: 225 },
-    { x: 1600, y: 1400, r: 255 },
-    { x: 1955, y: 1400, r: 225 },
-  ],
-  precinct: [
-    { x: 1215, y: 1400, r: 230 },
-    { x: 1600, y: 1400, r: 265 },
-    { x: 1975, y: 1400, r: 230 },
-  ],
-};
-
 /**
  * Darkwood-inspired gritty cutaway 2D Canvas renderer.
  * - Caches baked 512x512 static map chunks per MapId.
@@ -566,7 +552,6 @@ export class CutawayRenderer {
     if (snap) {
       this.trackAcidSplats(snap);
       this.decals.draw(ctx, this.camX - halfW, this.camY - halfH, this.camX + halfW, this.camY + halfH);
-      this.drawSupplyStations(ctx, nowMs);
       this.drawTraps(ctx, snap);
       this.drawBarricades(ctx, snap);
       this.drawContainers(ctx, snap);
@@ -613,109 +598,6 @@ export class CutawayRenderer {
       this.drawAimReticle(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.drawEdgeChevrons(ctx, viewportW, viewportH, snap, interpolator, localPlayerId, alpha, nowMs);
       this.drawMinimap(ctx, viewportW, viewportH, snap, localPlayerId);
-    }
-  }
-
-  private drawSupplyStations(ctx: CanvasRenderingContext2D, nowMs: number): void {
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '700 8.5px monospace';
-    for (const st of this.map.supplyStations) {
-      const isAmmo = st.kind === 'ammo';
-      // Grounded cast shadow
-      ctx.fillStyle = 'rgba(6, 8, 12, 0.48)';
-      ctx.fillRect(st.x - 24, st.y - 14, 58, 38);
-
-      if (isAmmo) {
-        // Heavy dark timber & steel ammo workbench
-        ctx.fillStyle = '#2d241b';
-        ctx.fillRect(st.x - 28, st.y - 18, 56, 36);
-        // Dark timber tabletop planks + steel rim
-        ctx.fillStyle = '#473728';
-        ctx.fillRect(st.x - 25, st.y - 15, 50, 30);
-        ctx.fillStyle = 'rgba(18, 12, 8, 0.45)';
-        ctx.fillRect(st.x - 25, st.y - 5, 50, 1.4);
-        ctx.fillRect(st.x - 25, st.y + 5, 50, 1.4);
-        // Olive-drab metal ammo tins with lid clasps
-        ctx.fillStyle = '#3b4a2b';
-        ctx.fillRect(st.x - 22, st.y - 12, 18, 13);
-        ctx.strokeStyle = '#141a0e';
-        ctx.lineWidth = 1.4;
-        ctx.strokeRect(st.x - 22, st.y - 12, 18, 13);
-        ctx.fillStyle = '#9ca3af';
-        ctx.fillRect(st.x - 15, st.y - 1, 4, 2);
-
-        ctx.fillStyle = '#354326';
-        ctx.fillRect(st.x - 1, st.y - 12, 17, 13);
-        ctx.strokeRect(st.x - 1, st.y - 12, 17, 13);
-        ctx.fillStyle = '#9ca3af';
-        ctx.fillRect(st.x + 6, st.y - 1, 4, 2);
-
-        // Brass shell box & clipped rifle magazines
-        ctx.fillStyle = '#8b6928';
-        ctx.fillRect(st.x - 21, st.y + 4, 15, 8);
-        ctx.fillStyle = '#eab308';
-        for (let i = 0; i < 4; i++) ctx.fillRect(st.x - 19 + i * 3.4, st.y + 6, 2, 4);
-        ctx.fillStyle = '#1f242a';
-        ctx.fillRect(st.x + 1, st.y + 4, 14, 4);
-        ctx.fillRect(st.x + 3, st.y + 9, 14, 4);
-
-        // Iron corner bolts & outer frame
-        ctx.strokeStyle = '#101317';
-        ctx.lineWidth = 2.2;
-        ctx.strokeRect(st.x - 28, st.y - 18, 56, 36);
-        ctx.fillStyle = '#6b7280';
-        for (const [bx, by] of [
-          [-26, -16],
-          [24, -16],
-          [-26, 14],
-          [24, 14],
-        ]) {
-          ctx.fillRect(st.x + bx, st.y + by, 2, 2);
-        }
-        // Subtle warm stenciled tag on dark metal plate
-        ctx.fillStyle = 'rgba(18, 22, 26, 0.85)';
-        ctx.fillRect(st.x - 18, st.y + 20, 36, 11);
-        ctx.fillStyle = '#d99a2b';
-        ctx.fillText('AMMO', st.x, st.y + 25.5);
-      } else {
-        // Battered white/steel field medical trunk
-        ctx.fillStyle = '#2d333a';
-        ctx.fillRect(st.x - 27, st.y - 17, 54, 34);
-        ctx.fillStyle = '#b9beb8';
-        ctx.fillRect(st.x - 24, st.y - 14, 48, 28);
-        // Subtle wear grime wash over painted trunk lid
-        ctx.fillStyle = 'rgba(42, 46, 44, 0.16)';
-        ctx.fillRect(st.x - 24, st.y + 2, 48, 12);
-        // Dark latch straps across trunk
-        ctx.fillStyle = '#272c32';
-        ctx.fillRect(st.x - 18, st.y - 15, 5, 30);
-        ctx.fillRect(st.x + 13, st.y - 15, 5, 30);
-        // Worn red-cross emblem in center
-        ctx.fillStyle = '#a82222';
-        ctx.fillRect(st.x - 3, st.y - 8, 6, 16);
-        ctx.fillRect(st.x - 8, st.y - 3, 16, 6);
-        // Rolled white gauze bandages tucked beside trunk
-        ctx.fillStyle = '#d6d3c8';
-        ctx.beginPath();
-        ctx.arc(st.x - 21, st.y + 7, 3.2, 0, Math.PI * 2);
-        ctx.fill();
-        // Faint pulsing soft green status LED
-        const ledAlpha = 0.55 + 0.35 * Math.sin(nowMs * 0.005);
-        ctx.fillStyle = `rgba(52, 211, 153, ${ledAlpha.toFixed(2)})`;
-        ctx.beginPath();
-        ctx.arc(st.x + 21, st.y - 10, 2.3, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = '#11151a';
-        ctx.lineWidth = 2.2;
-        ctx.strokeRect(st.x - 27, st.y - 17, 54, 34);
-
-        ctx.fillStyle = 'rgba(18, 22, 26, 0.85)';
-        ctx.fillRect(st.x - 16, st.y + 19, 32, 11);
-        ctx.fillStyle = '#4ade80';
-        ctx.fillText('MED', st.x, st.y + 24.5);
-      }
     }
   }
 
@@ -1344,7 +1226,7 @@ export class CutawayRenderer {
    * - Prep: moody overcast gloom (~0.30 cool desaturated fog with soft player halo & warm indoor lamps).
    * - Wave Siege: smoothly transitions into deep night (~0.68 W1-3, ~0.80 W4+ / Boss).
    * - Punches player manual-aim flashlight cones (~390 reach, 55 deg) + personal halos (~112),
-   *   3 warm tungsten compound ceiling lamps (with damage/boss flicker), muzzle flashes & blasts.
+   *   warm tungsten compound ceiling lamps (with damage/boss flicker), muzzle flashes & blasts.
    */
   private drawDarkwoodLighting(
     ctx: CanvasRenderingContext2D,
@@ -1412,7 +1294,7 @@ export class CutawayRenderer {
     };
 
     // Warm compound ceiling lamps (fragile lit refuge with subtle flicker on barricade hit or Boss wave)
-    const lamps = COMPOUND_LAMPS[snap.mapId] ?? COMPOUND_LAMPS.safehouse;
+    const lamps = this.baked.lamps;
     const flickerActive = this.lampFlickerTimer > 0 || hasBoss;
     const flickerWave = flickerActive
       ? 0.84 + 0.16 * Math.sin(nowMs * 0.043) * Math.cos(nowMs * 0.019)
@@ -1623,13 +1505,24 @@ export class CutawayRenderer {
     ctx.strokeRect(x0, y0, mapW, mapH);
 
     for (const z of this.map.zones) {
-      if (z.kind === 'compound_floor') {
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.26)';
-        ctx.fillRect(x0 + z.x * sx, y0 + z.y * sy, z.w * sx, z.h * sy);
-      } else if (z.kind === 'outbuilding_floor') {
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
-        ctx.fillRect(x0 + z.x * sx, y0 + z.y * sy, z.w * sx, z.h * sy);
+      switch (z.kind) {
+        case 'road': ctx.fillStyle = '#222a30'; break;
+        case 'sidewalk':
+        case 'parking_lot': ctx.fillStyle = '#384142'; break;
+        case 'compound_floor': ctx.fillStyle = '#63513a'; break;
+        case 'outbuilding_floor': ctx.fillStyle = '#4b5358'; break;
+        default: continue;
       }
+      ctx.fillRect(x0 + z.x * sx, y0 + z.y * sy, z.w * sx, z.h * sy);
+    }
+
+    ctx.fillStyle = '#667073';
+    for (const cover of this.map.lowCover) {
+      ctx.fillRect(x0 + cover.x * sx, y0 + cover.y * sy, cover.w * sx, cover.h * sy);
+    }
+    for (const wall of this.map.walls) {
+      ctx.fillStyle = wall.kind === 'fence' ? '#819091' : '#c0b298';
+      ctx.fillRect(x0 + wall.x * sx, y0 + wall.y * sy, wall.w * sx, wall.h * sy);
     }
 
     ctx.fillStyle = '#fbbf24';

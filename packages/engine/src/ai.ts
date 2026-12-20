@@ -4,10 +4,11 @@ import {
   clamp,
   dist,
   distSq,
-  isInsideCompound,
+  rayRectT,
   raycastWalls,
   resolveEntityCollisions,
 } from './map.js';
+import { navigationWaypoint } from './navigation.js';
 import { Rng } from './rng.js';
 import {
   BREACHER_CHARGE_SEC,
@@ -287,25 +288,6 @@ function distToBarricade(px: number, py: number, b: DoorwayBarricadeState): numb
   return Math.hypot(px - cx, py - cy);
 }
 
-function findNearestDoorway(
-  x: number,
-  y: number,
-  barricades: readonly DoorwayBarricadeState[]
-): DoorwayBarricadeState {
-  let best = barricades[0];
-  let bestScore = Infinity;
-  for (const b of barricades) {
-    const cx = b.x + b.w * 0.5;
-    const cy = b.y + b.h * 0.5;
-    const d = dist(x, y, cx, cy) + (b.hp > 0 ? 110 : 0);
-    if (d < bestScore) {
-      bestScore = d;
-      best = b;
-    }
-  }
-  return best;
-}
-
 export function updateEnemies(
   state: GameState,
   map: MapDef,
@@ -417,41 +399,11 @@ export function updateEnemies(
       }
     }
 
-    const enemyInCompound = isInsideCompound(e.x, e.y, map);
-    const targetInCompound = isInsideCompound(target.x, target.y, map);
-
-    let goalX = target.x;
-    let goalY = target.y;
-    let blockingBarricade: DoorwayBarricadeState | null = null;
-
-    if (enemyInCompound !== targetInCompound && state.barricades.length > 0) {
-      const door = findNearestDoorway(e.x, e.y, state.barricades);
-      const doorCx = door.x + door.w * 0.5;
-      const doorCy = door.y + door.h * 0.5;
-      const distToDoor = distToBarricade(e.x, e.y, door);
-
-      if (door.hp > 0 && distToDoor <= e.radius + 26) {
-        blockingBarricade = door;
-      } else if (dist(e.x, e.y, doorCx, doorCy) > 36) {
-        goalX = doorCx;
-        goalY = doorCy;
-      }
-    } else if (enemyInCompound && targetInCompound) {
-      // If separated by an interior room divider, route through central hallway corridor
-      if (raycastWalls(e.x, e.y, target.x, target.y, map).hit) {
-        const hubX = map.compoundBounds.x + map.compoundBounds.w * 0.5;
-        const hubY = map.compoundBounds.y + map.compoundBounds.h * 0.5;
-        goalX = hubX;
-        goalY = hubY;
-      }
-    } else if (!enemyInCompound) {
-      for (const b of state.barricades) {
-        if (b.hp > 0 && distToBarricade(e.x, e.y, b) <= e.radius + 22) {
-          blockingBarricade = b;
-          break;
-        }
-      }
-    }
+    const goal = navigationWaypoint(map, e, target, e.radius);
+    const blockingBarricade = state.barricades.find((b) =>
+      b.hp > 0 && distToBarricade(e.x, e.y, b) <= e.radius + 26 &&
+      rayRectT(e.x, e.y, goal.x, goal.y, b) !== null
+    );
 
     const distToPlayer = dist(e.x, e.y, target.x, target.y);
 
@@ -629,30 +581,12 @@ export function updateEnemies(
       continue;
     }
 
-    // 6. Steer toward goal with wall whisker + enemy soft separation
-    const dx = goalX - e.x;
-    const dy = goalY - e.y;
+    // 6. Follow the route with soft separation from nearby enemies.
+    const dx = goal.x - e.x;
+    const dy = goal.y - e.y;
     const len = Math.hypot(dx, dy);
     let dirX = len > 1e-4 ? dx / len : 0;
     let dirY = len > 1e-4 ? dy / len : 0;
-
-    const lookDist = e.radius + 32;
-    const aheadHit = raycastWalls(e.x, e.y, e.x + dirX * lookDist, e.y + dirY * lookDist, map);
-    if (aheadHit.hit) {
-      const leftX = -dirY;
-      const leftY = dirX;
-      const rightX = dirY;
-      const rightY = -dirX;
-      const hitL = raycastWalls(e.x, e.y, e.x + leftX * 48, e.y + leftY * 48, map).t;
-      const hitR = raycastWalls(e.x, e.y, e.x + rightX * 48, e.y + rightY * 48, map).t;
-      if (hitL >= hitR) {
-        dirX = leftX * 0.85 + dirX * 0.15;
-        dirY = leftY * 0.85 + dirY * 0.15;
-      } else {
-        dirX = rightX * 0.85 + dirX * 0.15;
-        dirY = rightY * 0.85 + dirY * 0.15;
-      }
-    }
 
     let sepX = 0;
     let sepY = 0;

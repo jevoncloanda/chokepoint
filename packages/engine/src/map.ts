@@ -12,412 +12,252 @@ import {
 } from './types.js';
 
 const WALL_T = 24;
+const WIDTH = 3200;
+const HEIGHT = 2800;
 
-/**
- * Map 1: Suburban Safehouse (~3200x2800).
- * - Central roofless cutaway Compound with >= 200 wide doorways (>= 180 req)
- *   and >= 140 indoor cover clearance (>= 90 req).
- * - Surrounded by sidewalks, asphalt streets, parked cars, and 4 lootable outbuildings.
- */
+type Doorway = MapDef['doorways'][number];
+type Wall = MapDef['walls'][number];
+
+function doorway(
+  id: string, label: string, x: number, y: number, span: number, orientation: Doorway['orientation'] = 'h'
+): Doorway {
+  return { id, label, x, y, w: orientation === 'h' ? span : WALL_T, h: orientation === 'v' ? span : WALL_T, orientation };
+}
+
+/** Construct a wall and its jambs from the same opening used by collision and barricades. */
+function wall(
+  x: number, y: number, w: number, h: number, opening?: Doorway, kind?: Wall['kind']
+): Wall[] {
+  if (!opening) return [{ x, y, w, h, kind }];
+  const endX = opening.x + opening.w;
+  const endY = opening.y + opening.h;
+  return opening.orientation === 'h'
+    ? [{ x, y, w: opening.x - x, h, kind }, { x: endX, y, w: x + w - endX, h, kind }]
+    : [{ x, y, w, h: opening.y - y, kind }, { x, y: endY, w, h: y + h - endY, kind }];
+}
+
+function enclosure(x: number, y: number, w: number, h: number, entry: Doorway, kind?: Wall['kind']): Wall[] {
+  return [
+    ...wall(x, y, w, WALL_T, entry.y === y && entry.orientation === 'h' ? entry : undefined, kind),
+    ...wall(x, y + h - WALL_T, w, WALL_T, entry.y === y + h - WALL_T ? entry : undefined, kind),
+    ...wall(x, y, WALL_T, h, entry.x === x && entry.orientation === 'v' ? entry : undefined, kind),
+    ...wall(x + w - WALL_T, y, WALL_T, h, entry.x === x + w - WALL_T ? entry : undefined, kind),
+  ];
+}
+
+const grass: MapDef['zones'][number] = { x: 0, y: 0, w: WIDTH, h: HEIGHT, kind: 'grass' };
+
 export function createNeighborhoodMap(): MapDef {
-  const width = 3200;
-  const height = 2800;
-
-  const compoundBounds: Rect = { x: 1100, y: 1000, w: 1000, h: 800 };
-
-  const zones: MapDef['zones'] = [
-    { x: 0, y: 0, w: width, h: height, kind: 'grass' },
-    { x: 640, y: 560, w: 1920, h: 240, kind: 'road' },
-    { x: 640, y: 2000, w: 1920, h: 240, kind: 'road' },
-    { x: 640, y: 560, w: 260, h: 1680, kind: 'road' },
-    { x: 2300, y: 560, w: 260, h: 1680, kind: 'road' },
-    { x: 1470, y: 0, w: 260, h: 560, kind: 'road' },
-    { x: 1470, y: 2240, w: 260, h: 560, kind: 'road' },
-    { x: 0, y: 1270, w: 640, h: 260, kind: 'road' },
-    { x: 2560, y: 1270, w: 640, h: 260, kind: 'road' },
-
-    { x: 900, y: 800, w: 1400, h: 1200, kind: 'sidewalk' },
-    { x: 1100, y: 1000, w: 1000, h: 800, kind: 'compound_floor', label: 'SAFEHOUSE' },
-
-    { x: 180, y: 160, w: 400, h: 340, kind: 'outbuilding_floor', label: 'CORNER MART' },
-    { x: 2620, y: 160, w: 400, h: 340, kind: 'outbuilding_floor', label: 'AUTO GARAGE' },
-    { x: 180, y: 2300, w: 400, h: 340, kind: 'outbuilding_floor', label: 'CLINIC' },
-    { x: 2620, y: 2300, w: 400, h: 340, kind: 'outbuilding_floor', label: 'HARDWARE' },
-  ];
-
-  const walls: Rect[] = [
-    // Central compound exterior walls
-    { x: 1100, y: 1000, w: 400, h: WALL_T },
-    { x: 1700, y: 1000, w: 400, h: WALL_T },
-    { x: 1100, y: 1776, w: 400, h: WALL_T },
-    { x: 1700, y: 1776, w: 400, h: WALL_T },
-    { x: 1100, y: 1000, w: WALL_T, h: 300 },
-    { x: 1100, y: 1500, w: WALL_T, h: 300 },
-    { x: 2076, y: 1000, w: WALL_T, h: 300 },
-    { x: 2076, y: 1500, w: WALL_T, h: 300 },
-
-    // Interior room dividers (300-wide interior doorways)
-    { x: 1380, y: 1024, w: WALL_T, h: 226 },
-    { x: 1380, y: 1550, w: WALL_T, h: 226 },
-    { x: 1796, y: 1024, w: WALL_T, h: 226 },
-    { x: 1796, y: 1550, w: WALL_T, h: 226 },
-
-    // NW Corner Mart
-    { x: 180, y: 160, w: 400, h: WALL_T },
-    { x: 180, y: 160, w: WALL_T, h: 340 },
-    { x: 180, y: 476, w: 120, h: WALL_T },
-    { x: 500, y: 476, w: 80, h: WALL_T },
-    { x: 556, y: 160, w: WALL_T, h: 70 },
-    { x: 556, y: 430, w: WALL_T, h: 70 },
-
-    // NE Auto Garage
-    { x: 2620, y: 160, w: 400, h: WALL_T },
-    { x: 2996, y: 160, w: WALL_T, h: 340 },
-    { x: 2620, y: 476, w: 80, h: WALL_T },
-    { x: 2900, y: 476, w: 120, h: WALL_T },
-    { x: 2620, y: 160, w: WALL_T, h: 70 },
-    { x: 2620, y: 430, w: WALL_T, h: 70 },
-
-    // SW Clinic
-    { x: 180, y: 2616, w: 400, h: WALL_T },
-    { x: 180, y: 2300, w: WALL_T, h: 340 },
-    { x: 180, y: 2300, w: 120, h: WALL_T },
-    { x: 500, y: 2300, w: 80, h: WALL_T },
-    { x: 556, y: 2300, w: WALL_T, h: 70 },
-    { x: 556, y: 2570, w: WALL_T, h: 70 },
-
-    // SE Hardware
-    { x: 2620, y: 2616, w: 400, h: WALL_T },
-    { x: 2996, y: 2300, w: WALL_T, h: 340 },
-    { x: 2620, y: 2300, w: 80, h: WALL_T },
-    { x: 2900, y: 2300, w: 120, h: WALL_T },
-    { x: 2620, y: 2300, w: WALL_T, h: 70 },
-    { x: 2620, y: 2570, w: WALL_T, h: 70 },
-  ];
-
-  const lowCover: MapDef['lowCover'] = [
-    { x: 1545, y: 1185, w: 110, h: 42, kind: 'counter' },
-    { x: 1545, y: 1573, w: 110, h: 42, kind: 'counter' },
-    { x: 1060, y: 635, w: 128, h: 58, kind: 'car', color: '#4d657d' },
-    { x: 1960, y: 655, w: 128, h: 58, kind: 'car', color: '#8f4c42' },
-    { x: 1120, y: 2085, w: 128, h: 58, kind: 'car', color: '#6b7556' },
-    { x: 1940, y: 2065, w: 128, h: 58, kind: 'car', color: '#7a7568' },
-    { x: 725, y: 1020, w: 58, h: 128, kind: 'car', color: '#5b6670' },
-    { x: 745, y: 1640, w: 58, h: 128, kind: 'car', color: '#846949' },
-    { x: 2410, y: 1030, w: 58, h: 128, kind: 'car', color: '#475c6c' },
-    { x: 2390, y: 1650, w: 58, h: 128, kind: 'car', color: '#754e4e' },
-    { x: 350, y: 900, w: 68, h: 68, kind: 'crate' },
-    { x: 2780, y: 900, w: 68, h: 68, kind: 'crate' },
-    { x: 350, y: 1840, w: 68, h: 68, kind: 'crate' },
-    { x: 2780, y: 1840, w: 68, h: 68, kind: 'crate' },
-  ];
-
-  const doorways: MapDef['doorways'] = [
-    { id: 'door_n', label: 'North Door', x: 1500, y: 1000, w: 200, h: WALL_T, orientation: 'h' },
-    { id: 'door_s', label: 'South Door', x: 1500, y: 1776, w: 200, h: WALL_T, orientation: 'h' },
-    { id: 'door_w', label: 'West Door', x: 1100, y: 1300, w: WALL_T, h: 200, orientation: 'v' },
-    { id: 'door_e', label: 'East Door', x: 2076, y: 1300, w: WALL_T, h: 200, orientation: 'v' },
-  ];
-
-  const trapSlots: MapDef['trapSlots'] = [
-    { id: 'wire_n', kind: 'wire', x: 1600, y: 910, radius: 52, cost: WIRE_COST },
-    { id: 'wire_s', kind: 'wire', x: 1600, y: 1890, radius: 52, cost: WIRE_COST },
-    { id: 'wire_w', kind: 'wire', x: 1010, y: 1400, radius: 52, cost: WIRE_COST },
-    { id: 'wire_e', kind: 'wire', x: 2190, y: 1400, radius: 52, cost: WIRE_COST },
-    { id: 'barrel_nw', kind: 'barrel', x: 1410, y: 880, radius: 22, cost: BARREL_COST },
-    { id: 'barrel_se', kind: 'barrel', x: 1790, y: 1920, radius: 22, cost: BARREL_COST },
-    { id: 'barrel_sw', kind: 'barrel', x: 960, y: 1570, radius: 22, cost: BARREL_COST },
-    { id: 'barrel_ne', kind: 'barrel', x: 2240, y: 1230, radius: 22, cost: BARREL_COST },
-  ];
-
-  const supplyStations: MapDef['supplyStations'] = [
-    { id: 'bench_ammo', kind: 'ammo', x: 1490, y: 1400, cost: BENCH_AMMO_COST, label: 'Ammo Bench' },
-    { id: 'bench_medkit', kind: 'medkit', x: 1710, y: 1400, cost: BENCH_MEDKIT_COST, label: 'Medkit Bench' },
-  ];
-
-  const containerSpawns: MapDef['containerSpawns'] = [
-    { id: 'crate_yard_n', kind: 'weapon', x: 1600, y: 830 },
-    { id: 'crate_yard_s', kind: 'supply', x: 1600, y: 1965 },
-    { id: 'crate_nw_1', kind: 'weapon', x: 280, y: 260 },
-    { id: 'crate_nw_2', kind: 'supply', x: 450, y: 250 },
-    { id: 'crate_ne_1', kind: 'weapon', x: 2900, y: 260 },
-    { id: 'crate_ne_2', kind: 'supply', x: 2740, y: 260 },
-    { id: 'crate_sw_1', kind: 'med', x: 280, y: 2520 },
-    { id: 'crate_sw_2', kind: 'weapon', x: 450, y: 2520 },
-    { id: 'crate_se_1', kind: 'supply', x: 2900, y: 2520 },
-    { id: 'crate_se_2', kind: 'weapon', x: 2740, y: 2520 },
-    { id: 'crate_alley_w', kind: 'med', x: 460, y: 1120 },
-    { id: 'crate_alley_e', kind: 'supply', x: 2740, y: 1680 },
-  ];
-
-  const playerSpawns = [
-    { x: 1600, y: 1340 },
-    { x: 1600, y: 1460 },
-    { x: 1260, y: 1340 },
-    { x: 1260, y: 1460 },
-    { x: 1940, y: 1340 },
-    { x: 1940, y: 1460 },
-  ];
-
-  const enemySpawns = [
-    { x: 1540, y: 70 },
-    { x: 1660, y: 70 },
-    { x: 960, y: 70 },
-    { x: 2240, y: 70 },
-    { x: 1540, y: 2730 },
-    { x: 1660, y: 2730 },
-    { x: 960, y: 2730 },
-    { x: 2240, y: 2730 },
-    { x: 70, y: 1330 },
-    { x: 70, y: 1470 },
-    { x: 70, y: 800 },
-    { x: 70, y: 2000 },
-    { x: 3130, y: 1330 },
-    { x: 3130, y: 1470 },
-    { x: 3130, y: 800 },
-    { x: 3130, y: 2000 },
-  ];
+  const north = doorway('door_n', 'Living Room Door', 1500, 1000, 200);
+  const porch = doorway('door_s', 'Recessed Front Porch', 1500, 1956, 220);
+  const west = doorway('door_w', 'Dining Side Door', 1060, 1620, 220, 'v');
+  const garage = doorway('door_e', 'Garage Bay', 2336, 1060, 220, 'v');
+  const kitchen = doorway('kitchen_entry', 'Kitchen Entry', 1410, 1526, 240);
+  const hall = doorway('hall_entry', 'Hall Entry', 1796, 1372, 204, 'v');
+  const garageEntry = doorway('garage_entry', 'Garage Hall Door', 1950, 1316, 220);
+  const shed = doorway('shed_entry', 'Woodshed', 385, 576, 200);
+  const mart = doorway('mart_entry', 'Corner Mart', 2610, 1220, 220, 'v');
+  const shack = doorway('shack_entry', 'Shack', 548, 2120, 200, 'v');
 
   return {
     id: 'safehouse',
     name: 'Safehouse',
-    width,
-    height,
-    compoundBounds,
-    zones,
-    walls,
-    lowCover,
-    doorways,
-    trapSlots,
-    supplyStations,
-    containerSpawns,
-    playerSpawns,
-    enemySpawns,
+    width: WIDTH,
+    height: HEIGHT,
+    compoundBounds: { x: 1060, y: 1000, w: 1300, h: 1100 },
+    zones: [
+      grass,
+      { kind: 'road', x: 0, y: 2440, w: 2560, h: 320 },
+      { kind: 'road', x: 2240, y: 1770, w: 320, h: 990 },
+      { kind: 'road', x: 2240, y: 1610, w: 960, h: 320 },
+      { kind: 'road', x: 2380, y: 0, w: 210, h: 1610 },
+      { kind: 'parking_lot', x: 1840, y: 2440, w: 380, h: 115, label: 'DELIVERY VAN ROADBLOCK' },
+      { kind: 'sidewalk', x: 1390, y: 1956, w: 430, h: 484, label: 'FRONT WALK' },
+      { kind: 'compound_floor', x: 1060, y: 1000, w: 760, h: 550, floor: 'wood', lampRadius: 245, label: 'LIVING ROOM' },
+      { kind: 'compound_floor', x: 1060, y: 1550, w: 760, h: 430, floor: 'tile', lampRadius: 195, label: 'KITCHEN / DINING' },
+      { kind: 'compound_floor', x: 1820, y: 1000, w: 540, h: 340, floor: 'concrete', lampRadius: 158, label: 'GARAGE' },
+      { kind: 'compound_floor', x: 1820, y: 1340, w: 540, h: 260, floor: 'wood', lampRadius: 116, label: 'HALL' },
+      { kind: 'compound_floor', x: 1060, y: 1980, w: 390, h: 120, floor: 'tile' },
+      { kind: 'sidewalk', x: 1450, y: 1980, w: 370, h: 120, label: 'FRONT PORCH' },
+      { kind: 'outbuilding_floor', x: 320, y: 340, w: 340, h: 260, floor: 'wood', label: 'WOODSHED' },
+      { kind: 'outbuilding_floor', x: 2610, y: 1060, w: 450, h: 440, floor: 'tile', label: 'CORNER MART' },
+      { kind: 'outbuilding_floor', x: 210, y: 1960, w: 362, h: 390, floor: 'wood', label: 'NEIGHBOR SHACK' },
+    ],
+    walls: [
+      ...wall(1060, 1000, 1300, WALL_T, north),
+      ...wall(1060, 1000, WALL_T, 1100, west),
+      ...wall(1060, 2076, 414, WALL_T),
+      ...wall(1450, 1970, WALL_T, 130),
+      ...wall(1450, 1956, 370, WALL_T, porch),
+      ...wall(1796, 1600, WALL_T, 380),
+      ...wall(1796, 1576, 564, WALL_T),
+      ...wall(2336, 1000, WALL_T, 600, garage),
+      ...wall(1060, 1526, 736, WALL_T, kitchen),
+      ...wall(1796, 1000, WALL_T, 600, hall),
+      ...wall(1820, 1316, 540, WALL_T, garageEntry),
+      ...enclosure(320, 340, 340, 260, shed),
+      ...enclosure(2610, 1060, 450, 440, mart),
+      ...enclosure(210, 1960, 362, 390, shack),
+    ],
+    lowCover: [
+      { x: 1225, y: 1190, w: 134, h: 64, kind: 'counter' },
+      { x: 1245, y: 1770, w: 162, h: 70, kind: 'counter' },
+      { x: 1930, y: 1130, w: 144, h: 60, kind: 'car', color: '#596453' },
+      { x: 2820, y: 1285, w: 102, h: 54, kind: 'counter' },
+      { x: 1910, y: 2444, w: 176, h: 80, kind: 'van', color: '#9a805f' },
+      { x: 2300, y: 1620, w: 140, h: 64, kind: 'car', color: '#713f37' },
+      { x: 2300, y: 652, w: 64, h: 143, kind: 'car', color: '#526674' },
+    ],
+    doorways: [north, porch, west, garage, kitchen, hall, garageEntry, shed, mart, shack],
+    trapSlots: [
+      { id: 'wire_n', kind: 'wire', x: 1600, y: 910, radius: 52, cost: WIRE_COST },
+      { id: 'wire_s', kind: 'wire', x: 1610, y: 2055, radius: 52, cost: WIRE_COST },
+      { id: 'wire_w', kind: 'wire', x: 980, y: 1730, radius: 52, cost: WIRE_COST },
+      { id: 'wire_e', kind: 'wire', x: 2460, y: 1160, radius: 52, cost: WIRE_COST },
+      { id: 'barrel_nw', kind: 'barrel', x: 1400, y: 910, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_se', kind: 'barrel', x: 1790, y: 2160, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_sw', kind: 'barrel', x: 952, y: 1880, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_ne', kind: 'barrel', x: 2510, y: 1320, radius: 22, cost: BARREL_COST },
+    ],
+    supplyStations: [
+      { id: 'bench_ammo', kind: 'ammo', x: 2200, y: 1185, cost: BENCH_AMMO_COST, label: 'Garage Ammo Bench' },
+      { id: 'bench_medkit', kind: 'medkit', x: 1230, y: 1655, cost: BENCH_MEDKIT_COST, label: 'Kitchen Med Bench' },
+    ],
+    containerSpawns: [
+      { id: 'crate_yard_n', kind: 'weapon', x: 1600, y: 830 },
+      { id: 'crate_shed', kind: 'supply', x: 454, y: 440 },
+      { id: 'crate_mart_stock', kind: 'supply', x: 2910, y: 1170 },
+      { id: 'crate_mart_meds', kind: 'med', x: 2840, y: 1410 },
+      { id: 'crate_van', kind: 'weapon', x: 2095, y: 2570 },
+      { id: 'crate_shack', kind: 'med', x: 350, y: 2100 },
+      { id: 'crate_garage', kind: 'supply', x: 2000, y: 1255 },
+    ],
+    playerSpawns: [
+      { x: 1600, y: 1340 }, { x: 1500, y: 1275 }, { x: 1155, y: 1350 },
+      { x: 1530, y: 1700 }, { x: 1660, y: 1800 }, { x: 2025, y: 1470 },
+    ],
+    enemySpawns: [
+      { x: 575, y: 70 }, { x: 1260, y: 70 }, { x: 2020, y: 70 }, { x: 2475, y: 70 },
+      { x: 820, y: 2730 }, { x: 1440, y: 2730 }, { x: 2170, y: 2730 }, { x: 2830, y: 2730 },
+      { x: 70, y: 860 }, { x: 70, y: 1530 }, { x: 70, y: 2280 }, { x: 70, y: 2570 },
+      { x: 3130, y: 820 }, { x: 3130, y: 1360 }, { x: 3130, y: 1740 }, { x: 3130, y: 2300 },
+    ],
   };
 }
 
-/**
- * Map 2: Central Police Precinct (~3200x2800).
- * - Multi-room police station: Main Lobby, Holding Cells (west), Armory/Evidence (east),
- *   and paved South Parking Lot with patrol cruisers.
- * - Surrounded by wide avenues (>= 240 lanes) and 4 lootable perimeter buildings.
- * - All doorways >= 200 (>= 180 req), all indoor cover clearance >= 136 (>= 90 req).
- */
 export function createPrecinctMap(): MapDef {
-  const width = 3200;
-  const height = 2800;
-
-  const compoundBounds: Rect = { x: 1040, y: 960, w: 1120, h: 880 };
-
-  const zones: MapDef['zones'] = [
-    // Urban civic lawn & outer pavement base
-    { x: 0, y: 0, w: width, h: height, kind: 'grass' },
-    // Wide perimeter loop avenues (>= 260 wide)
-    { x: 580, y: 520, w: 2040, h: 260, kind: 'road' }, // North boulevard
-    { x: 580, y: 2140, w: 2040, h: 240, kind: 'road' }, // South avenue
-    { x: 580, y: 520, w: 260, h: 1860, kind: 'road' }, // West avenue
-    { x: 2360, y: 520, w: 260, h: 1860, kind: 'road' }, // East avenue
-    // Entry roads to map edge
-    { x: 1470, y: 0, w: 260, h: 520, kind: 'road' },
-    { x: 1470, y: 2380, w: 260, h: 420, kind: 'road' },
-    { x: 0, y: 1270, w: 580, h: 260, kind: 'road' },
-    { x: 2620, y: 1270, w: 580, h: 260, kind: 'road' },
-
-    // Civic plaza sidewalk around Precinct
-    { x: 840, y: 780, w: 1520, h: 1080, kind: 'sidewalk' },
-    // Paved south patrol parking lot
-    { x: 840, y: 1840, w: 1520, h: 300, kind: 'parking_lot', label: 'PATROL LOT' },
-
-    // Central Police Station interior cutaway floor
-    { x: 1040, y: 960, w: 1120, h: 880, kind: 'compound_floor', label: 'PRECINCT HQ' },
-
-    // 4 Outer Lootable Buildings
-    { x: 160, y: 140, w: 380, h: 340, kind: 'outbuilding_floor', label: 'DISPATCH' },
-    { x: 2660, y: 140, w: 380, h: 340, kind: 'outbuilding_floor', label: 'BAIL BONDS' },
-    { x: 160, y: 2320, w: 380, h: 340, kind: 'outbuilding_floor', label: 'IMPOUND' },
-    { x: 2660, y: 2320, w: 380, h: 340, kind: 'outbuilding_floor', label: 'FORENSICS' },
-  ];
-
-  const decals: MapDef['decals'] = [
-    // Holding cell bars (visual cutaway decals in West Wing)
-    { kind: 'cell_bars', x: 1068, y: 990, w: 308, h: 120 },
-    { kind: 'cell_bars', x: 1068, y: 1690, w: 308, h: 120 },
-    // Armory tactical floor markings (East Wing)
-    { kind: 'tactical_stripe', x: 1836, y: 1004, w: 280, h: 90 },
-    { kind: 'tactical_stripe', x: 1836, y: 1706, w: 280, h: 90 },
-    // Painted parking stall lines in South Patrol Lot
-    { kind: 'parking_lines', x: 920, y: 1920, w: 460, h: 160 },
-    { kind: 'parking_lines', x: 1820, y: 1920, w: 460, h: 160 },
-  ];
-
-  const walls: Rect[] = [
-    // ===== PRECINCT EXTERIOR WALLS (x: 1040..2160, y: 960..1840) =====
-    // North wall (doorway x: 1500..1700 = 200 wide)
-    { x: 1040, y: 960, w: 460, h: WALL_T },
-    { x: 1700, y: 960, w: 460, h: WALL_T },
-    // South wall (doorway x: 1500..1700 = 200 wide)
-    { x: 1040, y: 1816, w: 460, h: WALL_T },
-    { x: 1700, y: 1816, w: 460, h: WALL_T },
-    // West wall (doorway y: 1300..1500 = 200 tall)
-    { x: 1040, y: 960, w: WALL_T, h: 340 },
-    { x: 1040, y: 1500, w: WALL_T, h: 340 },
-    // East wall (doorway y: 1300..1500 = 200 tall)
-    { x: 2136, y: 960, w: WALL_T, h: 340 },
-    { x: 2136, y: 1500, w: WALL_T, h: 340 },
-
-    // ===== INTERIOR PARTITIONS (Holding Cells West, Armory/Evidence East) =====
-    // West divider (x=1380): 280-wide central doorway y [1260..1540]
-    { x: 1380, y: 984, w: WALL_T, h: 276 },
-    { x: 1380, y: 1540, w: WALL_T, h: 276 },
-    // East divider (x=1796): 280-wide central doorway y [1260..1540]
-    { x: 1796, y: 984, w: WALL_T, h: 276 },
-    { x: 1796, y: 1540, w: WALL_T, h: 276 },
-
-    // ===== OUTBUILDING 1: NW DISPATCH (x: 160..540, y: 140..480) =====
-    { x: 160, y: 140, w: 380, h: WALL_T },
-    { x: 160, y: 140, w: WALL_T, h: 340 },
-    // South 200-wide doorway [260..460]
-    { x: 160, y: 456, w: 100, h: WALL_T },
-    { x: 460, y: 456, w: 80, h: WALL_T },
-    // East 200-wide doorway [210..410]
-    { x: 516, y: 140, w: WALL_T, h: 70 },
-    { x: 516, y: 410, w: WALL_T, h: 70 },
-
-    // ===== OUTBUILDING 2: NE BAIL BONDS (x: 2660..3040, y: 140..480) =====
-    { x: 2660, y: 140, w: 380, h: WALL_T },
-    { x: 3016, y: 140, w: WALL_T, h: 340 },
-    // South 200-wide doorway [2740..2940]
-    { x: 2660, y: 456, w: 80, h: WALL_T },
-    { x: 2940, y: 456, w: 100, h: WALL_T },
-    // West 200-wide doorway [210..410]
-    { x: 2660, y: 140, w: WALL_T, h: 70 },
-    { x: 2660, y: 410, w: WALL_T, h: 70 },
-
-    // ===== OUTBUILDING 3: SW IMPOUND (x: 160..540, y: 2320..2660) =====
-    { x: 160, y: 2636, w: 380, h: WALL_T },
-    { x: 160, y: 2320, w: WALL_T, h: 340 },
-    // North 200-wide doorway [260..460]
-    { x: 160, y: 2320, w: 100, h: WALL_T },
-    { x: 460, y: 2320, w: 80, h: WALL_T },
-    // East 200-wide doorway [2390..2590]
-    { x: 516, y: 2320, w: WALL_T, h: 70 },
-    { x: 516, y: 2590, w: WALL_T, h: 70 },
-
-    // ===== OUTBUILDING 4: SE FORENSICS (x: 2660..3040, y: 2320..2660) =====
-    { x: 2660, y: 2636, w: 380, h: WALL_T },
-    { x: 3016, y: 2320, w: WALL_T, h: 340 },
-    // North 200-wide doorway [2740..2940]
-    { x: 2660, y: 2320, w: 80, h: WALL_T },
-    { x: 2940, y: 2320, w: 100, h: WALL_T },
-    // West 200-wide doorway [2390..2590]
-    { x: 2660, y: 2320, w: WALL_T, h: 70 },
-    { x: 2660, y: 2590, w: WALL_T, h: 70 },
-  ];
-
-  // Low cover: indoor desks maintain >= 136 clearance from all walls (>= 90 req)
-  const lowCover: MapDef['lowCover'] = [
-    // Precinct Lobby Reception & Evidence Desks
-    { x: 1540, y: 1170, w: 120, h: 42, kind: 'counter' },
-    { x: 1540, y: 1588, w: 120, h: 42, kind: 'counter' },
-    // Patrol Cruisers in South Parking Lot (wide clearance from doors)
-    { x: 1080, y: 1965, w: 132, h: 58, kind: 'cruiser', color: '#1e293b' },
-    { x: 1988, y: 1965, w: 132, h: 58, kind: 'cruiser', color: '#1e293b' },
-    // Perimeter Patrol Cruisers & Cars on wide avenues
-    { x: 1060, y: 615, w: 132, h: 58, kind: 'cruiser', color: '#1e293b' },
-    { x: 2010, y: 615, w: 132, h: 58, kind: 'cruiser', color: '#1e293b' },
-    { x: 680, y: 1010, w: 58, h: 132, kind: 'cruiser', color: '#1e293b' },
-    { x: 680, y: 1650, w: 58, h: 128, kind: 'car', color: '#586776' },
-    { x: 2460, y: 1010, w: 58, h: 128, kind: 'car', color: '#64748b' },
-    { x: 2460, y: 1650, w: 58, h: 132, kind: 'cruiser', color: '#1e293b' },
-    // Alley supply cover crates
-    { x: 320, y: 900, w: 68, h: 68, kind: 'crate' },
-    { x: 2810, y: 900, w: 68, h: 68, kind: 'crate' },
-    { x: 320, y: 1840, w: 68, h: 68, kind: 'crate' },
-    { x: 2810, y: 1840, w: 68, h: 68, kind: 'crate' },
-  ];
-
-  const doorways: MapDef['doorways'] = [
-    { id: 'door_n', label: 'Lobby Entrance', x: 1500, y: 960, w: 200, h: WALL_T, orientation: 'h' },
-    { id: 'door_s', label: 'Sally Port', x: 1500, y: 1816, w: 200, h: WALL_T, orientation: 'h' },
-    { id: 'door_w', label: 'Cell Block Door', x: 1040, y: 1300, w: WALL_T, h: 200, orientation: 'v' },
-    { id: 'door_e', label: 'Armory Gate', x: 2136, y: 1300, w: WALL_T, h: 200, orientation: 'v' },
-  ];
-
-  const trapSlots: MapDef['trapSlots'] = [
-    { id: 'wire_n', kind: 'wire', x: 1600, y: 870, radius: 52, cost: WIRE_COST },
-    { id: 'wire_s', kind: 'wire', x: 1600, y: 1925, radius: 52, cost: WIRE_COST },
-    { id: 'wire_w', kind: 'wire', x: 950, y: 1400, radius: 52, cost: WIRE_COST },
-    { id: 'wire_e', kind: 'wire', x: 2250, y: 1400, radius: 52, cost: WIRE_COST },
-    { id: 'barrel_nw', kind: 'barrel', x: 1400, y: 850, radius: 22, cost: BARREL_COST },
-    { id: 'barrel_se', kind: 'barrel', x: 1800, y: 1940, radius: 22, cost: BARREL_COST },
-    { id: 'barrel_sw', kind: 'barrel', x: 910, y: 1575, radius: 22, cost: BARREL_COST },
-    { id: 'barrel_ne', kind: 'barrel', x: 2290, y: 1225, radius: 22, cost: BARREL_COST },
-  ];
-
-  const supplyStations: MapDef['supplyStations'] = [
-    { id: 'bench_ammo', kind: 'ammo', x: 1480, y: 1400, cost: BENCH_AMMO_COST, label: 'Armory Bench' },
-    { id: 'bench_medkit', kind: 'medkit', x: 1720, y: 1400, cost: BENCH_MEDKIT_COST, label: 'Trauma Bench' },
-  ];
-
-  const containerSpawns: MapDef['containerSpawns'] = [
-    { id: 'crate_yard_n', kind: 'weapon', x: 1600, y: 790 },
-    { id: 'crate_yard_s', kind: 'supply', x: 1600, y: 2045 },
-    { id: 'crate_nw_1', kind: 'weapon', x: 255, y: 245 },
-    { id: 'crate_nw_2', kind: 'supply', x: 420, y: 245 },
-    { id: 'crate_ne_1', kind: 'weapon', x: 2940, y: 245 },
-    { id: 'crate_ne_2', kind: 'supply', x: 2770, y: 245 },
-    { id: 'crate_sw_1', kind: 'med', x: 255, y: 2540 },
-    { id: 'crate_sw_2', kind: 'weapon', x: 420, y: 2540 },
-    { id: 'crate_se_1', kind: 'supply', x: 2940, y: 2540 },
-    { id: 'crate_se_2', kind: 'weapon', x: 2770, y: 2540 },
-    { id: 'crate_alley_w', kind: 'med', x: 410, y: 1120 },
-    { id: 'crate_alley_e', kind: 'supply', x: 2790, y: 1680 },
-  ];
-
-  const playerSpawns = [
-    { x: 1600, y: 1340 },
-    { x: 1600, y: 1460 },
-    { x: 1220, y: 1340 },
-    { x: 1220, y: 1460 },
-    { x: 1980, y: 1340 },
-    { x: 1980, y: 1460 },
-  ];
-
-  const enemySpawns = [
-    { x: 1540, y: 70 },
-    { x: 1660, y: 70 },
-    { x: 960, y: 70 },
-    { x: 2240, y: 70 },
-    { x: 1540, y: 2730 },
-    { x: 1660, y: 2730 },
-    { x: 960, y: 2730 },
-    { x: 2240, y: 2730 },
-    { x: 70, y: 1330 },
-    { x: 70, y: 1470 },
-    { x: 70, y: 800 },
-    { x: 70, y: 2000 },
-    { x: 3130, y: 1330 },
-    { x: 3130, y: 1470 },
-    { x: 3130, y: 800 },
-    { x: 3130, y: 2000 },
-  ];
+  const north = doorway('door_n', 'Lobby Entrance', 1500, 960, 200);
+  const sally = doorway('door_s', 'Inner Sally Port', 1510, 1406, 250);
+  const west = doorway('door_w', 'Cellblock Service Door', 940, 1500, 220, 'v');
+  const east = doorway('door_e', 'Armory Service Door', 2336, 1210, 220, 'v');
+  const westHall = doorway('cell_corridor', 'Cellblock Corridor', 1336, 1200, 200, 'v');
+  const eastHall = doorway('armory_entry', 'Armory Entry', 1906, 1085, 220, 'v');
+  const cellNorth = doorway('holding_north', 'Holding A', 1020, 1170, 220);
+  const cellSouth = doorway('holding_south', 'Holding B', 1040, 1720, 200);
+  const evidence = doorway('evidence_entry', 'Evidence Room', 2030, 1470, 220);
+  const gate = doorway('courtyard_gate', 'Outer Sally-Port Gate', 1470, 2020, 320);
+  const impound = doorway('impound_gate', 'Impound Lot Gate', 674, 1490, 240, 'v');
+  const annex = doorway('generator_entry', 'Generator Annex', 1140, 486, 200);
+  const diner = doorway('diner_entry', 'Roadside Diner', 2710, 2310, 240);
+  const checkpoint = doorway('checkpoint_entry', 'Emergency Checkpoint', 2780, 508, 240);
 
   return {
     id: 'precinct',
     name: 'Precinct',
-    width,
-    height,
-    compoundBounds,
-    zones,
-    walls,
-    lowCover,
-    decals,
-    doorways,
-    trapSlots,
-    supplyStations,
-    containerSpawns,
-    playerSpawns,
-    enemySpawns,
+    width: WIDTH,
+    height: HEIGHT,
+    compoundBounds: { x: 940, y: 960, w: 1420, h: 1180 },
+    zones: [
+      grass,
+      { kind: 'road', x: 0, y: 2190, w: 2570, h: 390 },
+      { kind: 'road', x: 2370, y: 1950, w: 830, h: 330 },
+      { kind: 'road', x: 2380, y: 0, w: 230, h: 1950 },
+      { kind: 'road', x: 660, y: 520, w: 1950, h: 216 },
+      { kind: 'parking_lot', x: 150, y: 1150, w: 548, h: 722, label: 'IMPOUND LOT' },
+      { kind: 'sidewalk', x: 1380, y: 1430, w: 526, h: 614, label: 'SALLY PORT' },
+      { kind: 'sidewalk', x: 2690, y: 300, w: 390, h: 232, label: 'EMERGENCY CHECKPOINT' },
+      { kind: 'compound_floor', x: 1360, y: 960, w: 546, h: 470, floor: 'tile', lampRadius: 208, label: 'LOBBY' },
+      { kind: 'compound_floor', x: 940, y: 960, w: 420, h: 234, floor: 'concrete', lampRadius: 100, label: 'HOLDING A' },
+      { kind: 'compound_floor', x: 940, y: 1194, w: 420, h: 526, floor: 'tile', lampRadius: 178, label: 'CELLBLOCK CORRIDOR' },
+      { kind: 'compound_floor', x: 940, y: 1720, w: 420, h: 420, floor: 'concrete', lampRadius: 169, label: 'HOLDING B' },
+      { kind: 'compound_floor', x: 1906, y: 960, w: 454, h: 534, floor: 'concrete', lampRadius: 190, label: 'ARMORY' },
+      { kind: 'compound_floor', x: 1906, y: 1494, w: 454, h: 550, floor: 'tile', lampRadius: 192, label: 'EVIDENCE' },
+      { kind: 'outbuilding_floor', x: 980, y: 210, w: 452, h: 300, floor: 'concrete', label: 'GENERATOR ANNEX' },
+      { kind: 'outbuilding_floor', x: 2590, y: 2310, w: 480, h: 340, floor: 'tile', label: 'ROADSIDE DINER' },
+    ],
+    walls: [
+      ...wall(940, 960, 1420, WALL_T, north),
+      ...wall(940, 960, WALL_T, 1180, west),
+      ...wall(1336, 960, WALL_T, 1180, westHall),
+      ...wall(940, 2116, 420, WALL_T),
+      ...wall(940, 1170, 420, WALL_T, cellNorth),
+      ...wall(940, 1720, 420, WALL_T, cellSouth),
+      ...wall(1360, 1406, 546, WALL_T, sally),
+      ...wall(1906, 960, WALL_T, 1084, eastHall),
+      ...wall(2336, 960, WALL_T, 1084, east),
+      ...wall(1906, 1470, 454, WALL_T, evidence),
+      ...wall(1906, 2020, 454, WALL_T),
+      ...wall(1360, 2020, 546, WALL_T, gate, 'fence'),
+      ...enclosure(150, 1150, 548, 722, impound, 'fence'),
+      ...enclosure(980, 210, 452, 300, annex),
+      ...enclosure(2590, 2310, 480, 340, diner),
+      ...wall(2690, 508, 390, WALL_T, checkpoint),
+      ...wall(3056, 300, WALL_T, 232),
+    ],
+    lowCover: [
+      { x: 1485, y: 1155, w: 146, h: 44, kind: 'counter' },
+      { x: 1080, y: 1484, w: 86, h: 42, kind: 'counter' },
+      { x: 2060, y: 1650, w: 132, h: 48, kind: 'counter' },
+      { x: 1440, y: 1670, w: 62, h: 142, kind: 'cruiser', color: '#273344' },
+      { x: 273, y: 1310, w: 149, h: 100, kind: 'cruiser', color: '#263448', angle: -0.28 },
+      { x: 306, y: 1710, w: 149, h: 100, kind: 'cruiser', color: '#313746', angle: 0.29 },
+      { x: 2640, y: 1825, w: 142, h: 60, kind: 'cruiser', color: '#283341' },
+      { x: 2790, y: 2485, w: 140, h: 48, kind: 'counter' },
+    ],
+    decals: [
+      { kind: 'cell_bars', x: 964, y: 1000, w: 345, h: 124 },
+      { kind: 'cell_bars', x: 964, y: 1940, w: 345, h: 152 },
+      { kind: 'tactical_stripe', x: 1948, y: 990, w: 360, h: 108 },
+      { kind: 'parking_lines', x: 205, y: 1260, w: 368, h: 170 },
+      { kind: 'parking_lines', x: 205, y: 1670, w: 368, h: 170 },
+      { kind: 'tactical_stripe', x: 1538, y: 1530, w: 315, h: 395 },
+    ],
+    doorways: [north, sally, west, east, westHall, eastHall, cellNorth, cellSouth, evidence, gate, impound, annex, diner, checkpoint],
+    trapSlots: [
+      { id: 'wire_n', kind: 'wire', x: 1600, y: 875, radius: 52, cost: WIRE_COST },
+      { id: 'wire_s', kind: 'wire', x: 1635, y: 1506, radius: 52, cost: WIRE_COST },
+      { id: 'wire_w', kind: 'wire', x: 854, y: 1605, radius: 52, cost: WIRE_COST },
+      { id: 'wire_e', kind: 'wire', x: 2450, y: 1320, radius: 52, cost: WIRE_COST },
+      { id: 'barrel_nw', kind: 'barrel', x: 1290, y: 870, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_se', kind: 'barrel', x: 1820, y: 2100, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_sw', kind: 'barrel', x: 820, y: 1815, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_ne', kind: 'barrel', x: 2490, y: 1100, radius: 22, cost: BARREL_COST },
+      { id: 'wire_gate', kind: 'wire', x: 1630, y: 2090, radius: 52, cost: WIRE_COST },
+    ],
+    supplyStations: [
+      { id: 'bench_ammo', kind: 'ammo', x: 2180, y: 1370, cost: BENCH_AMMO_COST, label: 'Armory Bench' },
+      { id: 'bench_medkit', kind: 'medkit', x: 1820, y: 1285, cost: BENCH_MEDKIT_COST, label: 'Lobby Trauma Bench' },
+    ],
+    containerSpawns: [
+      { id: 'crate_yard_n', kind: 'weapon', x: 1600, y: 790 },
+      { id: 'crate_courtyard', kind: 'supply', x: 1810, y: 1920 },
+      { id: 'crate_impound', kind: 'weapon', x: 525, y: 1745 },
+      { id: 'crate_generator', kind: 'supply', x: 1160, y: 350 },
+      { id: 'crate_diner', kind: 'med', x: 2670, y: 2450 },
+      { id: 'crate_checkpoint', kind: 'weapon', x: 2920, y: 400 },
+      { id: 'crate_evidence', kind: 'supply', x: 2150, y: 1860 },
+      { id: 'crate_cells', kind: 'med', x: 1190, y: 1860 },
+    ],
+    playerSpawns: [
+      { x: 1600, y: 1340 }, { x: 1750, y: 1330 }, { x: 1200, y: 1220 },
+      { x: 1180, y: 1580 }, { x: 2140, y: 1240 }, { x: 2220, y: 1550 },
+    ],
+    enemySpawns: [
+      { x: 780, y: 70 }, { x: 1540, y: 70 }, { x: 2080, y: 70 }, { x: 2490, y: 70 },
+      { x: 1100, y: 2730 }, { x: 1530, y: 2730 }, { x: 1800, y: 2730 }, { x: 2180, y: 2730 },
+      { x: 70, y: 800 }, { x: 70, y: 1140 }, { x: 70, y: 1810 }, { x: 70, y: 2410 },
+      { x: 3130, y: 680 }, { x: 3130, y: 1090 }, { x: 3130, y: 1740 }, { x: 3130, y: 2120 },
+    ],
   };
 }
 
@@ -461,8 +301,9 @@ export function createInitialTraps(map: MapDef): TrapSlotState[] {
 }
 
 export function isInsideCompound(x: number, y: number, map: MapDef): boolean {
-  const b = map.compoundBounds;
-  return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+  return map.zones.some((z) =>
+    z.kind === 'compound_floor' && x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h
+  );
 }
 
 export function clamp(val: number, min: number, max: number): number {
@@ -533,7 +374,10 @@ export function resolveEntityCollisions(
   barricades: readonly DoorwayBarricadeState[],
   blockedByBarricades: boolean
 ): void {
-  for (let pass = 0; pass < 2; pass++) {
+  // A push off one leg of a corner can overlap the other leg.
+  for (let pass = 0; pass < 8; pass++) {
+    const startX = pos.x;
+    const startY = pos.y;
     for (let i = 0; i < map.walls.length; i++) {
       resolveCircleRect(pos, radius, map.walls[i]);
     }
@@ -550,6 +394,7 @@ export function resolveEntityCollisions(
     }
     pos.x = clamp(pos.x, radius + 4, map.width - radius - 4);
     pos.y = clamp(pos.y, radius + 4, map.height - radius - 4);
+    if (Math.abs(pos.x - startX) + Math.abs(pos.y - startY) < 0.01) break;
   }
 }
 

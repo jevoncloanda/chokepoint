@@ -8,6 +8,8 @@ import {
   createNeutralInput,
   createWeaponSlot,
   DEFAULT_MAP,
+  ENEMY_CONFIGS,
+  isInsideCompound,
   getMapById,
   MAPS,
   MARATHON_MAX_WAVE,
@@ -22,130 +24,154 @@ import {
   type GameState,
   type MapDef,
   type MapId,
-  type PlayerInput,
+  type Rect,
   type SimEvent,
 } from '../src/index.js';
 
 function assertStateHealthy(state: GameState): void {
   const map = getMapById(state.mapId);
+  const solids = [...map.walls, ...map.lowCover];
   expect(Number.isFinite(state.phaseTimer)).toBe(true);
   expect(state.enemies.length).toBeLessThanOrEqual(MAX_ACTIVE_ENEMIES);
 
-  for (const pid of state.playerOrder) {
-    const p = state.players[pid];
-    expect(Number.isFinite(p.x)).toBe(true);
-    expect(Number.isFinite(p.y)).toBe(true);
-    expect(Number.isFinite(p.hp)).toBe(true);
-    expect(Number.isFinite(p.aimAngle)).toBe(true);
-    expect(p.x).toBeGreaterThanOrEqual(PLAYER_RADIUS);
-    expect(p.x).toBeLessThanOrEqual(map.width - PLAYER_RADIUS);
-    expect(p.y).toBeGreaterThanOrEqual(PLAYER_RADIUS);
-    expect(p.y).toBeLessThanOrEqual(map.height - PLAYER_RADIUS);
-    if (p.status !== 'dead') {
-      for (const wall of map.walls) {
-        expect(circleIntersectsRect(p.x, p.y, PLAYER_RADIUS - 1, wall)).toBe(false);
-      }
-    }
+  function assertActor(actor: { id: string; x: number; y: number; hp: number }, radius: number): void {
+    const label = `${map.id} ${actor.id} at tick ${state.tick}`;
+    expect(Number.isFinite(actor.x + actor.y + actor.hp), label).toBe(true);
+    expect(actor.x >= radius && actor.x <= map.width - radius &&
+           actor.y >= radius && actor.y <= map.height - radius, label).toBe(true);
+    const obstacle = solids.find((r) => circleIntersectsRect(actor.x, actor.y, radius - 1, r));
+    expect(obstacle, `${label} at (${actor.x}, ${actor.y}) overlaps geometry`).toBeUndefined();
   }
 
-  for (const e of state.enemies) {
-    expect(Number.isFinite(e.x)).toBe(true);
-    expect(Number.isFinite(e.y)).toBe(true);
-    expect(Number.isFinite(e.hp)).toBe(true);
-    for (const wall of map.walls) {
-      expect(circleIntersectsRect(e.x, e.y, e.radius - 1, wall)).toBe(false);
-    }
+  for (const p of Object.values(state.players)) {
+    expect(Number.isFinite(p.aimAngle)).toBe(true);
+    if (p.status !== 'dead') assertActor(p, PLAYER_RADIUS);
   }
+  for (const e of state.enemies) assertActor(e, e.radius);
+}
+
+function overlapsRect(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
 function assertMapInvariants(map: MapDef): void {
-  // 1. All compound doorways >= 180
+  const solids = [...map.walls, ...map.lowCover];
+
   for (const door of map.doorways) {
     const span = door.orientation === 'h' ? door.w : door.h;
-    expect(span).toBeGreaterThanOrEqual(180);
+    expect(span, door.label).toBeGreaterThanOrEqual(180);
+    expect(solids.some((solid) => overlapsRect(door, solid)), door.label).toBe(false);
   }
 
-  // 2. Exterior street lanes >= 180
+  // Inspect the widest continuous clear lane in every cross-section that has
+  // different obstacles, including parked cars and the inside of each bend.
   const roads = map.zones.filter((z) => z.kind === 'road');
   expect(roads.length).toBeGreaterThanOrEqual(4);
-  for (const r of roads) {
-    expect(Math.min(r.w, r.h)).toBeGreaterThanOrEqual(180);
+  for (const road of roads) {
+    const horizontal = road.w >= road.h;
+    const along = (r: Rect) => horizontal ? [r.x, r.x + r.w] : [r.y, r.y + r.h];
+    const across = (r: Rect) => horizontal ? [r.y, r.y + r.h] : [r.x, r.x + r.w];
+    const [a, b] = along(road);
+    const [near, far] = across(road);
+    const obstacles = solids.filter((solid) => overlapsRect(road, solid));
+    const cuts = [a, ...obstacles.flatMap(along).filter((edge) => edge > a && edge < b), b].sort((x, y) => x - y);
+    for (let i = 1; i < cuts.length; i++) {
+      const at = (cuts[i - 1] + cuts[i]) / 2;
+      const blocked = obstacles.filter((r) => {
+        const [lo, hi] = along(r);
+        return at > lo && at < hi;
+      }).map(across).sort(([lo], [other]) => lo - other);
+      let cursor = near;
+      let width = 0;
+      for (const [lo, hi] of blocked) {
+        width = Math.max(width, lo - cursor);
+        cursor = Math.max(cursor, hi);
+      }
+      expect(Math.max(width, far - cursor), `${map.id} road at ${at}, ${JSON.stringify(road)}`).toBeGreaterThanOrEqual(180);
+    }
   }
 
-  // 3. Indoor cover clearance >= 90 from every solid wall
-  const cb = map.compoundBounds;
-  const indoorCover = map.lowCover.filter(
-    (c) => c.x >= cb.x && c.x + c.w <= cb.x + cb.w && c.y >= cb.y && c.y + c.h <= cb.y + cb.h
-  );
+  const rooms = map.zones.filter((z) => z.kind === 'compound_floor' || z.kind === 'outbuilding_floor');
+  const indoorCover = map.lowCover.filter((c) => rooms.some((room) => overlapsRect(room, c)));
   expect(indoorCover.length).toBeGreaterThanOrEqual(2);
   for (const cover of indoorCover) {
     for (const wall of map.walls) {
-      const dx = Math.max(0, Math.max(wall.x - (cover.x + cover.w), cover.x - (wall.x + wall.w)));
-      const dy = Math.max(0, Math.max(wall.y - (cover.y + cover.h), cover.y - (wall.y + wall.h)));
-      expect(Math.hypot(dx, dy)).toBeGreaterThanOrEqual(90);
+      const dx = Math.max(0, wall.x - cover.x - cover.w, cover.x - wall.x - wall.w);
+      const dy = Math.max(0, wall.y - cover.y - cover.h, cover.y - wall.y - wall.h);
+      expect(Math.hypot(dx, dy), `${map.id} cover at (${cover.x}, ${cover.y})`).toBeGreaterThanOrEqual(90);
     }
   }
 
-  // 4. Coarse grid BFS reachability from central spawn to every room wing, doorway, and loot crate
-  const step = 40;
+  // Flood a fine grid with the largest enemy clearance, checking walls and
+  // cover. A slightly inflated radius accounts for movement between samples.
+  const step = 16;
+  const radius = ENEMY_CONFIGS.breacher.radius + step / 2;
   const cols = Math.floor(map.width / step);
   const rows = Math.floor(map.height / step);
+  const index = (x: number, y: number) => Math.floor(y / step) * cols + Math.floor(x / step);
   const blocked = new Uint8Array(cols * rows);
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const cx = c * step + step * 0.5;
-      const cy = r * step + step * 0.5;
-      for (const w of map.walls) {
-        if (circleIntersectsRect(cx, cy, 14, w)) {
-          blocked[r * cols + c] = 1;
-          break;
-        }
-      }
+  for (let i = 0; i < blocked.length; i++) {
+    const x = (i % cols + 0.5) * step;
+    const y = (Math.floor(i / cols) + 0.5) * step;
+    if (solids.some((r) => circleIntersectsRect(x, y, radius, r))) blocked[i] = 1;
+  }
+
+  const visited = new Uint8Array(blocked.length);
+  const start = index(map.playerSpawns[0].x, map.playerSpawns[0].y);
+  expect(blocked[start]).toBe(0);
+  const queue = [start];
+  visited[start] = 1;
+  for (let head = 0; head < queue.length; head++) {
+    const i = queue[head];
+    const col = i % cols;
+    for (const next of [col > 0 ? i - 1 : -1, col < cols - 1 ? i + 1 : -1, i - cols, i + cols]) {
+      if (next < 0 || next >= visited.length || visited[next] || blocked[next]) continue;
+      visited[next] = 1;
+      queue.push(next);
     }
   }
 
-  const visited = new Uint8Array(cols * rows);
-  const startC = Math.floor(map.playerSpawns[0].x / step);
-  const startR = Math.floor(map.playerSpawns[0].y / step);
-  const queue: number[] = [startR * cols + startC];
-  visited[startR * cols + startC] = 1;
-  let head = 0;
-  while (head < queue.length) {
-    const idx = queue[head++];
-    const r = Math.floor(idx / cols);
-    const c = idx % cols;
-    const neighbors = [
-      [r - 1, c],
-      [r + 1, c],
-      [r, c - 1],
-      [r, c + 1],
-    ];
-    for (const [nr, nc] of neighbors) {
-      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
-      const nIdx = nr * cols + nc;
-      if (visited[nIdx] || blocked[nIdx]) continue;
-      visited[nIdx] = 1;
-      queue.push(nIdx);
-    }
+  const targets = [
+    ...map.playerSpawns, ...map.enemySpawns, ...map.containerSpawns, ...map.supplyStations,
+    ...map.doorways.map((d) => ({ x: d.x + d.w / 2, y: d.y + d.h / 2 })),
+  ];
+  for (const { x, y } of targets) {
+    expect(visited[index(x, y)], `${map.id} unreachable at (${x}, ${y})`).toBe(1);
   }
-
-  const checkReachable = (x: number, y: number) => {
-    const c = Math.floor(x / step);
-    const r = Math.floor(y / step);
-    expect(visited[r * cols + c]).toBe(1);
-  };
-
-  for (const sp of map.playerSpawns) checkReachable(sp.x, sp.y);
-  for (const cr of map.containerSpawns) checkReachable(cr.x, cr.y);
-  for (const st of map.supplyStations) checkReachable(st.x, st.y);
-  for (const z of map.zones) {
-    if (z.kind === 'outbuilding_floor' || z.kind === 'compound_floor') {
-      checkReachable(z.x + z.w * 0.5, z.y + z.h * 0.5);
-    }
+  for (const room of rooms) {
+    const reachable = queue.some((i) => {
+      const x = (i % cols + 0.5) * step;
+      const y = (Math.floor(i / cols) + 0.5) * step;
+      return x > room.x + radius && x < room.x + room.w - radius &&
+             y > room.y + radius && y < room.y + room.h - radius;
+    });
+    expect(reachable, `${map.id} unreachable room at (${room.x}, ${room.y})`).toBe(true);
   }
 }
 
 describe('CHOKEPOINT pure co-op engine', () => {
+  it('uses distinct L- and U-shaped compound footprints and asymmetric outbuildings', () => {
+    const { safehouse, precinct } = MAPS;
+    // Safehouse has a continuous upper bar and only a southwest leg.
+    expect([1170, 1570, 2160].map((x) => isInsideCompound(x, 1250, safehouse))).toEqual([true, true, true]);
+    expect([1170, 1570, 2160].map((x) => isInsideCompound(x, 2025, safehouse))).toEqual([true, false, false]);
+    // The Precinct's open-air courtyard sits between two enclosed wings.
+    expect([1120, 1650, 2190].map((x) => isInsideCompound(x, 1200, precinct))).toEqual([true, true, true]);
+    expect([1120, 1650, 2190].map((x) => isInsideCompound(x, 1850, precinct))).toEqual([true, false, true]);
+
+    const landmarks = (map: MapDef) => map.zones.filter((z) =>
+      z.label && z.label !== 'FRONT WALK' && z.label !== 'FRONT PORCH' && z.label !== 'SALLY PORT' &&
+      (z.kind === 'outbuilding_floor' || z.kind === 'parking_lot' || z.kind === 'sidewalk')
+    );
+    for (const map of [safehouse, precinct]) {
+      const sites = landmarks(map);
+      expect(sites).toHaveLength(4);
+      expect(new Set(sites.map(({ w, h }) => `${w}×${h}`)).size).toBe(sites.length);
+    }
+    expect(landmarks(safehouse).map(({ x, y }) => [x, y]))
+      .not.toEqual(landmarks(precinct).map(({ x, y }) => [x, y]));
+  });
+
   it('enforces all geometry and reachability invariants on Safehouse and Precinct', () => {
     assertMapInvariants(MAPS.safehouse);
     assertMapInvariants(MAPS.precinct);
@@ -307,14 +333,14 @@ describe('CHOKEPOINT pure co-op engine', () => {
     state.phase = 'wave';
     state.enemiesRemainingToSpawn = 0;
 
-    // 1. Wall-blocked LOS: player in west room, Marksman in central foyer separated by divider x=1380 (y:1024..1250)
-    p.x = 1280;
-    p.y = 1120;
+    // 1. Wall-blocked LOS: player in living room, Marksman behind the garage partition
+    p.x = 1640;
+    p.y = 1100;
     state.enemies.push({
       id: 'mk1',
       kind: 'marksman',
-      x: 1520,
-      y: 1120,
+      x: 1950,
+      y: 1100,
       vx: 0,
       vy: 0,
       angle: Math.PI,
@@ -648,32 +674,51 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(p.utilityCount).toBe(1);
   });
 
+  it('breaches the Precinct outer gate before the inner sally port from the south', () => {
+    const state = createGameState({ seed: 89, mapId: 'precinct', players: [{ id: 'p1', name: 'Defender' }] });
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 0;
+    const player = state.players.p1;
+    player.x = 1635;
+    player.y = 1320;
+    const gate = state.barricades.find((b) => b.id === 'courtyard_gate')!;
+    const sally = state.barricades.find((b) => b.id === 'door_s')!;
+    gate.hp = gate.maxHp;
+    sally.hp = sally.maxHp;
+    const { hp, radius, speed } = ENEMY_CONFIGS.brute;
+    state.enemies.push({
+      id: 'south_brute', kind: 'brute', x: 1635, y: 2150,
+      vx: 0, vy: 0, angle: 0, hp, maxHp: hp, radius, speed, attackCooldown: 0, slowTimer: 0,
+    });
+
+    const broken: string[] = [];
+    for (let t = 0; t < 420 && broken.length < 2; t++) {
+      for (const event of stepSimulation(state, { p1: createNeutralInput(t) })) {
+        if (event.type === 'barricade_broken') broken.push(event.barricadeId);
+      }
+    }
+    expect(broken).toEqual([gate.id, sally.id]);
+  });
+
   for (const mapId of ['safehouse', 'precinct'] as MapId[]) {
-    it(`runs 1-, 4-, and 6-player headless bot sims cleanly on ${mapId}`, () => {
+    it(`clears wave one deterministically with 1, 4, and 6 headless bots on ${mapId}`, () => {
       for (const count of [1, 4, 6]) {
         const players = Array.from({ length: count }, (_, i) => ({
           id: `p${i + 1}`,
           name: `Op${i + 1}`,
         }));
-        const state = createGameState({ seed: 2026 + count * 17, mapId, players });
-        const maxTicks = count === 1 ? 2400 : 2800;
-        let wavesCleared = 0;
-        let maxEnemies = 0;
-
-        for (let t = 0; t < maxTicks; t++) {
-          const inputs: Record<string, PlayerInput> = computeBotInputs(state);
-          const evs = stepSimulation(state, inputs);
-          if (state.enemies.length > maxEnemies) maxEnemies = state.enemies.length;
-          if (evs.some((e) => e.type === 'wave_clear')) wavesCleared += 1;
-          if (t % 50 === 0) assertStateHealthy(state);
-          if (wavesCleared >= 1) break;
-        }
-
-        assertStateHealthy(state);
-        expect(maxEnemies).toBeLessThanOrEqual(MAX_ACTIVE_ENEMIES);
-        expect(wavesCleared).toBeGreaterThanOrEqual(1);
-        expect(state.phase).not.toBe('gameover');
+        const run = (checkCollisions: boolean) => {
+          const state = createGameState({ seed: 2026 + count * 17, mapId, players });
+          const maxTicks = count === 1 ? 2400 : 2800;
+          for (let t = 0; t < maxTicks; t++) {
+            const events = stepSimulation(state, computeBotInputs(state));
+            if (checkCollisions) assertStateHealthy(state);
+            if (events.some((e) => e.type === 'wave_clear')) return state;
+          }
+          throw new Error(`${mapId} with ${count} bots did not clear wave one`);
+        };
+        expect(run(true)).toEqual(run(false));
       }
-    });
+    }, 15_000);
   }
 });

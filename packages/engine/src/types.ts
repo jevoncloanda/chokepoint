@@ -251,11 +251,18 @@ export interface Rect {
 export interface ZoneRect extends Rect {
   kind: 'grass' | 'road' | 'sidewalk' | 'compound_floor' | 'outbuilding_floor' | 'parking_lot';
   label?: string;
+  floor?: 'wood' | 'concrete' | 'tile';
+  lampRadius?: number;
+}
+
+export interface MapWall extends Rect {
+  kind?: 'fence';
 }
 
 export interface CoverRect extends Rect {
-  kind: 'car' | 'counter' | 'crate' | 'cruiser';
+  kind: 'car' | 'counter' | 'crate' | 'cruiser' | 'van';
   color?: string;
+  angle?: number;
 }
 
 export interface MapDecal {
@@ -273,7 +280,7 @@ export interface MapDef {
   height: number;
   compoundBounds: Rect;
   zones: ZoneRect[];
-  walls: Rect[];
+  walls: MapWall[];
   lowCover: CoverRect[];
   decals?: MapDecal[];
   doorways: Array<{
