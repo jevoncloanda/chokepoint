@@ -4,6 +4,8 @@ import {
   getMapById,
   isInsideCompound,
   MAX_PLAYERS,
+  NIGHT_TWIST_LABELS,
+  TICK_RATE,
   WEAPONS,
   type GameState,
   type InteractPrompt,
@@ -46,6 +48,11 @@ export class HudView {
   private promptProgress: HTMLElement;
   private squadStrip: HTMLElement;
   private phasePill: HTMLElement;
+  private phaseText: HTMLElement;
+  private twistTag: HTMLElement;
+  private twistBanner: HTMLElement;
+  private lastTwistWave = 0;
+  private announceUntil = 0;
   private readyBtn: HTMLButtonElement;
   private netBadge: HTMLElement;
   private muteBtn: HTMLButtonElement;
@@ -73,7 +80,9 @@ export class HudView {
       <div class="hud-top" data-testid="hud-top">
         <div class="squad-strip" data-testid="squad-strip"></div>
         <div class="phase-group">
-          <div class="phase-pill" data-testid="phase-pill">PREP 0:55</div>
+          <div class="phase-pill" data-testid="phase-pill">
+            <span class="phase-text">PREP 0:55</span><span class="twist-tag" data-testid="night-twist" hidden></span>
+          </div>
           <button type="button" class="hud-btn ready-btn" data-testid="btn-ready">READY 0/1 [F]</button>
         </div>
         <div class="hud-right-tools">
@@ -88,6 +97,7 @@ export class HudView {
         </div>
       </div>
 
+      <div class="night-banner" data-testid="night-banner" role="status" hidden></div>
       <div class="boss-bar-wrap" data-testid="boss-bar" hidden>
         <div class="boss-bar-header">
           <span class="boss-name" data-testid="boss-name">JUGGERNAUT</span>
@@ -117,6 +127,9 @@ export class HudView {
     this.vignetteEl = this.el.querySelector('[data-testid="screen-vignette"]') as HTMLElement;
     this.squadStrip = this.el.querySelector('[data-testid="squad-strip"]') as HTMLElement;
     this.phasePill = this.el.querySelector('[data-testid="phase-pill"]') as HTMLElement;
+    this.phaseText = this.phasePill.querySelector<HTMLElement>('.phase-text')!;
+    this.twistTag = this.phasePill.querySelector<HTMLElement>('.twist-tag')!;
+    this.twistBanner = this.el.querySelector<HTMLElement>('[data-testid="night-banner"]')!;
     this.readyBtn = this.el.querySelector('[data-testid="btn-ready"]') as HTMLButtonElement;
     this.netBadge = this.el.querySelector('[data-testid="hud-net-badge"]') as HTMLElement;
     this.muteBtn = this.el.querySelector('[data-testid="btn-mute"]') as HTMLButtonElement;
@@ -205,6 +218,8 @@ export class HudView {
   hide(): void {
     this.el.hidden = true;
     this.lastSnapshot = null;
+    this.lastTwistWave = 0;
+    this.twistBanner.hidden = true;
   }
 
   update(snap: Snapshot, localPlayerId: string): InteractPrompt | null {
@@ -223,18 +238,28 @@ export class HudView {
       const secs = Math.max(0, Math.ceil(snap.phaseTimer));
       const mm = Math.floor(secs / 60);
       const ss = String(secs % 60).padStart(2, '0');
-      this.phasePill.textContent = `PREP W${snap.wave}/${snap.targetWaves} · ${mm}:${ss}`;
+      this.phaseText.textContent = `PREP W${snap.wave}/${snap.targetWaves} · ${mm}:${ss}`;
       this.phasePill.className = 'phase-pill is-prep';
     } else if (snap.phase === 'wave') {
-      this.phasePill.textContent = `WAVE ${snap.wave}/${snap.targetWaves} · ${snap.enemiesRemaining} LEFT`;
+      this.phaseText.textContent = `WAVE ${snap.wave}/${snap.targetWaves} · ${snap.enemiesRemaining} LEFT`;
       this.phasePill.className = 'phase-pill is-wave';
     } else if (snap.phase === 'victory') {
-      this.phasePill.textContent = `VICTORY · ${snap.targetWaves}W CLEARED`;
+      this.phaseText.textContent = `VICTORY · ${snap.targetWaves}W CLEARED`;
       this.phasePill.className = 'phase-pill is-prep';
     } else {
-      this.phasePill.textContent = `WAVE ${snap.wave} · OVER`;
+      this.phaseText.textContent = `WAVE ${snap.wave} · OVER`;
       this.phasePill.className = 'phase-pill is-wave';
     }
+
+    const twist = snap.phase === 'wave' && snap.nightTwist ? NIGHT_TWIST_LABELS[snap.nightTwist] : '';
+    this.twistTag.hidden = !twist;
+    this.twistTag.textContent = twist;
+    if (twist && snap.wave !== this.lastTwistWave) {
+      this.lastTwistWave = snap.wave;
+      this.announceUntil = snap.tick + 3 * TICK_RATE;
+      this.twistBanner.textContent = twist;
+    }
+    this.twistBanner.hidden = !twist || snap.tick >= this.announceUntil;
 
     // 2. Squad status strip & Ready count
     let localPlayer: PlayerState | undefined;
@@ -248,7 +273,7 @@ export class HudView {
     if (squadChanged) this.squadStrip.replaceChildren();
     for (const p of snap.players) {
       if (p.id === localPlayerId) localPlayer = p;
-      if (p.status === 'alive') {
+      if (p.status === 'alive' && !p.isBot) {
         livingCount += 1;
         if (p.ready && isInsideCompound(p.x, p.y, map)) {
           readyInsideCount += 1;
@@ -263,7 +288,7 @@ export class HudView {
         <span class="sq-bar"><i style="width:${hpPct}%"></i></span>
       `;
       item.querySelector<HTMLElement>('.sq-name')!.textContent =
-        p.name + (p.ready && snap.phase === 'prep' ? ' ✓' : '');
+        p.name + (p.isBot ? ' · AI' : '') + (p.ready && snap.phase === 'prep' ? ' ✓' : '');
       this.squadStrip.appendChild(item);
     }
     this.squadSignature = squadSignature;
@@ -393,6 +418,8 @@ function snapshotToPseudoState(snap: Snapshot): GameState {
   }
   return {
     seed: 0,
+    botCount: 0,
+    nightTwist: snap.nightTwist,
     rngState: 0,
     mapId: snap.mapId,
     mode: snap.mode,

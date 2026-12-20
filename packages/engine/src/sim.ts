@@ -16,6 +16,7 @@ import {
   updateReload,
   usePlayerUtility,
 } from './combat.js';
+import { computeBotInputs } from './bot.js';
 import { processPlayerInteract, updateBarbedWire } from './fortify.js';
 import { applyPlayerLocomotion, playerMoveSpeed } from './movement.js';
 import { processAutoPickups, spawnContainersForPrep } from './loot.js';
@@ -30,6 +31,7 @@ import {
 } from './map.js';
 import { createRng, Rng } from './rng.js';
 import {
+  BARRICADE_COST,
   CheckpointData,
   DT,
   GameMode,
@@ -38,6 +40,9 @@ import {
   MapId,
   MARATHON_MAX_WAVE,
   MAX_PLAYERS,
+  MAX_SQUAD_BOTS,
+  NIGHT_TWIST_LABELS,
+  NightTwist,
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
   PlayerInput,
@@ -55,6 +60,7 @@ export interface CreateGameOptions {
   mode?: GameMode;
   map?: MapDef;
   friendlyFire?: boolean;
+  botCount?: number;
 }
 
 export function createPlayerState(
@@ -127,6 +133,8 @@ export function createGameState(options: CreateGameOptions): GameState {
 
   const state: GameState = {
     seed,
+    botCount: 0,
+    nightTwist: null,
     rngState: rng.getState(),
     mapId,
     mode,
@@ -151,20 +159,56 @@ export function createGameState(options: CreateGameOptions): GameState {
   };
 
   spawnContainersForPrep(state, map);
+  setSquadBots(state, options.botCount ?? 0, map);
   return state;
+}
+
+const BOT_CALLSIGNS = ['Voss', 'Keller', 'Marek'] as const;
+const NIGHT_TWISTS = Object.keys(NIGHT_TWIST_LABELS) as NightTwist[];
+
+export function rollNightTwist(seed: number, wave: number): NightTwist | null {
+  if (wave < 3) return null;
+  // A separate seeded roll keeps loot and combat RNG independent of weather.
+  const rng = createRng(seed ^ Math.imul(wave, 0x9e3779b1));
+  return rng.next() < 0.6 ? rng.pick(NIGHT_TWISTS) : null;
+}
+
+function freeSquadSlot(state: GameState): number {
+  const used = new Set(state.playerOrder.map((id) => state.players[id].colorIndex));
+  for (let i = 0; i < MAX_PLAYERS; i++) if (!used.has(i)) return i;
+  return 0;
+}
+
+export function setSquadBots(state: GameState, count: number, map = getMapById(state.mapId)): void {
+  state.botCount = Number.isFinite(count) ? clamp(Math.trunc(count), 0, MAX_SQUAD_BOTS) : 0;
+  const bots = state.playerOrder.filter((id) => state.players[id].isBot);
+  const capacity = Math.min(state.botCount, MAX_PLAYERS - (state.playerOrder.length - bots.length));
+  for (const id of bots.slice(capacity)) removePlayerFromState(state, id);
+  for (const name of BOT_CALLSIGNS) {
+    if (bots.length >= capacity) break;
+    const id = `bot:${name.toLowerCase()}`;
+    if (state.players[id]) continue;
+    const bot = createPlayerState(id, name, freeSquadSlot(state), map);
+    bot.isBot = true;
+    state.players[id] = bot;
+    state.playerOrder.push(id);
+    bots.push(id);
+  }
 }
 
 export function addPlayerToState(
   state: GameState,
   id: string,
   name: string,
-  map?: MapDef
+  map = getMapById(state.mapId)
 ): PlayerState | null {
   if (state.players[id]) return state.players[id];
-  if (state.playerOrder.length >= MAX_PLAYERS) return null;
-  const resolvedMap = map ?? getMapById(state.mapId);
-  const idx = state.playerOrder.length;
-  const player = createPlayerState(id, name, idx, resolvedMap);
+  if (state.playerOrder.length >= MAX_PLAYERS) {
+    const spareBot = [...state.playerOrder].reverse().find((pid) => state.players[pid].isBot);
+    if (!spareBot) return null;
+    removePlayerFromState(state, spareBot);
+  }
+  const player = createPlayerState(id, name, freeSquadSlot(state), map);
   state.players[id] = player;
   state.playerOrder.push(id);
   return player;
@@ -174,6 +218,16 @@ export function removePlayerFromState(state: GameState, id: string): void {
   if (!state.players[id]) return;
   delete state.players[id];
   state.playerOrder = state.playerOrder.filter((pid) => pid !== id);
+  for (const crate of state.containers) {
+    if (crate.openerId !== id) continue;
+    crate.openerId = null;
+    if (!crate.opened) crate.openProgress = 0;
+  }
+  for (const ally of Object.values(state.players)) {
+    if (ally.reviverId !== id) continue;
+    ally.reviverId = null;
+    ally.reviveProgress = 0;
+  }
 }
 
 function sanitizeFinite(val: number, fallback = 0): number {
@@ -227,6 +281,7 @@ function updateProjectiles(
 
 function startWavePhase(state: GameState, map: MapDef, rng: Rng, events: SimEvent[]): void {
   state.phase = 'wave';
+  state.nightTwist = rollNightTwist(state.seed, state.wave);
   state.phaseTimer = 0;
   const total = computeWaveEnemyTotal(state.wave, state.playerOrder.length);
   const bossKind = getBossKindForWave(state.wave);
@@ -245,6 +300,7 @@ function startWavePhase(state: GameState, map: MapDef, rng: Rng, events: SimEven
     wave: state.wave,
     totalEnemies: total + (bossKind ? 1 : 0),
     bossKind: bossKind ?? undefined,
+    nightTwist: state.nightTwist ?? undefined,
   });
 }
 
@@ -265,6 +321,7 @@ function transitionToNextPrep(
   }
 
   state.wave += 1;
+  state.nightTwist = rollNightTwist(state.seed, state.wave);
   state.phase = 'prep';
   state.phaseTimer = PREP_DURATION_SEC;
   state.enemiesRemainingToSpawn = 0;
@@ -272,6 +329,7 @@ function transitionToNextPrep(
   state.drops = [];
 
   spawnContainersForPrep(state, map);
+  setSquadBots(state, state.botCount, map);
 
   for (let i = 0; i < state.playerOrder.length; i++) {
     const p = state.players[state.playerOrder[i]];
@@ -312,11 +370,13 @@ export function stepSimulation(
   const rng = createRng(state.rngState);
   state.tick += 1;
 
+  const botInputs = state.botCount > 0 ? computeBotInputs(state, resolvedMap, true) : {};
   // 1. Update each player
   for (const pid of state.playerOrder) {
     const p = state.players[pid];
     if (!p) continue;
-    const raw = inputsByPlayer[pid];
+    const botInput = botInputs[pid];
+    const raw = p.isBot ? botInput : inputsByPlayer[pid];
 
     const moveX = raw ? clamp(sanitizeFinite(raw.moveX, 0), -1, 1) : 0;
     const moveY = raw ? clamp(sanitizeFinite(raw.moveY, 0), -1, 1) : 0;
@@ -408,7 +468,17 @@ export function stepSimulation(
     }
 
     processAutoPickups(state, p, events);
-    processPlayerInteract(state, p, interact, justInteract, resolvedMap, DT, rng, events);
+    processPlayerInteract(state, p, interact, justInteract, resolvedMap, DT, rng, events, botInput?.targetId);
+    if (p.isBot && p.status === 'alive' && state.phase === 'prep' && p.salvage >= BARRICADE_COST * 3) {
+      const ally = state.playerOrder.map((id) => state.players[id]).find((player) => !player.isBot &&
+        player.status === 'alive' && player.salvage < BARRICADE_COST && distSq(p.x, p.y, player.x, player.y) < 96 ** 2);
+      if (ally) {
+        const amount = BARRICADE_COST - ally.salvage;
+        p.salvage -= amount;
+        ally.salvage += amount;
+        events.push({ type: 'pickup', playerId: ally.id, kind: 'salvage', label: `+${amount} Shared Salvage`, x: ally.x, y: ally.y });
+      }
+    }
 
     updateReload(p, DT, events);
     if (reload) {
@@ -427,12 +497,15 @@ export function stepSimulation(
   if (state.phase === 'prep') {
     state.phaseTimer = Math.max(0, state.phaseTimer - DT);
 
+    const humans = state.playerOrder.map((id) => state.players[id]).filter((p) => !p.isBot && p.status === 'alive');
+    const humansReady = humans.length > 0 && humans.every((p) => p.ready);
     let livingCount = 0;
     let readyInsideCount = 0;
     for (const pid of state.playerOrder) {
       const p = state.players[pid];
       if (!p || p.status !== 'alive') continue;
       livingCount += 1;
+      if (p.isBot) p.ready = humansReady;
       if (p.ready && isInsideCompound(p.x, p.y, resolvedMap)) {
         readyInsideCount += 1;
       }
@@ -479,6 +552,7 @@ export function stepSimulation(
 export function createSnapshot(state: GameState): Snapshot {
   return {
     tick: state.tick,
+    nightTwist: state.nightTwist,
     mapId: state.mapId,
     mode: state.mode,
     targetWaves: state.targetWaves,
@@ -507,6 +581,8 @@ export function createSnapshot(state: GameState): Snapshot {
 export function serializeCheckpoint(state: GameState): string {
   const data: CheckpointData = {
     version: 1,
+    botCount: state.botCount,
+    nightTwist: state.nightTwist,
     seed: state.seed,
     rngState: state.rngState,
     mapId: state.mapId,
@@ -518,6 +594,7 @@ export function serializeCheckpoint(state: GameState): string {
       .filter((p): p is PlayerState => Boolean(p))
       .map((p) => ({
         id: p.id,
+        isBot: p.isBot,
         name: p.name,
         colorIndex: p.colorIndex,
         primary: p.primary ? { ...p.primary } : null,
@@ -536,7 +613,8 @@ export function serializeCheckpoint(state: GameState): string {
 
 export function restoreCheckpoint(
   raw: string | CheckpointData,
-  map?: MapDef
+  map?: MapDef,
+  humans?: CreateGameOptions['players'],
 ): GameState {
   const data: CheckpointData = typeof raw === 'string' ? (JSON.parse(raw) as CheckpointData) : raw;
   if (!data || data.version !== 1 || !Array.isArray(data.players) || data.players.length === 0) {
@@ -547,25 +625,42 @@ export function restoreCheckpoint(
   const mode: GameMode = data.mode === 'marathon' ? 'marathon' : 'standard';
   const resolvedMap = map ?? getMapById(mapId);
 
-  const state = createGameState({
-    seed: data.seed,
-    mapId,
-    mode,
-    players: data.players.map((p) => ({ id: p.id, name: p.name })),
-    map: resolvedMap,
-  });
+  const savedHumans = data.players.filter((p) => !p.isBot);
+  const roster = humans ?? savedHumans;
+  const rosterIds = new Set(roster.map((p) => p.id));
+  const unclaimed = savedHumans.filter((p) => !rosterIds.has(p.id));
+  const equipment = roster.map((p) => ({
+    ...p, saved: savedHumans.find((entry) => entry.id === p.id) ?? unclaimed.shift(),
+  }));
+  const state = createGameState({ seed: data.seed, mapId, mode, players: roster, map: resolvedMap });
+  const savedBots = data.players.filter((p) => p.isBot);
+  setSquadBots(state, data.botCount ?? savedBots.length, resolvedMap);
 
   state.rngState = data.rngState >>> 0;
   state.wave = Math.max(1, Math.floor(data.wave));
+  const savedTwist = data.nightTwist;
+  state.nightTwist = savedTwist === null || (savedTwist && NIGHT_TWISTS.includes(savedTwist))
+    ? savedTwist : rollNightTwist(state.seed, state.wave);
   state.totalKills = Math.max(0, Math.floor(data.totalKills));
   state.phase = 'prep';
   state.phaseTimer = PREP_DURATION_SEC;
 
-  for (let i = 0; i < data.players.length; i++) {
-    const saved = data.players[i];
-    const p = state.players[saved.id];
-    if (!p) continue;
-    p.colorIndex = saved.colorIndex;
+  const loadouts = new Map([
+    ...equipment.map(({ id, saved }) => [id, saved] as const),
+    ...savedBots.map((saved) => [saved.id, saved] as const),
+  ]);
+  const usedColors = new Set<number>();
+  for (const id of state.playerOrder) {
+    const p = state.players[id];
+    const saved = loadouts.get(id);
+    const color = saved?.colorIndex ?? -1;
+    if (Number.isInteger(color) && color >= 0 && color < MAX_PLAYERS && !usedColors.has(color)) {
+      usedColors.add(color);
+      p.colorIndex = color;
+    } else {
+      p.colorIndex = -1;
+    }
+    if (!saved) continue;
     p.primary = saved.primary ? { ...saved.primary } : null;
     p.sidearm = { ...saved.sidearm };
     p.activeSlot = p.primary ? 'primary' : 'sidearm';
@@ -576,6 +671,10 @@ export function restoreCheckpoint(
     p.kills = Math.max(0, saved.kills);
     p.hp = PLAYER_MAX_HP;
     p.status = 'alive';
+  }
+
+  for (const id of state.playerOrder) {
+    if (state.players[id].colorIndex < 0) state.players[id].colorIndex = freeSquadSlot(state);
   }
 
   for (const sb of data.barricades) {

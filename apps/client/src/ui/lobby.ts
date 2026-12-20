@@ -1,19 +1,39 @@
-import { MAX_PLAYERS, type GameMode, type MapId } from '@chokepoint/engine';
+import { MAX_PLAYERS, MAX_SQUAD_BOTS, type GameMode, type MapId } from '@chokepoint/engine';
 import { getSavedCheckpointSummary, type LobbyUpdate } from '../net/transport';
 
 export interface LobbyCallbacks {
-  onPlaySolo: (name: string, mapId: MapId, gameMode: GameMode, resumeCheckpoint: boolean) => void;
+  onPlaySolo: (name: string, mapId: MapId, gameMode: GameMode, resumeCheckpoint: boolean, botCount: number) => void;
   onHostGame: (
     name: string,
     password: string,
     mapId: MapId,
     gameMode: GameMode,
-    resumeCheckpoint: boolean
+    resumeCheckpoint: boolean,
+    botCount: number,
   ) => void;
   onJoinGame: (name: string, roomCode: string, password: string) => void;
-  onRoomConfigChange: (mapId: MapId, gameMode: GameMode) => void;
+  onRoomConfigChange: (mapId: MapId, gameMode: GameMode, botCount?: number) => void;
   onStartHostedMatch: () => void;
   onCancelLobby: () => void;
+}
+
+const BOT_SETTING = 'chokepoint_ai_squad';
+
+function loadBotCount(): number {
+  try {
+    const count = Number(localStorage.getItem(BOT_SETTING));
+    return Number.isInteger(count) && count >= 0 && count <= MAX_SQUAD_BOTS ? count : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function squadSelector(testId: string): string {
+  return `<label class="ai-squad-select">AI SQUAD
+    <select data-testid="${testId}">
+      ${Array.from({ length: MAX_SQUAD_BOTS + 1 }, (_, count) => `<option value="${count}">${count}</option>`).join('')}
+    </select>
+  </label>`;
 }
 
 /**
@@ -23,6 +43,8 @@ export interface LobbyCallbacks {
  */
 export class LobbyView {
   readonly el: HTMLElement;
+  private botSelect: HTMLSelectElement;
+  private hostBotSelect: HTMLSelectElement;
   private nameInput: HTMLInputElement;
   private roomInput: HTMLInputElement;
   private passwordInput: HTMLInputElement;
@@ -72,6 +94,7 @@ export class LobbyView {
               <button type="button" class="seg-btn is-active" data-testid="mode-standard" data-mode="standard">STANDARD 10W</button>
               <button type="button" class="seg-btn" data-testid="mode-marathon" data-mode="marathon">MARATHON 15W</button>
             </div>
+            ${squadSelector('ai-squad')}
           </div>
           <div class="callsign-wrap">
             <label for="cp-callsign">CALLSIGN</label>
@@ -131,6 +154,7 @@ export class LobbyView {
               <button type="button" class="seg-btn is-active" data-host-mode="standard">STANDARD 10W</button>
               <button type="button" class="seg-btn" data-host-mode="marathon">MARATHON 15W</button>
             </div>
+            ${squadSelector('host-ai-squad')}
           </div>
           <div class="waiting-status" data-testid="waiting-status">Connecting...</div>
           <div class="member-chips" data-testid="member-list"></div>
@@ -169,6 +193,15 @@ export class LobbyView {
       return val;
     };
 
+    this.botSelect = this.el.querySelector<HTMLSelectElement>('[data-testid="ai-squad"]')!;
+    this.hostBotSelect = this.el.querySelector<HTMLSelectElement>('[data-testid="host-ai-squad"]')!;
+    this.botSelect.value = this.hostBotSelect.value = String(loadBotCount());
+    this.botSelect.addEventListener('change', () => this.saveBotCount(this.botSelect.value));
+    this.hostBotSelect.addEventListener('change', () => {
+      this.saveBotCount(this.hostBotSelect.value);
+      this.callbacks.onRoomConfigChange(this.selectedMap, this.selectedMode, Number(this.hostBotSelect.value));
+    });
+
     // Map & Mode segmented selectors (header + host staging room)
     this.el.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -194,16 +227,16 @@ export class LobbyView {
     });
 
     this.el.querySelector('[data-testid="btn-solo"]')?.addEventListener('click', () => {
-      callbacks.onPlaySolo(getName(), this.selectedMap, this.selectedMode, false);
+      callbacks.onPlaySolo(getName(), this.selectedMap, this.selectedMode, false, Number(this.botSelect.value));
     });
     this.resumeBtn.addEventListener('click', () => {
-      callbacks.onPlaySolo(getName(), this.selectedMap, this.selectedMode, true);
+      callbacks.onPlaySolo(getName(), this.selectedMap, this.selectedMode, true, Number(this.botSelect.value));
     });
     this.el.querySelector('[data-testid="btn-host"]')?.addEventListener('click', () => {
-      callbacks.onHostGame(getName(), this.passwordInput.value, this.selectedMap, this.selectedMode, false);
+      callbacks.onHostGame(getName(), this.passwordInput.value, this.selectedMap, this.selectedMode, false, Number(this.botSelect.value));
     });
     this.hostResumeBtn.addEventListener('click', () => {
-      callbacks.onHostGame(getName(), this.passwordInput.value, this.selectedMap, this.selectedMode, true);
+      callbacks.onHostGame(getName(), this.passwordInput.value, this.selectedMap, this.selectedMode, true, Number(this.botSelect.value));
     });
     this.el.querySelector('[data-testid="btn-join"]')?.addEventListener('click', () => {
       const code = this.roomInput.value.trim().toUpperCase();
@@ -247,6 +280,11 @@ export class LobbyView {
           btn.title = `Loading sprites ${done}/${total}`;
         }
       });
+  }
+
+  private saveBotCount(value: string): void {
+    this.botSelect.value = this.hostBotSelect.value = value;
+    try { localStorage.setItem(BOT_SETTING, value); } catch { /* Storage is optional. */ }
   }
 
   private setSelection(mapId: MapId, gameMode: GameMode): void {
@@ -318,7 +356,9 @@ export class LobbyView {
     const mapLabel = activeMap === 'precinct' ? 'PRECINCT' : 'SAFEHOUSE';
     const modeLabel = activeMode === 'marathon' ? 'MARATHON 15W' : 'STANDARD 10W';
     this.waitingConfigBadges.innerHTML = `<span class="cfg-pill">${mapLabel}</span><span class="cfg-pill">${modeLabel}</span>`;
-    this.memberCountBadge.textContent = `${update.members.length}/${MAX_PLAYERS} READY`;
+    if (update.mode === 'host' && update.botCount !== undefined) this.hostBotSelect.value = String(update.botCount);
+    const bots = Math.min(update.botCount ?? 0, MAX_PLAYERS - update.members.length);
+    this.memberCountBadge.textContent = `${update.members.length}/${MAX_PLAYERS} READY${bots ? ` · ${bots} AI` : ''}`;
 
     this.memberList.innerHTML = '';
     for (const m of update.members) {

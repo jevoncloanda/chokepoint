@@ -30,7 +30,8 @@ function distToRect(px: number, py: number, rx: number, ry: number, rw: number, 
 export function findBestInteractPrompt(
   state: GameState,
   player: PlayerState,
-  map: MapDef
+  map: MapDef,
+  targetId?: string,
 ): InteractPrompt | null {
   if (player.status !== 'alive') return null;
 
@@ -38,7 +39,7 @@ export function findBestInteractPrompt(
   let bestDowned: PlayerState | null = null;
   let bestDownedDist = INTERACT_RADIUS + 8;
   for (const pid of state.playerOrder) {
-    if (pid === player.id) continue;
+    if (pid === player.id || (targetId && targetId !== pid)) continue;
     const ally = state.players[pid];
     if (!ally || ally.status !== 'downed') continue;
     const d = dist(player.x, player.y, ally.x, ally.y);
@@ -62,6 +63,7 @@ export function findBestInteractPrompt(
   let bestContainerLabel = '';
   let bestContainerProgress = 0;
   for (const c of state.containers) {
+    if (targetId && targetId !== c.id) continue;
     if (c.opened) continue;
     const d = dist(player.x, player.y, c.x, c.y);
     if (d < bestContainerDist) {
@@ -84,6 +86,7 @@ export function findBestInteractPrompt(
   let bestDropDist = INTERACT_RADIUS;
   let bestDropPrompt: InteractPrompt | null = null;
   for (const drop of state.drops) {
+    if (targetId && targetId !== drop.id) continue;
     if (drop.kind !== 'weapon' && drop.kind !== 'utility') continue;
     const d = dist(player.x, player.y, drop.x, drop.y);
     if (d < bestDropDist) {
@@ -122,6 +125,7 @@ export function findBestInteractPrompt(
   let bestBarricadeDist = INTERACT_RADIUS + 18;
   let bestBarricadePrompt: InteractPrompt | null = null;
   for (const b of state.barricades) {
+    if (targetId && targetId !== b.id) continue;
     if (b.hp >= b.maxHp) continue;
     const d = distToRect(player.x, player.y, b.x, b.y, b.w, b.h);
     if (d < bestBarricadeDist) {
@@ -141,6 +145,7 @@ export function findBestInteractPrompt(
   let bestTrapDist = INTERACT_RADIUS;
   let bestTrapPrompt: InteractPrompt | null = null;
   for (const tr of state.traps) {
+    if (targetId && targetId !== tr.id) continue;
     if (tr.built) continue;
     const d = dist(player.x, player.y, tr.x, tr.y);
     if (d < bestTrapDist) {
@@ -160,6 +165,7 @@ export function findBestInteractPrompt(
   let bestBenchDist = INTERACT_RADIUS;
   let bestBenchPrompt: InteractPrompt | null = null;
   for (const st of map.supplyStations) {
+    if (targetId && targetId !== st.id) continue;
     const d = dist(player.x, player.y, st.x, st.y);
     if (d < bestBenchDist) {
       const canBuy =
@@ -191,9 +197,11 @@ export function processPlayerInteract(
   map: MapDef,
   dt: number,
   rng: Rng,
-  events: SimEvent[]
+  events: SimEvent[],
+  targetId?: string,
 ): void {
-  if (player.status !== 'alive' || !holdingInteract) {
+  if (player.status !== 'alive' || !holdingInteract ||
+      (targetId && player.interactTargetId && targetId !== player.interactTargetId)) {
     // Release any active container/revive progress held by this player
     if (player.interactTargetKind === 'container' && player.interactTargetId) {
       const c = state.containers.find((it) => it.id === player.interactTargetId);
@@ -214,7 +222,7 @@ export function processPlayerInteract(
     return;
   }
 
-  const prompt = findBestInteractPrompt(state, player, map);
+  const prompt = findBestInteractPrompt(state, player, map, targetId);
   if (!prompt) {
     player.interactProgress = 0;
     player.interactTargetId = null;

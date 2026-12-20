@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addPlayerToState,
   applyDamageToPlayer,
   BARRICADE_COST,
   circleIntersectsRect,
@@ -9,6 +10,7 @@ import {
   ENEMY_SPAWN_PLAYER_CLEARANCE,
   createGameState,
   createRng,
+  createSnapshot,
   createNeutralInput,
   createWeaponSlot,
   DEFAULT_MAP,
@@ -25,6 +27,7 @@ import {
   PRIMARY_WEAPONS,
   spawnSpecificEnemy,
   restoreCheckpoint,
+  rollNightTwist,
   serializeCheckpoint,
   STANDARD_MAX_WAVE,
   stepSimulation,
@@ -800,6 +803,122 @@ describe('CHOKEPOINT pure co-op engine', () => {
     }
     expect(broken).toEqual([gate.id, sally.id]);
   });
+
+  it('adds zero to three bot squadmates in solo and co-op and makes room for late humans', () => {
+    for (const count of [1, 2, 3, 4, 5, 6]) {
+      const players = Array.from({ length: count }, (_, i) => ({ id: `p${i}`, name: `Operator ${i}` }));
+      for (const botCount of [0, 1, 2, 3]) {
+        const state = createGameState({ seed: 12, players, botCount });
+        const live = createSnapshot(state).players;
+        expect(live.filter((p) => p.isBot)).toHaveLength(Math.min(botCount, 6 - count));
+        expect(live.filter((p) => !p.isBot)).toHaveLength(count);
+        expect(new Set(live.map((p) => p.colorIndex)).size).toBe(live.length);
+      }
+    }
+
+    const players = Array.from({ length: 3 }, (_, i) => ({ id: `p${i}`, name: `Operator ${i}` }));
+    const state = createGameState({ seed: 12, players, botCount: 3 });
+    state.players['bot:voss'].salvage = 46;
+    expect(restoreCheckpoint(serializeCheckpoint(state)).players['bot:voss'].colorIndex)
+      .toBe(state.players['bot:voss'].colorIndex);
+    expect(addPlayerToState(state, 'late-peer', 'Reinforcement')?.isBot).toBeUndefined();
+    expect(state.playerOrder).toHaveLength(6);
+    expect(state.players['late-peer']).toBeDefined();
+    expect(state.playerOrder.filter((id) => state.players[id].isBot)).toHaveLength(2);
+    expect(new Set(state.playerOrder.map((id) => state.players[id].colorIndex)).size).toBe(6);
+
+    const solo = restoreCheckpoint(serializeCheckpoint(state), undefined, [{ id: 'solo', name: 'Solo' }]);
+    expect(solo.botCount).toBe(3);
+    expect(solo.playerOrder.filter((id) => !solo.players[id].isBot)).toEqual(['solo']);
+    expect(solo.players['bot:voss'].salvage).toBe(46);
+    expect(solo.playerOrder.filter((id) => solo.players[id].isBot)).toHaveLength(3);
+  });
+
+  it('squadmates claim separate loot, equip a primary, repair and board doors, and rally on Ready', () => {
+    for (const map of Object.values(MAPS)) {
+      const state = createGameState({ seed: 142, mapId: map.id, botCount: 3, players: [{ id: 'p', name: 'Lead' }] });
+      const signals: SimEvent[] = [];
+      const damaged = state.barricades.find((b) => b.id === 'door_n')!;
+      damaged.hp = 30;
+      const bots = Object.values(state.players).filter((p) => p.isBot);
+      for (let t = 0; t < 780; t++) signals.push(...stepSimulation(state, {}));
+      expect(signals.filter((e) => e.type === 'container_opened').length, map.id).toBeGreaterThanOrEqual(2);
+      expect(bots.some((bot) => bot.primary), map.id).toBe(true);
+      expect(damaged.hp, map.id).toBe(damaged.maxHp);
+      expect(state.barricades.some((b) => b !== damaged && b.hp > 0), map.id).toBe(true);
+
+      const outside = map.containerSpawns.find((crate) => crate.id === 'crate_yard_n')!;
+      Object.assign(bots[0], { x: outside.x, y: outside.y });
+      state.phaseTimer = 10;
+      expect(computeBotInputs(state, map, true)[bots[0].id].dash, map.id).toBe(true);
+      const ready = createNeutralInput(state.tick);
+      ready.ready = true;
+      stepSimulation(state, { p: ready });
+      expect(bots.every((bot) => bot.ready), map.id).toBe(true);
+      for (let t = 0; t < 250 && state.phase === 'prep'; t++) stepSimulation(state, {});
+      expect(state.phase, map.id).toBe('wave');
+      expect(bots.every((bot) => isInsideCompound(bot.x, bot.y, map)), map.id).toBe(true);
+    }
+  });
+
+  it('squadmates prioritize and safely revive a downed human', () => {
+    const state = createGameState({ seed: 20, players: [{ id: 'p', name: 'Lead' }], botCount: 2 });
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 1;
+    state.spawnTimer = 30;
+    const human = state.players.p;
+    applyDamageToPlayer(human, human.hp + 1, []);
+    const voss = state.players['bot:voss'];
+    voss.x = human.x + 50;
+    voss.y = human.y;
+    const keller = state.players['bot:keller'];
+    keller.x = voss.x + 20;
+    keller.y = human.y;
+    applyDamageToPlayer(keller, keller.hp + 1, []);
+    const events: SimEvent[] = [];
+    for (let t = 0; t < 80; t++) events.push(...stepSimulation(state, {}));
+    expect(events.find((e) => e.type === 'player_revived')).toMatchObject({ playerId: human.id, reviverId: voss.id });
+    expect(human.status).toBe('alive');
+  });
+
+  it('rolls all three night twists deterministically and preserves the next siege in checkpoints', () => {
+    const kinds = ['power_outage', 'heavy_fog', 'storm_rain'] as const;
+    const seeds = Array.from({ length: 80 }, (_, i) => i + 1);
+    for (const seed of seeds) {
+      expect([1, 2].map((wave) => rollNightTwist(seed, wave))).toEqual([null, null]);
+    }
+    expect(seeds.some((seed) => rollNightTwist(seed, 3) === null)).toBe(true);
+    for (const kind of kinds) {
+      const seed = seeds.find((value) => rollNightTwist(value, 3) === kind)!;
+      const state = createGameState({ seed, players: [{ id: 'p', name: 'Lead' }] });
+      state.wave = 3;
+      const ready = createNeutralInput(1);
+      ready.ready = true;
+      expect(stepSimulation(state, { p: ready })).toContainEqual(expect.objectContaining({ type: 'wave_start', nightTwist: kind }));
+      expect(createSnapshot(state).nightTwist).toBe(kind);
+      const restored = restoreCheckpoint(serializeCheckpoint(state));
+      expect([restored.phase, restored.wave, restored.nightTwist]).toEqual(['prep', 3, kind]);
+      expect(stepSimulation(restored, { p: ready })).toContainEqual(expect.objectContaining({ type: 'wave_start', nightTwist: kind }));
+    }
+  });
+
+  for (const mapId of ['safehouse', 'precinct'] as const) {
+    it(`clears waves one through three with a mixed human and AI roster on ${mapId}`, () => {
+      const humans = [{ id: 'lead', name: 'Lead' }, { id: 'peer', name: 'Peer' }];
+      const run = (humanCount: number, validate: boolean) => {
+        const state = createGameState({ seed: 142, mapId, botCount: 2, players: humans.slice(0, humanCount) });
+        for (let tick = 0; tick < 8100; tick++) {
+          const { lead, peer } = computeBotInputs(state);
+          const events = stepSimulation(state, { lead, peer });
+          if (validate) assertStateHealthy(state);
+          if (state.phase === 'gameover') throw new Error(`Lost wave ${state.wave} on ${mapId} at tick ${tick}`);
+          if (events.some((e) => e.type === 'wave_clear' && e.wave === 3)) return state;
+        }
+        throw new Error(`Did not clear wave ${state.wave} on ${mapId}, ${state.enemies.length} enemies remained`);
+      };
+      for (const humanCount of [1, 2]) expect(run(humanCount, true)).toEqual(run(humanCount, false));
+    }, 35_000);
+  }
 
   for (const mapId of ['safehouse', 'precinct'] as MapId[]) {
     it(`clears wave one deterministically with 1, 4, and 6 headless bots on ${mapId}`, () => {

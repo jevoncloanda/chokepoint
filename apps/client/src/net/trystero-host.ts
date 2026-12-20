@@ -5,9 +5,11 @@ import {
   DT,
   getMapById,
   MAX_PLAYERS,
+  MAX_SQUAD_BOTS,
   removePlayerFromState,
   restoreCheckpoint,
   serializeCheckpoint,
+  setSquadBots,
   stepSimulation,
   type GameMode,
   type GameState,
@@ -42,6 +44,7 @@ export class TrysteroHostTransport implements NetTransport {
   private roomCode = '';
   private mapId: MapId = 'safehouse';
   private gameMode: GameMode = 'standard';
+  private botCount = 0;
   private members = new Map<string, LobbyMember>();
   private state: GameState | null = null;
   private lastBroadcast: Snapshot | null = null;
@@ -65,12 +68,14 @@ export class TrysteroHostTransport implements NetTransport {
     this.resumeCheckpointJson = options.resumeCheckpointJson ?? null;
     this.mapId = options.mapId ?? 'safehouse';
     this.gameMode = options.gameMode ?? 'standard';
+    this.botCount = options.botCount ?? 0;
 
     if (this.resumeCheckpointJson) {
       try {
-        const parsed = JSON.parse(this.resumeCheckpointJson) as { mapId?: MapId; mode?: GameMode };
+        const parsed = JSON.parse(this.resumeCheckpointJson) as { mapId?: MapId; mode?: GameMode; botCount?: number };
         if (parsed.mapId === 'precinct' || parsed.mapId === 'safehouse') this.mapId = parsed.mapId;
         if (parsed.mode === 'marathon' || parsed.mode === 'standard') this.gameMode = parsed.mode;
+        this.botCount = Number.isInteger(parsed.botCount) ? Math.max(0, Math.min(MAX_SQUAD_BOTS, parsed.botCount!)) : 0;
       } catch {
         // ignore invalid checkpoint preview
       }
@@ -153,6 +158,7 @@ export class TrysteroHostTransport implements NetTransport {
       delete this.inputsByPlayer[peerId];
       if (this.state) {
         removePlayerFromState(this.state, peerId);
+        if (this.state.phase === 'prep') setSquadBots(this.state, this.botCount);
       }
       this.broadcastLobby(`Room ${this.roomCode} · ${this.members.size}/${MAX_PLAYERS} connected`);
     });
@@ -160,10 +166,11 @@ export class TrysteroHostTransport implements NetTransport {
     this.broadcastLobby(`Room ${this.roomCode} ready — share link or Start Match`);
   }
 
-  setRoomConfig(mapId: MapId, gameMode: GameMode): void {
+  setRoomConfig(mapId: MapId, gameMode: GameMode, botCount = this.botCount): void {
     if (this.started) return;
     this.mapId = mapId;
     this.gameMode = gameMode;
+    this.botCount = botCount;
     this.broadcastLobby(`Room ${this.roomCode} · ${this.members.size}/${MAX_PLAYERS} connected`);
   }
 
@@ -174,23 +181,8 @@ export class TrysteroHostTransport implements NetTransport {
     const memberList = Array.from(this.members.values());
     if (this.resumeCheckpointJson) {
       try {
-        const restored = restoreCheckpoint(this.resumeCheckpointJson);
-        for (let i = 0; i < memberList.length; i++) {
-          const m = memberList[i];
-          if (!restored.players[m.id]) {
-            const existingKey = restored.playerOrder[i];
-            if (existingKey && !this.members.has(existingKey)) {
-              const p = restored.players[existingKey];
-              delete restored.players[existingKey];
-              p.id = m.id;
-              p.name = m.name;
-              restored.players[m.id] = p;
-              restored.playerOrder[i] = m.id;
-            } else {
-              addPlayerToState(restored, m.id, m.name, getMapById(restored.mapId));
-            }
-          }
-        }
+        const restored = restoreCheckpoint(this.resumeCheckpointJson, undefined, memberList);
+        setSquadBots(restored, this.botCount);
         this.state = restored;
         this.mapId = restored.mapId;
         this.gameMode = restored.mode;
@@ -199,6 +191,7 @@ export class TrysteroHostTransport implements NetTransport {
           seed: (Date.now() & 0xffffffff) >>> 0,
           mapId: this.mapId,
           mode: this.gameMode,
+          botCount: this.botCount,
           players: memberList.map((m) => ({ id: m.id, name: m.name })),
         });
       }
@@ -207,6 +200,7 @@ export class TrysteroHostTransport implements NetTransport {
         seed: (Date.now() & 0xffffffff) >>> 0,
         mapId: this.mapId,
         mode: this.gameMode,
+        botCount: this.botCount,
         players: memberList.map((m) => ({ id: m.id, name: m.name })),
       });
     }
@@ -287,6 +281,7 @@ export class TrysteroHostTransport implements NetTransport {
       started: this.started,
       mapId: this.mapId,
       gameMode: this.gameMode,
+      botCount: this.botCount,
       pingMs: 0,
       statusText,
     };

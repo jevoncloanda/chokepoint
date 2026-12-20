@@ -17,6 +17,7 @@ import { ActorPainter, SQUAD_COLORS } from './actors';
 import { DecalPool } from './decals';
 import type { SnapshotInterpolator } from './interp';
 import { CHUNK_BLEED, CHUNK_SIZE, MapChunkCache } from './map-chunks';
+import { drawNightWeather } from './night-weather';
 
 /** Per-shot local screen shake (screen px) by weapon; total trauma is capped. */
 const SHAKE_BY_WEAPON: Record<WeaponId, number> = {
@@ -119,6 +120,7 @@ export class CutawayRenderer {
 
   // Smooth Day-Prep <-> Night-Siege lighting transition & lamp damage flicker
   private currentDarkness = 0;
+  private outageSince = -1;
   private lampFlickerTimer = 0;
   private cursorScreenX = 0;
   private cursorScreenY = 0;
@@ -608,6 +610,14 @@ export class CutawayRenderer {
         nowMs,
         dtSec
       );
+
+      if (snap.phase === 'wave' && snap.nightTwist && snap.nightTwist !== 'power_outage') {
+        const local = snap.players.find((p) => p.id === localPlayerId);
+        const pos = local && interpolator.getInterpolatedPlayerPos(local, localPlayerId, alpha);
+        const screen = pos ? this.worldToScreen(pos.x, pos.y) : null;
+        drawNightWeather(ctx, snap.nightTwist, this.map, viewportW, viewportH, screenX, screenY, this.zoom,
+          screen?.x ?? viewportW / 2, screen?.y ?? viewportH / 2, nowMs);
+      }
 
       // 3. Above-darkness world overlays (always 100% readable in Night Siege)
       ctx.save();
@@ -1320,8 +1330,16 @@ export class CutawayRenderer {
     const lctx = this.lightCtx;
     if (!lctx) return;
 
+    const outage = snap.phase === 'wave' && snap.nightTwist === 'power_outage';
+    if (!outage) this.outageSince = -1;
+    else if (this.outageSince < 0) this.outageSince = nowMs;
+    const outageAge = nowMs - this.outageSince;
+    const lampPower = outage
+      ? (outageAge < 280 && Math.floor(outageAge / 45) % 2 === 0 ? 0.32 * (1 - outageAge / 280) : 0)
+      : 1;
+
     const targetDarkness =
-      snap.phase === 'prep'
+      outage ? 0.86 : snap.phase === 'prep'
         ? 0.3
         : hasBoss || snap.wave >= 4
           ? 0.8
@@ -1381,10 +1399,10 @@ export class CutawayRenderer {
       ? 0.84 + 0.16 * Math.sin(nowMs * 0.043) * Math.cos(nowMs * 0.019)
       : 0.97 + 0.03 * Math.sin(nowMs * 0.004);
 
-    for (let i = 0; i < lamps.length; i++) {
+    for (let i = 0; lampPower > 0 && i < lamps.length; i++) {
       const lamp = lamps[i];
       const f = i === 1 ? flickerWave : 0.92 + 0.08 * flickerWave;
-      cutoutCircle(lamp.x, lamp.y, lamp.r * f, 0.82 * f);
+      cutoutCircle(lamp.x, lamp.y, lamp.r * f, 0.82 * f * lampPower);
     }
 
     // Living players: tight personal ambient halo (~112) + manual-aim flashlight cone (~390 reach, 55 deg)
@@ -1394,7 +1412,7 @@ export class CutawayRenderer {
       const pos = interpolator.getInterpolatedPlayerPos(p, localPlayerId, alpha);
       const aim = p.id === localPlayerId ? localAimAngle : interpolator.getInterpolatedPlayerAim(p);
 
-      cutoutCircle(pos.x, pos.y, 112, 0.92);
+      if (!outage) cutoutCircle(pos.x, pos.y, 112, 0.92);
 
       const sp = this.worldToScreen(pos.x, pos.y, viewportW, viewportH);
       const sx = sp.x + this.shakeX;
@@ -1433,7 +1451,7 @@ export class CutawayRenderer {
     ctx.drawImage(this.lightCanvas, 0, 0, viewportW, viewportH);
 
     // Subtle warm tungsten amber tint over compound lamp pools
-    const tintStrength = Math.min(0.11, this.currentDarkness * 0.14) * flickerWave;
+    const tintStrength = Math.min(0.11, this.currentDarkness * 0.14) * flickerWave * lampPower;
     if (tintStrength > 0.01) {
       for (const lamp of lamps) {
         const sp = this.worldToScreen(lamp.x, lamp.y, viewportW, viewportH);

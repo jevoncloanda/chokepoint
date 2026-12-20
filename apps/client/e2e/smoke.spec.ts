@@ -7,6 +7,9 @@ interface DebugSnap {
   wave: number;
   players: Array<{
     id: string;
+    isBot?: true;
+    name: string;
+    status: string;
     x: number;
     y: number;
     ready: boolean;
@@ -558,3 +561,76 @@ for (const dpr of [2, 3]) {
     });
   });
 }
+
+test('AI SQUAD persists and deploys two living squadmates in Solo', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  const select = page.getByTestId('ai-squad');
+  await select.selectOption('2');
+  await page.reload();
+  await expect(select).toHaveValue('2');
+
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 }, { width: 844, height: 390 }]) {
+    await page.setViewportSize(viewport);
+    await assertNoOverflow(page);
+    for (const id of ['ai-squad', 'btn-solo', 'btn-host', 'btn-join']) {
+      const box = (await page.getByTestId(id).boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1);
+    }
+  }
+
+  await expect(page.getByTestId('btn-solo')).not.toHaveClass(/is-loading/);
+  await page.getByTestId('btn-solo').click();
+  await expect.poll(async () => {
+    const living = (await getSnap(page))?.players.filter((player) => player.status === 'alive') ?? [];
+    return { humans: living.filter((player) => !player.isBot).length,
+      bots: living.filter((player) => player.isBot).map((player) => player.name) };
+  }).toEqual({ humans: 1, bots: ['Voss', 'Keller'] });
+  await expect(page.getByTestId('squad-strip').locator('.squad-pill')).toHaveCount(3);
+  await expect(page.getByTestId('squad-strip')).toContainText('Voss · AI');
+  await expect(page.getByTestId('squad-strip')).toContainText('Keller · AI');
+  await assertNoOverflow(page);
+  expect(errors).toEqual([]);
+});
+
+test('Wave 3 checkpoints restore all night twists with readable DPR 2 lighting', async ({ browser, baseURL }) => {
+  const { createGameState, rollNightTwist, serializeCheckpoint } = await import('../../../packages/engine/dist/index.js');
+  const context = await browser.newContext({ baseURL, viewport: { width: 844, height: 390 }, deviceScaleFactor: 2, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto('/');
+    for (const [kind, label] of [
+      ['power_outage', 'POWER OUTAGE'], ['heavy_fog', 'HEAVY FOG'], ['storm_rain', 'STORM RAIN'],
+    ]) {
+      const seed = Array.from({ length: 80 }, (_, i) => i + 1).find((value) => rollNightTwist(value, 3) === kind)!;
+      const state = createGameState({ seed, players: [{ id: 'lead', name: 'Lead' }] });
+      state.wave = 3;
+      state.nightTwist = rollNightTwist(seed, 3);
+      await page.evaluate((checkpoint) => localStorage.setItem('chokepoint_wave_checkpoint_v1', checkpoint),
+        serializeCheckpoint(state));
+      await page.reload();
+      await page.getByTestId('btn-resume-solo').click();
+      await expect(page.getByTestId('phase-pill')).toContainText('PREP W3');
+      await page.getByTestId('btn-ready').click();
+      await expect(page.getByTestId('night-twist')).toHaveText(label);
+      await expect(page.getByTestId('night-banner')).toBeVisible();
+      const match = (await getSnap(page))!;
+      const north = match.barricades.find((b) => b.id === 'door_n')!;
+      await walkToward(page, north.x + north.w / 2, north.y - 70, 24);
+      expect((await getSnap(page))!.players[0].y).toBeLessThan(north.y - 24);
+      await assertPaintedFrame(page, 2, true);
+      await assertHudNoOverlap(page);
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

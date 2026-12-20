@@ -1,6 +1,7 @@
 export const TICK_RATE = 20;
 export const DT = 1 / TICK_RATE;
 export const MAX_PLAYERS = 6;
+export const MAX_SQUAD_BOTS = 3;
 export const MAX_ACTIVE_ENEMIES = 70;
 
 export const STANDARD_MAX_WAVE = 10;
@@ -46,6 +47,13 @@ export type EnemyKind =
   | 'bomber'
   | 'juggernaut'
   | 'breacher';
+export const NIGHT_TWIST_LABELS = {
+  power_outage: 'POWER OUTAGE',
+  heavy_fog: 'HEAVY FOG',
+  storm_rain: 'STORM RAIN',
+} as const;
+export type NightTwist = keyof typeof NIGHT_TWIST_LABELS;
+
 export type GamePhase = 'prep' | 'wave' | 'victory' | 'gameover';
 export type PlayerStatus = 'alive' | 'downed' | 'dead';
 export type SurfaceMaterial = 'wall' | 'metal' | 'wood' | 'flesh';
@@ -103,6 +111,7 @@ export function createNeutralInput(seq = 0): PlayerInput {
 }
 
 export interface PlayerState {
+  isBot?: true;
   id: string;
   name: string;
   colorIndex: number;
@@ -355,12 +364,14 @@ export type SimEvent =
   | { type: 'barricade_broken'; barricadeId: string; x: number; y: number }
   | { type: 'trap_placed'; trapId: string; kind: 'wire' | 'barrel'; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number }
-  | { type: 'wave_start'; wave: number; totalEnemies: number; bossKind?: EnemyKind }
+  | { type: 'wave_start'; wave: number; totalEnemies: number; bossKind?: EnemyKind; nightTwist?: NightTwist }
   | { type: 'wave_clear'; wave: number }
   | { type: 'victory'; wave: number; mode: GameMode }
   | { type: 'game_over'; wave: number };
 
 export interface GameState {
+  botCount: number;
+  nightTwist: NightTwist | null;
   seed: number;
   rngState: number;
   mapId: MapId;
@@ -387,6 +398,7 @@ export interface GameState {
 }
 
 export interface Snapshot {
+  nightTwist: NightTwist | null;
   tick: number;
   mapId: MapId;
   mode: GameMode;
@@ -406,6 +418,8 @@ export interface Snapshot {
 }
 
 export interface CheckpointData {
+  botCount?: number;
+  nightTwist?: NightTwist | null;
   version: 1;
   seed: number;
   rngState: number;
@@ -414,6 +428,7 @@ export interface CheckpointData {
   wave: number;
   totalKills: number;
   players: Array<{
+    isBot?: true;
     id: string;
     name: string;
     colorIndex: number;

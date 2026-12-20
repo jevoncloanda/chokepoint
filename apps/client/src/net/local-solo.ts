@@ -43,22 +43,13 @@ export class LocalSoloTransport implements NetTransport {
 
     if (options.resumeCheckpointJson) {
       try {
-        const restored = restoreCheckpoint(options.resumeCheckpointJson);
-        const firstId = restored.playerOrder[0];
-        if (firstId && firstId !== this.localPlayerId) {
-          const p = restored.players[firstId];
-          delete restored.players[firstId];
-          p.id = this.localPlayerId;
-          p.name = name;
-          restored.players[this.localPlayerId] = p;
-          restored.playerOrder[0] = this.localPlayerId;
-        }
-        this.state = restored;
+        this.state = restoreCheckpoint(options.resumeCheckpointJson, undefined, [{ id: this.localPlayerId, name }]);
       } catch {
         this.state = createGameState({
           seed: (Date.now() & 0xffffffff) >>> 0,
           mapId,
           mode: gameMode,
+          botCount: options.botCount,
           players: [{ id: this.localPlayerId, name }],
         });
       }
@@ -67,6 +58,7 @@ export class LocalSoloTransport implements NetTransport {
         seed: (Date.now() & 0xffffffff) >>> 0,
         mapId,
         mode: gameMode,
+        botCount: options.botCount,
         players: [{ id: this.localPlayerId, name }],
       });
     }
@@ -75,6 +67,7 @@ export class LocalSoloTransport implements NetTransport {
       mode: 'solo',
       roomCode: 'SOLO',
       members: [{ id: this.localPlayerId, name, isHost: true }],
+      botCount: this.state.botCount,
       started: true,
       mapId: this.state.mapId,
       gameMode: this.state.mode,

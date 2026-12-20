@@ -1,5 +1,30 @@
 # CHOKEPOINT — Implementation Progress
 
+## Optional AI Squadmates, Night Twists, and Horror Audio
+
+- Solo and hosted lobbies offer 0–3 optional AI squadmates. Voss, Keller, and Marek use ordinary player slots and distinct squad colors. The host drives their inputs through the same fixed-step simulation as human input, and peers receive the bot state in normal snapshots. Late human arrivals take priority over AI slots at the six-player cap. Version 1 checkpoints keep the chosen count, current Night Twist, and bot loadouts. Resuming with a different human roster rebinds saved human equipment without claiming bot seats.
+- During Prep, squadmates split up to search nearby and mid-distance loot, collect supplies, equip primary weapons, use salvage on defenses, and share surplus with a nearby human who is short of a barricade. They run back at the ten-second warning or when all living humans Ready. During combat they hold different entry angles, aim their flashlight cones along their sightlines, and prioritize safe revives for downed humans. They advance on the last few enemies to finish the wave.
+
+| Night Twist | Siege effect |
+|---|---|
+| Power Outage | Ceiling lamps briefly sputter and then go dark. Tactical flashlights, muzzle flashes, and explosions remain. |
+| Heavy Fog | Mist drifts outdoors, and distant exterior sight fades while the local melee radius stays clear. |
+| Storm Rain | Angled rain crosses outdoor areas, with brief distant lightning. |
+
+The seed and wave number select twists from Wave 3 onward through a separate RNG roll. A brief announcement and persistent HUD tag identify the active twist. Weather draws below Marksman lasers, Bomber beacons, boss telegraphs, nameplates, and health bars.
+
+The procedural audio keeps the master compressor. A smoothed indoor low-pass and quieter weather bed change the sound when you cross a building threshold. Barricade hits combine distance-attenuated wood thuds and splinters. Wave starts bring distant groans and shuffles, while power cuts have a breaker clunk and falling hum. Low health and Downed status trigger a heartbeat under the FX Pulse toggle. SFX mute still controls the full mix.
+
+### Verification
+
+- Type checking and all 29 engine tests passed. Mixed teams with one or two human seats and two AI squadmates cleared Waves 1–3 deterministically on both maps with geometry and finite-state checks at every tick.
+- All seven Playwright specs passed without screenshots. Coverage includes the existing DPR 1–3 and HUD checks, the persisted Solo squad selector and three living teammates, and all three restored Wave 3 twists rendered outdoors at DPR 2.
+- A browser transport probe with simulated signaling verified identical host and peer squad snapshots at three humans plus three bots, then four humans plus two bots after a late join. Live WebRTC relay connectivity was outside this probe.
+- A Web Audio probe verified indoor filtering, the rain bed, low-health heartbeat, SFX and FX toggles, and cleanup on leaving a match.
+- The production client build contains 25 files totaling 380,804 bytes. Purity audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+
+---
+
 ## Android High-DPI Canvas and Portrait Minimap
 
 - The main renderer filled a CSS-sized rectangle and composited its darkness buffer using the existing context transform. DPR was set only during canvas resize. If the context returned to identity between frames, both operations covered only the upper-left CSS-sized portion of the backing store. The world and sprite passes inherited the same incorrect scale. The DPR 2 and 3 tests inject that state loss before painting. The condition that triggered it on physical Android remains unverified.
