@@ -18,10 +18,11 @@ interface DebugSnap {
     sidearm: { mag: number };
     primary: { weaponId: string; mag: number } | null;
   }>;
-  barricades: Array<{ id: string; x: number; y: number; w: number; h: number; hp: number; tier: number }>;
+  barricades: Array<{ id: string; x: number; y: number; w: number; h: number; hp: number; tier: number; doorOpen?: boolean }>;
   traps: Array<{ id: string; kind: string; x: number; y: number; built: boolean }>;
   containers: Array<{ id: string; x: number; y: number; opened: boolean }>;
   interiorDoors?: Array<{ id: string; status: string }>;
+  windows?: Array<{ id: string; x: number; y: number; w: number; h: number; glassIntact: boolean; tier: number; hp: number }>;
   worklamps?: Array<{ id: string; built: boolean }>;
   workbenchTier?: number;
 }
@@ -209,6 +210,7 @@ async function runSoloSmokeFlow(
   await expect.poll(async () => (await getSnap(page))?.players.length ?? 0).toBe(1);
   const startSnap = (await getSnap(page))!;
   expect(startSnap.mapId).toBe(mapId);
+  expect(startSnap.windows?.length ?? 0).toBeGreaterThanOrEqual(4);
   const startX = startSnap.players[0].x;
   const startY = startSnap.players[0].y;
   const startMag = startSnap.players[0].sidearm.mag;
@@ -285,9 +287,25 @@ async function runSoloSmokeFlow(
     80
   );
 
-  // Build barricade on North Door
+  // Tap E (< 0.42s) to close the unbarricaded door for free, tap again to reopen, then hold E (~0.58s) to barricade
   await page.keyboard.down('KeyE');
-  await page.waitForTimeout(160);
+  await page.waitForTimeout(90);
+  await page.keyboard.up('KeyE');
+  await expect
+    .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.doorOpen)
+    .toBe(false);
+  expect((await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.hp).toBe(0);
+
+  await page.keyboard.down('KeyE');
+  await page.waitForTimeout(90);
+  await page.keyboard.up('KeyE');
+  await expect
+    .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.doorOpen)
+    .toBe(true);
+
+  // Hold E (~0.58s) to build barricade on North Door
+  await page.keyboard.down('KeyE');
+  await page.waitForTimeout(580);
   await page.keyboard.up('KeyE');
 
   await expect

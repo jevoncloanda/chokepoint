@@ -4,7 +4,7 @@
  * allocation); everything is cleared when a wave is cleared.
  */
 
-export type DecalKind = 'brass' | 'scorch' | 'blood' | 'acid' | 'crater';
+export type DecalKind = 'brass' | 'scorch' | 'blood' | 'acid' | 'crater' | 'glass';
 
 interface Decal {
   active: boolean;
@@ -84,10 +84,8 @@ export class DecalPool {
           ctx.fill();
           break;
         }
-        case 'blood':
-        case 'acid': {
-          const isAcid = d.kind === 'acid';
-          ctx.fillStyle = isAcid ? 'rgba(132, 204, 22, 0.42)' : 'rgba(110, 18, 18, 0.5)';
+        case 'blood': {
+          ctx.fillStyle = 'rgba(110, 18, 18, 0.52)';
           ctx.beginPath();
           const blobs = 4 + (h % 3);
           for (let i = 0; i < blobs; i++) {
@@ -101,6 +99,83 @@ export class DecalPool {
             ctx.arc(bx, by, rr, 0, Math.PI * 2);
           }
           ctx.fill();
+          break;
+        }
+        case 'acid': {
+          // Wet organic multi-lobe sizzling acid puddle that fades gently over ~6.5s
+          const fade = Math.max(0, 1 - Math.max(0, d.age - 1.5) / 5.0);
+          if (fade <= 0.02) {
+            d.active = false;
+            break;
+          }
+          const lobes = 5 + (h % 3);
+          // Necrotic dark olive outer rim
+          ctx.fillStyle = `rgba(28, 46, 20, ${(0.62 * fade).toFixed(2)})`;
+          ctx.beginPath();
+          for (let i = 0; i < lobes; i++) {
+            const hh = (h >>> (i * 3)) & 0xff;
+            const ang = d.rot + i * 1.45 + hh / 90;
+            const dist = (i === 0 ? 0 : 5.5 + (hh % 12)) * d.size;
+            const rr = (i === 0 ? 11.5 : 3.2 + (hh % 5.5)) * d.size;
+            const bx = d.x + Math.cos(ang) * dist;
+            const by = d.y + Math.sin(ang) * dist;
+            ctx.moveTo(bx + rr, by);
+            ctx.arc(bx, by, rr, 0, Math.PI * 2);
+          }
+          ctx.fill();
+
+          // Wet translucent toxic green body
+          ctx.fillStyle = `rgba(77, 139, 40, ${(0.56 * fade).toFixed(2)})`;
+          ctx.beginPath();
+          for (let i = 0; i < lobes; i++) {
+            const hh = (h >>> (i * 3)) & 0xff;
+            const ang = d.rot + i * 1.45 + hh / 90;
+            const dist = (i === 0 ? 0 : 5 + (hh % 10.5)) * d.size;
+            const rr = (i === 0 ? 9.2 : 2.3 + (hh % 4.4)) * d.size;
+            const bx = d.x + Math.cos(ang) * dist;
+            const by = d.y + Math.sin(ang) * dist;
+            ctx.moveTo(bx + rr, by);
+            ctx.arc(bx, by, rr, 0, Math.PI * 2);
+          }
+          ctx.fill();
+
+          // Bioluminescent sizzling inner core & fizzing micro-bubbles
+          const sizzle = Math.max(0, 1 - d.age / 3.2);
+          ctx.fillStyle = `rgba(182, 232, 75, ${((0.35 + 0.4 * sizzle) * fade).toFixed(2)})`;
+          ctx.beginPath();
+          for (let i = 0; i < 4; i++) {
+            const hh = (h >>> (i * 5 + 1)) & 0xff;
+            const ang = d.rot + i * 1.9 + hh / 60;
+            const dist = (i === 0 ? 1.5 : 3.5 + (hh % 7)) * d.size;
+            const pulse = 0.7 + 0.45 * Math.sin(d.age * 11 + i * 2.1 + hh);
+            const rr = (1.3 + (i === 0 ? 1.4 : (hh % 2))) * d.size * pulse;
+            const bx = d.x + Math.cos(ang) * dist;
+            const by = d.y + Math.sin(ang) * dist;
+            ctx.moveTo(bx + rr, by);
+            ctx.arc(bx, by, Math.max(0.6, rr), 0, Math.PI * 2);
+          }
+          ctx.fill();
+          break;
+        }
+        case 'glass': {
+          // Sharp glinting broken window glass shards on the floor
+          ctx.save();
+          ctx.translate(d.x, d.y);
+          ctx.rotate(d.rot);
+          for (let i = 0; i < 4; i++) {
+            const hh = (h >>> (i * 4)) & 0xff;
+            const sx = ((hh % 26) - 13) * d.size;
+            const sy = (((hh >>> 4) % 24) - 12) * d.size;
+            const sz = (2.4 + (hh % 3.2)) * d.size;
+            ctx.fillStyle = i % 2 === 0 ? 'rgba(205, 236, 244, 0.52)' : 'rgba(148, 198, 212, 0.44)';
+            ctx.beginPath();
+            ctx.moveTo(sx, sy - sz);
+            ctx.lineTo(sx + sz * 0.9, sy + sz * 0.4);
+            ctx.lineTo(sx - sz * 0.7, sy + sz * 0.7);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
           break;
         }
         case 'crater': {

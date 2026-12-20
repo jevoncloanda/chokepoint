@@ -10,8 +10,10 @@ import {
   InteriorDoorState,
   MapDef,
   MapId,
+  MapWindow,
   Rect,
   TrapSlotState,
+  WindowState,
   WIRE_COST,
   WORKBENCH_T2_COST,
   WORKLAMP_COST,
@@ -25,6 +27,7 @@ const HEIGHT = 4800;
 
 type Doorway = MapDef['doorways'][number];
 type Wall = MapDef['walls'][number];
+type WallOpening = Rect & { orientation: 'h' | 'v' };
 
 function doorway(
   id: string,
@@ -34,6 +37,7 @@ function doorway(
   span: number,
   orientation: Doorway['orientation'] = 'h',
   interiorDoor = false,
+  doubleDoor = false,
 ): Doorway {
   return {
     id,
@@ -44,19 +48,62 @@ function doorway(
     h: orientation === 'v' ? span : WALL_T,
     orientation,
     ...(interiorDoor ? { interiorDoor: true } : {}),
+    ...(doubleDoor ? { doubleDoor: true as const } : {}),
   };
 }
 
-/** Construct a wall and its jambs from the same opening used by collision and barricades. */
+function windowOpening(
+  id: string,
+  label: string,
+  x: number,
+  y: number,
+  span: number,
+  orientation: 'h' | 'v' = 'h',
+): MapWindow {
+  return {
+    id,
+    label,
+    x,
+    y,
+    w: orientation === 'h' ? span : WALL_T,
+    h: orientation === 'v' ? span : WALL_T,
+    orientation,
+  };
+}
+
+/** Construct a wall and its jambs from one or more doorway/window openings. */
 function wall(
-  x: number, y: number, w: number, h: number, opening?: Doorway, kind?: Wall['kind']
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  openings?: WallOpening | WallOpening[],
+  kind?: Wall['kind'],
 ): Wall[] {
-  if (!opening) return [{ x, y, w, h, kind }];
-  const endX = opening.x + opening.w;
-  const endY = opening.y + opening.h;
-  return opening.orientation === 'h'
-    ? [{ x, y, w: opening.x - x, h, kind }, { x: endX, y, w: x + w - endX, h, kind }]
-    : [{ x, y, w, h: opening.y - y, kind }, { x, y: endY, w, h: y + h - endY, kind }];
+  if (!openings) return [{ x, y, w, h, kind }];
+  const list = (Array.isArray(openings) ? openings : [openings]).slice();
+  if (list.length === 0) return [{ x, y, w, h, kind }];
+  const horizontal = w >= h;
+  list.sort((a, b) => (horizontal ? a.x - b.x : a.y - b.y));
+  const segments: Wall[] = [];
+  let cursor = horizontal ? x : y;
+  const end = horizontal ? x + w : y + h;
+  for (const op of list) {
+    const start = horizontal ? op.x : op.y;
+    const opEnd = horizontal ? op.x + op.w : op.y + op.h;
+    if (start > cursor) {
+      segments.push(horizontal
+        ? { x: cursor, y, w: start - cursor, h, kind }
+        : { x, y: cursor, w, h: start - cursor, kind });
+    }
+    if (opEnd > cursor) cursor = opEnd;
+  }
+  if (end > cursor) {
+    segments.push(horizontal
+      ? { x: cursor, y, w: end - cursor, h, kind }
+      : { x, y: cursor, w, h: end - cursor, kind });
+  }
+  return segments;
 }
 
 function enclosure(x: number, y: number, w: number, h: number, entry: Doorway, kind?: Wall['kind']): Wall[] {
@@ -71,16 +118,22 @@ function enclosure(x: number, y: number, w: number, h: number, entry: Doorway, k
 const grass: MapDef['zones'][number] = { x: 0, y: 0, w: WIDTH, h: HEIGHT, kind: 'grass' };
 
 export function createNeighborhoodMap(): MapDef {
-  const north = doorway('door_n', 'Living Room Door', 1500, 1000, 200);
-  const porch = doorway('door_s', 'Recessed Front Porch', 1500, 1956, 220);
-  const west = doorway('door_w', 'Dining Side Door', 1060, 1620, 220, 'v');
-  const garage = doorway('door_e', 'Garage Bay', 2336, 1060, 220, 'v');
-  const kitchen = doorway('kitchen_entry', 'Kitchen Entry', 1410, 1526, 240, 'h', true);
-  const hall = doorway('hall_entry', 'Hall Entry', 1796, 1372, 204, 'v', true);
-  const garageEntry = doorway('garage_entry', 'Garage Hall Door', 1950, 1316, 220, 'h', true);
-  const shed = doorway('shed_entry', 'Woodshed', 385, 576, 200);
-  const mart = doorway('mart_entry', 'Corner Mart', 2610, 1220, 220, 'v');
-  const shack = doorway('shack_entry', 'Shack', 548, 2120, 200, 'v');
+  // Single doors (112-116) for rooms/side entrances; Double door (210) for Garage Bay
+  const north = doorway('door_n', 'Living Room Door', 1544, 1000, 112);
+  const porch = doorway('door_s', 'Front Porch Door', 1552, 1956, 116);
+  const west = doorway('door_w', 'Dining Side Door', 1060, 1674, 112, 'v');
+  const garage = doorway('door_e', 'Garage Bay', 2336, 1065, 210, 'v', false, true);
+  const kitchen = doorway('kitchen_entry', 'Kitchen Door', 1474, 1526, 112, 'h', true);
+  const hall = doorway('hall_entry', 'Hall Door', 1796, 1418, 112, 'v', true);
+  const garageEntry = doorway('garage_entry', 'Garage Hall Door', 2004, 1316, 112, 'h', true);
+  const shed = doorway('shed_entry', 'Woodshed', 429, 576, 112);
+  const mart = doorway('mart_entry', 'Corner Mart', 2610, 1274, 112, 'v');
+  const shack = doorway('shack_entry', 'Shack', 548, 2164, 112, 'v');
+
+  const winNW = windowOpening('win_nw', 'Living Room Window', 1220, 1000, 100, 'h');
+  const winW = windowOpening('win_w', 'West Parlor Window', 1060, 1240, 100, 'v');
+  const winSW = windowOpening('win_sw', 'Kitchen Window', 1200, 2076, 100, 'h');
+  const winSE = windowOpening('win_se', 'Hallway Window', 2020, 1576, 100, 'h');
 
   return expandMap({
     id: 'safehouse',
@@ -107,13 +160,13 @@ export function createNeighborhoodMap(): MapDef {
       { poi: true, kind: 'outbuilding_floor', x: 210, y: 1960, w: 362, h: 390, floor: 'wood', label: 'NEIGHBOR SHACK' },
     ],
     walls: [
-      ...wall(1060, 1000, 1300, WALL_T, north),
-      ...wall(1060, 1000, WALL_T, 1100, west),
-      ...wall(1060, 2076, 414, WALL_T),
+      ...wall(1060, 1000, 1300, WALL_T, [winNW, north]),
+      ...wall(1060, 1000, WALL_T, 1100, [winW, west]),
+      ...wall(1060, 2076, 414, WALL_T, winSW),
       ...wall(1450, 1970, WALL_T, 130),
       ...wall(1450, 1956, 370, WALL_T, porch),
       ...wall(1796, 1600, WALL_T, 380),
-      ...wall(1796, 1576, 564, WALL_T),
+      ...wall(1796, 1576, 564, WALL_T, winSE),
       ...wall(2336, 1000, WALL_T, 600, garage),
       ...wall(1060, 1526, 736, WALL_T, kitchen),
       ...wall(1796, 1000, WALL_T, 600, hall),
@@ -132,6 +185,7 @@ export function createNeighborhoodMap(): MapDef {
       { x: 2300, y: 652, w: 64, h: 143, kind: 'car', color: '#526674' },
     ],
     doorways: [north, porch, west, garage, kitchen, hall, garageEntry, shed, mart, shack],
+    windows: [winNW, winW, winSW, winSE],
     trapSlots: [
       { id: 'wire_n', kind: 'wire', x: 1600, y: 910, radius: 52, cost: WIRE_COST },
       { id: 'wire_s', kind: 'wire', x: 1610, y: 2055, radius: 52, cost: WIRE_COST },
@@ -173,20 +227,26 @@ export function createNeighborhoodMap(): MapDef {
 }
 
 export function createPrecinctMap(): MapDef {
-  const north = doorway('door_n', 'Lobby Entrance', 1500, 960, 200);
-  const sally = doorway('door_s', 'Inner Sally Port', 1510, 1406, 250);
-  const west = doorway('door_w', 'Cellblock Service Door', 940, 1500, 220, 'v');
-  const east = doorway('door_e', 'Armory Service Door', 2336, 1210, 220, 'v');
-  const westHall = doorway('cell_corridor', 'Cellblock Corridor', 1336, 1200, 200, 'v');
-  const eastHall = doorway('armory_entry', 'Armory Entry', 1906, 1085, 220, 'v', true);
-  const cellNorth = doorway('holding_north', 'Holding A', 1020, 1170, 220, 'h', true);
-  const cellSouth = doorway('holding_south', 'Holding B', 1040, 1720, 200, 'h', true);
-  const evidence = doorway('evidence_entry', 'Evidence Room', 2030, 1470, 220, 'h', true);
-  const gate = doorway('courtyard_gate', 'Outer Sally-Port Gate', 1470, 2020, 320);
-  const impound = doorway('impound_gate', 'Impound Lot Gate', 674, 1490, 240, 'v');
-  const annex = doorway('generator_entry', 'Generator Annex', 1140, 486, 200);
-  const diner = doorway('diner_entry', 'Roadside Diner', 2710, 2310, 240);
-  const checkpoint = doorway('checkpoint_entry', 'Emergency Checkpoint', 2780, 508, 240);
+  // Double doors for Lobby, Inner/Outer Sally Port, Impound Gate; Single doors (112) for service & interior wings
+  const north = doorway('door_n', 'Lobby Entrance', 1502, 960, 196, 'h', false, true);
+  const sally = doorway('door_s', 'Inner Sally Port', 1527, 1406, 216, 'h', false, true);
+  const west = doorway('door_w', 'Cellblock Service Door', 940, 1554, 112, 'v');
+  const east = doorway('door_e', 'Armory Service Door', 2336, 1264, 112, 'v');
+  const westHall = doorway('cell_corridor', 'Cellblock Corridor', 1336, 1244, 112, 'v');
+  const eastHall = doorway('armory_entry', 'Armory Entry', 1906, 1139, 112, 'v', true);
+  const cellNorth = doorway('holding_north', 'Holding A', 1074, 1170, 112, 'h', true);
+  const cellSouth = doorway('holding_south', 'Holding B', 1084, 1720, 112, 'h', true);
+  const evidence = doorway('evidence_entry', 'Evidence Room', 2084, 1470, 112, 'h', true);
+  const gate = doorway('courtyard_gate', 'Outer Sally-Port Gate', 1520, 2020, 220, 'h', false, true);
+  const impound = doorway('impound_gate', 'Impound Lot Gate', 674, 1505, 210, 'v', false, true);
+  const annex = doorway('generator_entry', 'Generator Annex', 1184, 486, 112);
+  const diner = doorway('diner_entry', 'Roadside Diner', 2774, 2310, 112);
+  const checkpoint = doorway('checkpoint_entry', 'Emergency Checkpoint', 2800, 508, 200, 'h', false, true);
+
+  const winNW = windowOpening('win_nw', 'Holding A Window', 1090, 960, 100, 'h');
+  const winNE = windowOpening('win_ne', 'Armory Window', 2080, 960, 100, 'h');
+  const winE = windowOpening('win_e', 'Evidence Window', 2336, 1700, 100, 'v');
+  const winSW = windowOpening('win_sw', 'Holding B Window', 1090, 2116, 100, 'h');
 
   return expandMap({
     id: 'precinct',
@@ -213,15 +273,15 @@ export function createPrecinctMap(): MapDef {
       { poi: true, kind: 'outbuilding_floor', x: 2590, y: 2310, w: 480, h: 340, floor: 'tile', label: 'ROADSIDE DINER' },
     ],
     walls: [
-      ...wall(940, 960, 1420, WALL_T, north),
+      ...wall(940, 960, 1420, WALL_T, [winNW, north, winNE]),
       ...wall(940, 960, WALL_T, 1180, west),
       ...wall(1336, 960, WALL_T, 1180, westHall),
-      ...wall(940, 2116, 420, WALL_T),
+      ...wall(940, 2116, 420, WALL_T, winSW),
       ...wall(940, 1170, 420, WALL_T, cellNorth),
       ...wall(940, 1720, 420, WALL_T, cellSouth),
       ...wall(1360, 1406, 546, WALL_T, sally),
       ...wall(1906, 960, WALL_T, 1084, eastHall),
-      ...wall(2336, 960, WALL_T, 1084, east),
+      ...wall(2336, 960, WALL_T, 1084, [east, winE]),
       ...wall(1906, 1470, 454, WALL_T, evidence),
       ...wall(1906, 2020, 454, WALL_T),
       ...wall(1360, 2020, 546, WALL_T, gate, 'fence'),
@@ -250,6 +310,7 @@ export function createPrecinctMap(): MapDef {
       { kind: 'tactical_stripe', x: 1538, y: 1530, w: 315, h: 395 },
     ],
     doorways: [north, sally, west, east, westHall, eastHall, cellNorth, cellSouth, evidence, gate, impound, annex, diner, checkpoint],
+    windows: [winNW, winNE, winE, winSW],
     trapSlots: [
       { id: 'wire_n', kind: 'wire', x: 1600, y: 875, radius: 52, cost: WIRE_COST },
       { id: 'wire_s', kind: 'wire', x: 1635, y: 1506, radius: 52, cost: WIRE_COST },
@@ -285,7 +346,7 @@ export function createPrecinctMap(): MapDef {
       { id: 'crate_cells', kind: 'med_cabinet', x: 1190, y: 1860 },
     ],
     playerSpawns: [
-      { x: 1600, y: 1340 }, { x: 1750, y: 1330 }, { x: 1200, y: 1220 },
+      { x: 1600, y: 1340 }, { x: 1750, y: 1330 }, { x: 1200, y: 1260 },
       { x: 1180, y: 1580 }, { x: 2140, y: 1240 }, { x: 2220, y: 1550 },
     ],
     enemySpawns: [],
@@ -293,13 +354,19 @@ export function createPrecinctMap(): MapDef {
 }
 
 export function createClinicMap(): MapDef {
-  const north = doorway('door_n', 'North Operating Exit', 1550, 880, 200);
-  const south = doorway('door_s', 'Main Triage Entrance', 1540, 1916, 220);
-  const west = doorway('door_w', 'Ambulance Bay Doors', 900, 1470, 260, 'v');
-  const east = doorway('door_e', 'Pharmacy Loading Door', 2376, 1440, 200, 'v');
-  const examDoor = doorway('exam_corridor', 'Exam Corridor Door', 1550, 1276, 200, 'h', true);
-  const pharmacyDoor = doorway('pharmacy_door', 'Pharmacy Vault Door', 1916, 1440, 200, 'v', true);
-  const morgueDoor = doorway('morgue_door', 'Morgue Bay Door', 1360, 1490, 210, 'v', true);
+  // Double door for Ambulance Bay (220); Single doors (112-116) for corridors, triage, and pharmacy
+  const north = doorway('door_n', 'North Operating Exit', 1594, 880, 112);
+  const south = doorway('door_s', 'Main Triage Entrance', 1592, 1916, 116);
+  const west = doorway('door_w', 'Ambulance Bay Doors', 900, 1490, 220, 'v', false, true);
+  const east = doorway('door_e', 'Pharmacy Loading Door', 2376, 1484, 112, 'v');
+  const examDoor = doorway('exam_corridor', 'Exam Corridor Door', 1594, 1276, 112, 'h', true);
+  const pharmacyDoor = doorway('pharmacy_door', 'Pharmacy Vault Door', 1916, 1484, 112, 'v', true);
+  const morgueDoor = doorway('morgue_door', 'Morgue Bay Door', 1360, 1539, 112, 'v', true);
+
+  const winNW = windowOpening('win_n_w', 'West Operating Window', 1420, 1030, 100, 'v');
+  const winNE = windowOpening('win_n_e', 'East Operating Window', 1856, 1030, 100, 'v');
+  const winWS = windowOpening('win_w_s', 'Morgue Bay Window', 1080, 1836, 100, 'h');
+  const winEN = windowOpening('win_e_n', 'Pharmacy Window', 2090, 1340, 100, 'h');
 
   return expandMap({
     id: 'clinic',
@@ -320,8 +387,8 @@ export function createClinicMap(): MapDef {
     walls: [
       // North Exam & Operating Corridor
       ...wall(1420, 880, 460, WALL_T, north),
-      ...wall(1420, 880, WALL_T, 444),
-      ...wall(1856, 880, WALL_T, 444),
+      ...wall(1420, 880, WALL_T, 444, winNW),
+      ...wall(1856, 880, WALL_T, 444, winNE),
       ...wall(1420, 1276, 460, WALL_T, examDoor),
       // Central Reception & Triage Atrium
       ...wall(1360, 1300, 84, WALL_T),
@@ -331,16 +398,16 @@ export function createClinicMap(): MapDef {
       ...wall(1916, 1300, WALL_T, 640, pharmacyDoor),
       // West Morgue & Ambulance Bay
       ...wall(900, 1340, 484, WALL_T),
-      ...wall(900, 1836, 484, WALL_T),
+      ...wall(900, 1836, 484, WALL_T, winWS),
       ...wall(900, 1340, WALL_T, 520, west),
       // East Pharmacy & Supply Vault
-      ...wall(1916, 1340, 484, WALL_T),
+      ...wall(1916, 1340, 484, WALL_T, winEN),
       ...wall(1916, 1736, 484, WALL_T),
       ...wall(2376, 1340, WALL_T, 420, east),
     ],
     lowCover: [
       { x: 1580, y: 1680, w: 140, h: 48, kind: 'counter' },
-      { x: 1540, y: 1040, w: 90, h: 48, kind: 'counter' },
+      { x: 1536, y: 1040, w: 72, h: 48, kind: 'counter' },
       { x: 1090, y: 1560, w: 104, h: 52, kind: 'counter' },
       { x: 2100, y: 1520, w: 110, h: 48, kind: 'counter' },
     ],
@@ -349,6 +416,7 @@ export function createClinicMap(): MapDef {
       { kind: 'tactical_stripe', x: 1465, y: 1965, w: 370, h: 110 },
     ],
     doorways: [north, south, west, east, examDoor, pharmacyDoor, morgueDoor],
+    windows: [winNW, winNE, winWS, winEN],
     trapSlots: [
       { id: 'wire_n', kind: 'wire', x: 1650, y: 800, radius: 52, cost: WIRE_COST },
       { id: 'wire_s', kind: 'wire', x: 1650, y: 2015, radius: 52, cost: WIRE_COST },
@@ -398,10 +466,12 @@ function addOuterBuilding(
   map: MapDef, id: string, label: string, footprint: Rect, floor: MapDef['zones'][number]['floor'],
   kind: MapDef['containerSpawns'][number]['kind'],
   entrySide: 's' | 'n' = 's',
+  doubleDoor = false,
 ): void {
   const { x, y, w, h } = footprint;
   const doorY = entrySide === 'n' ? y : y + h - WALL_T;
-  const entry = doorway(`${id}_entry`, label, x + (w - 216) / 2, doorY, 216);
+  const span = doubleDoor ? 196 : 112;
+  const entry = doorway(`${id}_entry`, label, x + (w - span) / 2, doorY, span, 'h', false, doubleDoor);
   map.zones.push({ ...footprint, kind: 'outbuilding_floor', floor, label, poi: true });
   map.walls.push(...enclosure(x, y, w, h, entry));
   map.doorways.push(entry);
@@ -418,6 +488,7 @@ function expandMap(map: MapDef): MapDef {
   map.lowCover = map.lowCover.map(shift);
   map.decals = map.decals?.map(shift);
   map.doorways = map.doorways.map(shift);
+  map.windows = map.windows.map(shift);
   map.trapSlots = map.trapSlots.map(shift);
   map.worklampSlots = map.worklampSlots.map(shift);
   map.supplyStations = map.supplyStations.map(shift);
@@ -439,7 +510,7 @@ function expandMap(map: MapDef): MapDef {
     );
     addOuterBuilding(map, 'clinic', 'RURAL CLINIC', { x: 4570, y: 815, w: 530, h: 400 }, 'tile', 'med_cabinet');
     addOuterBuilding(map, 'cabin', "HUNTER'S CABIN", { x: 455, y: 630, w: 344, h: 292 }, 'wood', 'weapon_case');
-    addOuterBuilding(map, 'neighbor_garage', "NEIGHBOR'S GARAGE", { x: 700, y: 3825, w: 500, h: 336 }, 'concrete', 'tool_cache');
+    addOuterBuilding(map, 'neighbor_garage', "NEIGHBOR'S GARAGE", { x: 700, y: 3825, w: 500, h: 336 }, 'concrete', 'tool_cache', 's', true);
     map.zones.push({ kind: 'parking_lot', x: 4540, y: 3420, w: 635, h: 425, label: 'GAS STATION CANOPY', poi: true });
     map.lowCover.push(
       { kind: 'counter', x: 4700, y: 3530, w: 124, h: 34 },
@@ -466,7 +537,7 @@ function expandMap(map: MapDef): MapDef {
     addOuterBuilding(map, 'urgent_care', 'URGENT CARE', { x: 4620, y: 800, w: 518, h: 396 }, 'tile', 'med_cabinet');
     addOuterBuilding(map, 'subway', 'SUBWAY UTILITY ANNEX', { x: 280, y: 1570, w: 404, h: 470 }, 'concrete', 'weapon_case');
     const hardware = { x: 520, y: 3620, w: 650, h: 340 };
-    const gate = doorway('hardware_gate', 'Construction Yard Gate', 738, 3620, 228);
+    const gate = doorway('hardware_gate', 'Construction Yard Gate', 747, 3620, 210, 'h', false, true);
     map.zones.push({ ...hardware, kind: 'parking_lot', label: 'HARDWARE CONSTRUCTION YARD', poi: true });
     map.walls.push(...enclosure(hardware.x, hardware.y, hardware.w, hardware.h, gate, 'fence'));
     map.doorways.push(gate);
@@ -503,7 +574,7 @@ function expandMap(map: MapDef): MapDef {
     map.containerSpawns.push({ id: 'crate_pharmacy_van', kind: 'supply_crate', x: 4790, y: 2550 });
     // 4. Parking Garage Deck (SE fenced lot)
     const deck = { x: 4420, y: 3720, w: 720, h: 460 };
-    const deckGate = doorway('garage_deck_gate', 'Parking Deck Gate', 4660, 3720, 240);
+    const deckGate = doorway('garage_deck_gate', 'Parking Deck Gate', 4672, 3720, 216, 'h', false, true);
     map.zones.push({ ...deck, kind: 'parking_lot', label: 'PARKING GARAGE DECK', poi: true });
     map.walls.push(...enclosure(deck.x, deck.y, deck.w, deck.h, deckGate, 'fence'));
     map.doorways.push(deckGate);
@@ -544,9 +615,9 @@ export function createTrainingMap(): MapDef {
   const width = 2000;
   const height = 1600;
   const compoundBounds = { x: 620, y: 580, w: 760, h: 540 };
-  const north = doorway('training_north', 'Yard Entrance', 900, 580, 200);
-  const east = doorway('training_east', 'Service Exit', 1356, 892, 200, 'v');
-  const interior = doorway('training_interior', 'Workshop Door', 900, 850, 200, 'h', true);
+  const north = doorway('training_north', 'Yard Entrance', 944, 580, 112);
+  const east = doorway('training_east', 'Service Exit', 1356, 936, 112, 'v');
+  const interior = doorway('training_interior', 'Workshop Door', 944, 850, 112, 'h', true);
   return {
     id: 'tutorial',
     name: 'Training Yard',
@@ -581,6 +652,7 @@ export function createTrainingMap(): MapDef {
       { kind: 'crate', x: 1155, y: 710, w: 57, h: 36 },
     ],
     doorways: [north, east, interior],
+    windows: [],
     trapSlots: [{ id: 'training_wire', kind: 'wire', x: 1000, y: 292, radius: 64, cost: WIRE_COST }],
     worklampSlots: [],
     supplyStations: [
@@ -631,9 +703,22 @@ export function createInitialBarricades(map: MapDef): DoorwayBarricadeState[] {
       orientation: d.orientation,
       tier: 1,
       ...(d.interiorDoor ? { interior: true as const } : {}),
+      ...(d.doubleDoor ? { doubleDoor: true as const } : {}),
+      doorOpen: !d.interiorDoor,
+      leafHp: INTERIOR_DOOR_MAX_HP,
       hp: 0,
       maxHp: BARRICADE_MAX_HP,
     }));
+}
+
+export function createInitialWindows(map: MapDef): WindowState[] {
+  return map.windows.map((w) => ({
+    ...w,
+    glassIntact: true,
+    tier: 0,
+    hp: 0,
+    maxHp: 0,
+  }));
 }
 
 export function createInitialTraps(map: MapDef): TrapSlotState[] {
@@ -756,6 +841,7 @@ export function resolveEntityCollisions(
   blockedByBarricades: boolean,
   interiorDoors?: readonly InteriorDoorState[],
   traps?: readonly TrapSlotState[],
+  ignoreWindowId?: string,
 ): void {
   // A push off one leg of a corner can overlap the other leg.
   for (let pass = 0; pass < 8; pass++) {
@@ -764,13 +850,18 @@ export function resolveEntityCollisions(
     for (let i = 0; i < map.walls.length; i++) {
       resolveCircleRect(pos, radius, map.walls[i]);
     }
+    for (let i = 0; i < map.windows.length; i++) {
+      const win = map.windows[i];
+      if (ignoreWindowId && win.id === ignoreWindowId) continue;
+      resolveCircleRect(pos, radius, win);
+    }
     for (let i = 0; i < map.lowCover.length; i++) {
       resolveCircleRect(pos, radius, map.lowCover[i]);
     }
     if (blockedByBarricades) {
       for (let i = 0; i < barricades.length; i++) {
         const b = barricades[i];
-        if (b.hp > 0) {
+        if (b.hp > 0 || (!b.interior && b.doorOpen === false && (b.leafHp ?? 1) > 0)) {
           resolveCircleRect(pos, radius, b);
         }
       }

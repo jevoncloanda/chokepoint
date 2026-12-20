@@ -340,25 +340,26 @@ export class HudView {
     if (button.hidden) this.promptLayout = null;
     button.hidden = false;
     const pct = Math.round((prompt.progress ?? 0) * 100);
-    const content = JSON.stringify([prompt.label, prompt.cost, pct > 0, touch, action, prompt.affordable]);
+    const rawLabel = touch && prompt.touchLabel ? prompt.touchLabel : prompt.label;
+    const content = JSON.stringify([rawLabel, prompt.cost, pct > 0, touch, action, prompt.affordable, prompt.dualTapHold]);
     if (content !== this.promptContent) {
       this.promptContent = content;
       this.promptLayout = null;
       button.classList.toggle('is-touch', touch);
-      button.classList.toggle('cant-afford', prompt.affordable === false);
-      button.setAttribute('aria-label', prompt.label);
+      button.classList.toggle('cant-afford', prompt.affordable === false && !prompt.dualTapHold);
+      button.setAttribute('aria-label', rawLabel);
       button.tabIndex = touch ? 0 : -1;
       this.promptKey.hidden = touch;
-      const showIcon = touch || prompt.deployable !== undefined || prompt.upgradeTier !== undefined;
+      const showIcon = touch || prompt.deployable !== undefined || prompt.upgradeTier !== undefined || prompt.kind === 'window' || Boolean(prompt.dualTapHold);
       this.promptIcon.hidden = !showIcon;
       if (showIcon && this.promptIcon.dataset.icon !== action) {
         this.promptIcon.dataset.icon = action;
         this.promptIcon.innerHTML = icon(action);
       }
       this.promptText.textContent = prompt.cost === undefined
-        ? prompt.label : prompt.label.replace(/\s*\(\d+(?: left)?\)$/, '');
+        ? rawLabel : rawLabel.replace(/\s*\(\d+(?: left)?\)$/, '');
       this.promptCost.hidden = prompt.cost === undefined;
-      this.promptCost.textContent = prompt.cost === undefined ? '' : `· ${prompt.cost}${prompt.label.endsWith(' left)') ? ' left' : ''}`;
+      this.promptCost.textContent = prompt.cost === undefined ? '' : `· ${prompt.cost}${rawLabel.endsWith(' left)') ? ' left' : ''}`;
       this.promptProgress.hidden = pct === 0;
     }
     (this.promptProgress.firstElementChild as HTMLElement).style.width = `${pct}%`;
@@ -572,7 +573,7 @@ export class HudView {
 const TRAINING_LESSONS: ReadonlyArray<readonly [string, string, string]> = [
   ['1 / 5 · MOVE & AIM', 'WASD through the north door · Mouse to aim', 'Left Stick through the north door · Right Stick to aim'],
   ['2 / 5 · SCAVENGE LOOT', 'Hold E at both cases, then equip the primary with E', 'Hold the action icon at both cases, then equip the primary'],
-  ['3 / 5 · FORTIFY THE DOOR', 'Return inside · E to barricade the marked door', 'Return inside · Tap the hammer at the marked door'],
+  ['3 / 5 · FORTIFY THE DOOR', 'Return inside · Hold E to barricade the marked door', 'Return inside · Hold the hammer at the marked door'],
   ['4 / 5 · READY UP', 'F or READY inside to start · Optional wire outside', 'Tap READY inside to start · Optional wire outside'],
   ['4 / 5 · HOLD THE LINE', 'Mouse to aim and fire · R to reload', 'Right Stick to aim and fire · Tap the reload icon'],
 ];
@@ -612,6 +613,7 @@ function snapshotToPseudoState(snap: Snapshot): GameState {
     traps: snap.traps,
     worklamps: snap.worklamps,
     interiorDoors: snap.interiorDoors,
+    windows: snap.windows,
     workbenchTier: snap.workbenchTier,
     workbenchProgress: snap.workbenchProgress,
     workbenchCraftIdx: snap.workbenchCraftIdx,

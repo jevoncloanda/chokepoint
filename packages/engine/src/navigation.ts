@@ -24,7 +24,7 @@ function gridFor(map: MapDef, radius: number): NavigationGrid {
 
   const cols = Math.floor(map.width / CELL);
   const rows = Math.floor(map.height / CELL);
-  const obstacles = [...map.walls, ...map.lowCover];
+  const obstacles = [...map.walls, ...map.windows, ...map.lowCover];
   const blocked = new Uint8Array(cols * rows);
   for (let row = 0; row < rows; row++) {
     const y = row * CELL + CELL / 2;

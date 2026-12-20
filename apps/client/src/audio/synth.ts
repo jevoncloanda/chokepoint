@@ -234,10 +234,13 @@ export class TacticalAudio {
         case 'barricade_damaged':
         case 'barricade_broken':
         case 'door_damaged':
-        case 'door_broken': {
+        case 'door_broken':
+        case 'window_damaged':
+        case 'window_broken': {
           if (hitsPlayed >= 3) break;
           const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 440;
-          const broken = ev.type === 'barricade_broken' || ev.type === 'door_broken';
+          const broken =
+            ev.type === 'barricade_broken' || ev.type === 'door_broken' || ev.type === 'window_broken';
           const gain = (broken ? 0.68 : 0.44) * Math.max(0, 1 - distance / 1250) ** 2;
           if (gain < 0.015) break;
           if ('tier' in ev && ev.tier > 1) {
@@ -249,6 +252,44 @@ export class TacticalAudio {
             this.playNoiseBurst(0.065, 1720, gain * 0.32, 'bandpass', 0.025);
           }
           hitsPlayed += 1;
+          break;
+        }
+        case 'door_toggled': {
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 160;
+          const gain = 0.28 * Math.max(0, 1 - distance / 950);
+          if (gain > 0.02) {
+            if (ev.material === 'steel') {
+              this.playClack(ev.open ? 640 : 480, gain);
+              this.playToneSweep(ev.open ? 220 : 170, ev.open ? 310 : 110, 0.09, 'triangle', gain * 0.55, 0.02);
+            } else {
+              this.playToneSweep(ev.open ? 190 : 145, ev.open ? 120 : 75, 0.085, 'triangle', gain);
+              this.playNoiseBurst(0.045, 1250, gain * 0.55, 'bandpass', 0.015);
+            }
+          }
+          break;
+        }
+        case 'window_shattered': {
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 260;
+          const gain = 0.42 * Math.max(0, 1 - distance / 1200);
+          if (gain > 0.015) {
+            this.playNoiseBurst(0.13, 3600, gain * 0.9, 'highpass');
+            this.playToneSweep(4200, 2900, 0.07, 'sine', gain * 0.35, 0.01);
+            this.playToneSweep(5100, 3600, 0.06, 'sine', gain * 0.26, 0.045);
+            this.playToneSweep(3400, 2500, 0.08, 'sine', gain * 0.2, 0.09);
+          }
+          break;
+        }
+        case 'window_barricaded':
+          if (ev.tier === 2) this.playClack(740, 0.32);
+          else this.playHammering(2);
+          break;
+        case 'acid_splat': {
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 340;
+          const gain = 0.22 * Math.max(0, 1 - distance / 1000);
+          if (gain > 0.015) {
+            this.playNoiseBurst(0.14, 2100, gain, 'bandpass');
+            this.playToneSweep(620, 240, 0.09, 'sine', gain * 0.4);
+          }
           break;
         }
         case 'door_kicked': {

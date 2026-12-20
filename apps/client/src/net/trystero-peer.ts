@@ -92,7 +92,7 @@ export class TrysteroPeerTransport implements NetTransport {
         if (previous && frame.tick < previous.tick) return;
         if ((!frame.containers || !frame.drops) && lootTick !== this.lootTick) return;
         if (
-          (!frame.barricades || !frame.traps || !frame.worklamps || !frame.interiorDoors || frame.workbenchTier === undefined) &&
+          (!frame.barricades || !frame.traps || !frame.worklamps || !frame.interiorDoors || !frame.windows || frame.workbenchTier === undefined) &&
           fortTick !== this.fortTick
         ) return;
 
@@ -102,11 +102,12 @@ export class TrysteroPeerTransport implements NetTransport {
         const traps = frame.traps ?? previous?.traps;
         const worklamps = frame.worklamps ?? previous?.worklamps;
         const interiorDoors = frame.interiorDoors ?? previous?.interiorDoors;
+        const windows = frame.windows ?? previous?.windows;
         const workbenchTier = frame.workbenchTier ?? previous?.workbenchTier;
         const workbenchProgress = frame.workbenchProgress ?? previous?.workbenchProgress;
         const workbenchCraftIdx = frame.workbenchCraftIdx ?? previous?.workbenchCraftIdx;
         if (
-          !containers || !drops || !barricades || !traps || !worklamps || !interiorDoors ||
+          !containers || !drops || !barricades || !traps || !worklamps || !interiorDoors || !windows ||
           workbenchTier === undefined || workbenchProgress === undefined || workbenchCraftIdx === undefined
         ) return;
 
@@ -118,6 +119,7 @@ export class TrysteroPeerTransport implements NetTransport {
           traps,
           worklamps,
           interiorDoors,
+          windows,
           workbenchTier,
           workbenchProgress,
           workbenchCraftIdx,

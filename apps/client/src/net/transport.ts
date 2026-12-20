@@ -1,6 +1,6 @@
 import { parseMapId, type GameMode, type MapId, type PlayerInput, type SimEvent, type Snapshot } from '@chokepoint/engine';
 
-export const COOP_APP_ID = 'chokepoint-coop-v04';
+export const COOP_APP_ID = 'chokepoint-coop-v05';
 
 export interface LobbyMember {
   id: string;
@@ -142,6 +142,7 @@ export type WireSnapshot = Omit<
   | 'traps'
   | 'worklamps'
   | 'interiorDoors'
+  | 'windows'
   | 'workbenchTier'
   | 'workbenchProgress'
   | 'workbenchCraftIdx'
@@ -154,6 +155,7 @@ export type WireSnapshot = Omit<
   traps?: Snapshot['traps'];
   worklamps?: Snapshot['worklamps'];
   interiorDoors?: Snapshot['interiorDoors'];
+  windows?: Snapshot['windows'];
   workbenchTier?: Snapshot['workbenchTier'];
   workbenchProgress?: Snapshot['workbenchProgress'];
   workbenchCraftIdx?: Snapshot['workbenchCraftIdx'];
@@ -181,18 +183,23 @@ function fortChanged(snap: Snapshot, prev: Snapshot | null): boolean {
     snap.barricades.length !== prev.barricades.length ||
     snap.traps.length !== prev.traps.length ||
     snap.worklamps.length !== prev.worklamps.length ||
-    snap.interiorDoors.length !== prev.interiorDoors.length
+    snap.interiorDoors.length !== prev.interiorDoors.length ||
+    snap.windows.length !== prev.windows.length
   ) return true;
   if (snap.barricades.some((b, i) => {
     const old = prev.barricades[i];
     return b.id !== old.id || b.hp !== old.hp || b.maxHp !== old.maxHp || b.tier !== old.tier ||
-      b.interior !== old.interior || b.wasDamaged !== old.wasDamaged;
+      b.interior !== old.interior || b.wasDamaged !== old.wasDamaged || b.doorOpen !== old.doorOpen;
   })) return true;
   if (snap.traps.some((t, i) => {
     const old = prev.traps[i];
     return t.id !== old.id || t.built !== old.built || t.hp !== old.hp || t.sprung !== old.sprung || t.ownerId !== old.ownerId;
   })) return true;
   if (snap.worklamps.some((w, i) => w.built !== prev.worklamps[i].built || w.hp !== prev.worklamps[i].hp)) return true;
+  if (snap.windows.some((w, i) => {
+    const old = prev.windows[i];
+    return w.id !== old.id || w.glassIntact !== old.glassIntact || w.tier !== old.tier || w.hp !== old.hp;
+  })) return true;
   return snap.interiorDoors.some((d, i) => {
     const old = prev.interiorDoors[i];
     return d.status !== old.status || d.hp !== old.hp || d.swingDir !== old.swingDir;
@@ -212,6 +219,7 @@ export function snapshotForWire(
     traps,
     worklamps,
     interiorDoors,
+    windows,
     workbenchTier,
     workbenchProgress,
     workbenchCraftIdx,
@@ -225,7 +233,7 @@ export function snapshotForWire(
     fortTick: sendFort ? snap.tick : fortTick,
     ...(sendLoot ? { containers, drops } : {}),
     ...(sendFort
-      ? { barricades, traps, worklamps, interiorDoors, workbenchTier, workbenchProgress, workbenchCraftIdx }
+      ? { barricades, traps, worklamps, interiorDoors, windows, workbenchTier, workbenchProgress, workbenchCraftIdx }
       : {}),
   };
 }

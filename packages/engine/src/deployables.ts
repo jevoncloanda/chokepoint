@@ -31,10 +31,11 @@ export function createDeployableSlots(map: MapDef): TrapSlotState[] {
     const point = { x, y, w: 0, h: 0 };
     const cover = kind === 'sandbag';
     if (!isInsideCompound(x, y, map) ||
-        map.walls.some((r) => rectDistance(r, bounds) < (cover ? 90 : 18)) ||
-        map.lowCover.some((r) => rectDistance(r, bounds) < (cover ? 76 : 18)) ||
+        map.walls.some((r) => rectDistance(r, bounds) < (cover ? 90 : 24)) ||
+        map.lowCover.some((r) => rectDistance(r, bounds) < (cover ? 76 : 24)) ||
         (cover && map.playerSpawns.some((p) => circleIntersectsRect(p.x, p.y, 52, bounds))) ||
         map.doorways.some((door) => rectDistance(door, point) < 94) ||
+        map.windows.some((win) => rectDistance(win, point) < 94) ||
         protectedSites.some((s) => distSq(x, y, s.x, s.y) < 80 ** 2) ||
         slots.some((s) => distSq(x, y, s.x, s.y) < (cover && s.kind === 'sandbag' ? 150 : 92) ** 2)) {
       return false;

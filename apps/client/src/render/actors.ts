@@ -20,6 +20,7 @@ import {
   type ZombieAction,
 } from './assets';
 import type { SnapshotInterpolator } from './interp';
+import { drawClawSlash } from './effects';
 import { SPRITE_ANIMS, type SpriteAnimMeta } from './sprite-manifest';
 
 /** High-contrast squad colours (blue, amber, green, pink, violet, orange) readable on grass, asphalt & floors. */
@@ -401,21 +402,97 @@ export class ActorPainter {
 
       if (e.isBoss) this.drawBossAura(ctx, pos.x, pos.y, r, e.kind, nowMs);
 
+      const animState = e.animState ?? 'move';
       const speed = Math.hypot(e.vx, e.vy);
-      const attacking = this.isAttacking(e, snap);
-      let action: ZombieAction = speed > 6 ? 'move' : 'idle';
-      if (attacking) action = 'attack';
+      const useAttackStrip = animState === 'attack' || animState === 'bash' || this.isAttacking(e, snap);
+      let action: ZombieAction = speed > 6 || animState === 'crawl' ? 'move' : 'idle';
+      if (useAttackStrip) action = 'attack';
       const strip = action === 'attack' ? attack : action === 'move' ? move : idle;
+
+      // Procedural tactile animation offsets layered cleanly over Riley Gombart sprite strips
+      let ox = 0;
+      let oy = 0;
+      let twist = 0;
+      let sx = 1;
+      let sy = 1;
+      const phase = e.animPhase ?? 0;
+      const swing: 1 | -1 = e.animSwing ?? 1;
+
+      if (animState === 'bash') {
+        // Wind-up pull-back (0..0.28) -> snappy forward slam lunge (0.28..0.55) with shoulder punch & impact squash
+        if (phase < 0.28) {
+          const u = phase / 0.28;
+          ox = -4.5 * u;
+          twist = -0.18 * swing * u;
+          sx = 1 - 0.06 * u;
+          sy = 1 + 0.05 * u;
+        } else if (phase < 0.58) {
+          const u = (phase - 0.28) / 0.3;
+          const peak = Math.sin(u * Math.PI);
+          ox = -4.5 + 13 * Math.min(1, u * 1.4);
+          twist = (0.26 * peak - 0.06) * swing;
+          sx = 1 + 0.1 * peak - (u > 0.65 ? 0.12 : 0);
+          sy = 1 - 0.07 * peak + (u > 0.65 ? 0.14 : 0);
+        } else {
+          const u = Math.min(1, (phase - 0.58) / 0.42);
+          ox = 4.5 * (1 - u);
+          twist = 0.08 * swing * (1 - u);
+        }
+      } else if (animState === 'attack') {
+        // Telegraphed shoulder wind-up -> forward swipe lunge
+        if (phase < 0.22) {
+          const u = phase / 0.22;
+          ox = -3.2 * u;
+          twist = -0.2 * swing * u;
+        } else if (phase < 0.62) {
+          const u = (phase - 0.22) / 0.4;
+          const lunge = Math.sin(u * Math.PI);
+          ox = 7.5 * lunge;
+          twist = (-0.2 + 0.48 * u) * swing;
+          sx = 1 + 0.09 * lunge;
+          sy = 1 - 0.06 * lunge;
+        } else {
+          const u = Math.min(1, (phase - 0.62) / 0.38);
+          twist = 0.22 * swing * (1 - u);
+        }
+      } else if (animState === 'crawl') {
+        // Compressed, forward-leaning scramble with alternating shoulder pull across window sill
+        const scramble = Math.sin(phase * Math.PI * 6);
+        ox = Math.abs(scramble) * 2.2;
+        oy = scramble * 2.5;
+        twist = scramble * 0.24;
+        sx = 1.15;
+        sy = 0.84;
+      } else if (animState === 'spit') {
+        // Brief pull-back heave -> forward spit recoil
+        if (phase < 0.35) {
+          const u = phase / 0.35;
+          ox = -5 * u;
+          sx = 1 - 0.1 * u;
+          sy = 1 + 0.12 * u;
+        } else {
+          const u = Math.min(1, (phase - 0.35) / 0.65);
+          const heave = Math.sin(u * Math.PI);
+          ox = 6.5 * heave;
+          sx = 1 + 0.14 * heave;
+          sy = 1 - 0.1 * heave;
+        }
+      }
 
       ctx.save();
       ctx.translate(pos.x, pos.y);
-      ctx.rotate(a.angle);
+      ctx.rotate(a.angle + twist);
+      if (ox !== 0 || oy !== 0) ctx.translate(ox, oy);
+      if (sx !== 1 || sy !== 1) ctx.scale(sx, sy);
       if (strip) {
         this.drawZombieSprite(ctx, strip, e, a, action);
       } else {
         this.drawEnemyProcedural(ctx, e, nowMs);
       }
       this.drawEnemyGear(ctx, e, nowMs);
+      if (animState === 'attack' && (e.animTimer ?? 0) > 0) {
+        drawClawSlash(ctx, r, phase, swing);
+      }
       ctx.restore();
     }
   }
@@ -441,6 +518,7 @@ export class ActorPainter {
   }
 
   private isAttacking(e: EnemyState, snap: Snapshot): boolean {
+    if (e.animState === 'attack' || e.animState === 'bash') return true;
     if (e.kind === 'spitter' || e.kind === 'marksman') return (e.aimTimer ?? 0) > 0;
     const reach = e.radius + 34;
     for (const p of snap.players) {
@@ -471,9 +549,17 @@ export class ActorPainter {
     const bulk = e.kind === 'brute' || e.kind === 'juggernaut' || e.kind === 'breacher' ? 1.08 : 1;
     const scale = (2.5 * e.radius) / ZOMBIE_SPAN_PX;
     let frame: number;
-    if (action === 'move') frame = Math.floor((a.dist / (ZOMBIE_STRIDE * (e.radius / 14))) * meta.frames);
-    else if (action === 'attack') frame = Math.floor(a.t / 0.09);
-    else frame = Math.floor(a.t / 0.2);
+    if (e.animState === 'crawl') {
+      frame = Math.floor((e.animPhase ?? 0) * meta.frames * 2.5);
+    } else if (action === 'attack' && (e.animState === 'attack' || e.animState === 'bash') && e.animPhase !== undefined) {
+      frame = Math.min(meta.frames - 1, Math.floor(e.animPhase * meta.frames));
+    } else if (action === 'move') {
+      frame = Math.floor((a.dist / (ZOMBIE_STRIDE * (e.radius / 14))) * meta.frames);
+    } else if (action === 'attack') {
+      frame = Math.floor(a.t / 0.09);
+    } else {
+      frame = Math.floor(a.t / 0.2);
+    }
 
     const src = strip.tints[e.kind] ?? strip.base;
     if (bulk !== 1) ctx.scale(1, bulk);
