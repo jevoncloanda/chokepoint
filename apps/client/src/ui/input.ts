@@ -33,7 +33,8 @@ export class InputManager {
   private lastInputMode: 'mouse' | 'touch' = 'mouse';
   private seq = 1;
   private lastAimAngle = -Math.PI / 2;
-  private pendingReadyToggle = false;
+  private readyToggleTicks = 0;
+  private hudSwapTicks = 0;
   private pendingSwapPulse = false;
 
   readonly touch: TouchInputState = {
@@ -167,6 +168,8 @@ export class InputManager {
     this.touch.reload = false;
     this.touch.swap = false;
     this.touch.useUtility = false;
+    this.readyToggleTicks = 0;
+    this.hudSwapTicks = 0;
     this.mouseDown = false;
     this.rightMouseDown = false;
     this.hasMouseAim = false;
@@ -176,7 +179,13 @@ export class InputManager {
 
   triggerReadyToggle(): void {
     this.onUserGesture();
-    this.pendingReadyToggle = true;
+    // The simulation consumes the latest input on its own clock and triggers on the rising edge.
+    this.readyToggleTicks = 3;
+  }
+
+  triggerWeaponSwap(): void {
+    this.onUserGesture();
+    this.hudSwapTicks = 3;
   }
 
   isTouchMode(): boolean {
@@ -274,13 +283,13 @@ export class InputManager {
       this.keys.has('Digit1') ||
       this.keys.has('Digit2') ||
       this.touch.swap ||
-      this.pendingSwapPulse;
+      this.pendingSwapPulse || this.hudSwapTicks > 0;
 
     const isPrep = phase === 'prep';
     inp.ready =
       (isPrep && this.keys.has('KeyF')) ||
       this.keys.has('KeyG') ||
-      this.pendingReadyToggle;
+      this.readyToggleTicks > 0;
     inp.useUtility =
       (!isPrep && this.keys.has('KeyF')) ||
       this.keys.has('KeyC') ||
@@ -288,7 +297,8 @@ export class InputManager {
       this.rightMouseDown ||
       this.touch.useUtility;
 
-    this.pendingReadyToggle = false;
+    this.readyToggleTicks = Math.max(0, this.readyToggleTicks - 1);
+    this.hudSwapTicks = Math.max(0, this.hudSwapTicks - 1);
     this.pendingSwapPulse = false;
 
     return inp;
@@ -314,7 +324,7 @@ export class InputManager {
   private isUiControl(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false;
     return Boolean(
-      target.closest('.lobby-screen, .hud-btn, .touch-pads, .interact-prompt, .gameover-overlay, .rotate-guard')
+      target.closest('.lobby-screen, .hud-btn, .touch-pads, .loadout-bar, .interact-prompt, .gameover-overlay, .rotate-guard')
     );
   }
 }

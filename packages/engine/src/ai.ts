@@ -194,13 +194,14 @@ export const ENEMY_SPAWN_PLAYER_CLEARANCE = 1000;
 function findWaveSpawn(state: GameState, map: MapDef, rng: Rng, radius: number) {
   if (!map.enemySpawns.length) return null;
   const start = rng.int(0, map.enemySpawns.length - 1);
+  const playerClearance = map.training ? 260 : ENEMY_SPAWN_PLAYER_CLEARANCE;
   for (let i = 0; i < map.enemySpawns.length; i++) {
     const spawn = map.enemySpawns[(start + i) % map.enemySpawns.length];
     if (isInsideCompound(spawn.x, spawn.y, map)) continue;
     if (state.playerOrder.some((id) => {
       const player = state.players[id];
       return player && player.status !== 'dead' &&
-        distSq(spawn.x, spawn.y, player.x, player.y) < ENEMY_SPAWN_PLAYER_CLEARANCE ** 2;
+        distSq(spawn.x, spawn.y, player.x, player.y) < playerClearance ** 2;
     })) continue;
     if (state.enemies.some((e) => distSq(spawn.x, spawn.y, e.x, e.y) < (radius + e.radius + 8) ** 2)) continue;
     if (state.barricades.some((b) => b.hp > 0 && circleIntersectsRect(spawn.x, spawn.y, radius, b))) continue;
@@ -262,9 +263,10 @@ export function spawnWaveEnemy(
   if (state.enemiesRemainingToSpawn <= 0) return null;
   if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return null;
 
-  const kind = chooseEnemyKind(state.wave, rng);
+  const kind = map.training ? 'swarmer' : chooseEnemyKind(state.wave, rng);
   const spawned = spawnSpecificEnemy(state, kind, map, rng);
   if (spawned) {
+    if (map.training) spawned.speed *= 0.82;
     state.enemiesRemainingToSpawn -= 1;
   }
   return spawned;

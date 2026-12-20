@@ -1,4 +1,4 @@
-import { MAX_PLAYERS, MAX_SQUAD_BOTS, type GameMode, type MapId } from '@chokepoint/engine';
+import { MAX_PLAYERS, MAX_SQUAD_BOTS, type GameMode, type MapId, type SurvivalMapId } from '@chokepoint/engine';
 import { getSavedCheckpointSummary, type LobbyUpdate } from '../net/transport';
 import { loadRunRecords } from '../storage/records';
 import { formatMapName } from './menus';
@@ -113,6 +113,7 @@ export class LobbyView {
             <p class="card-sub">Offline 20 Hz simulation. Scavenge outside, fortify doors, clear boss sieges.</p>
             <div class="btn-row">
               <button type="button" class="btn btn-amber" data-testid="btn-solo">PLAY SOLO</button>
+              <button type="button" class="btn btn-ghost" data-testid="btn-tutorial" title="Solo Training Yard">TUTORIAL</button>
               <button type="button" class="btn btn-ghost" data-testid="btn-resume-solo" hidden>RESUME WAVE</button>
             </div>
             <div class="controls-hint">PC: WASD · Mouse Aim/Fire · E Use · F Ready/Util · R Reload · Space Dash · Mobile: Dual Sticks</div>
@@ -233,6 +234,9 @@ export class LobbyView {
     this.el.querySelector('[data-testid="btn-solo"]')?.addEventListener('click', () => {
       callbacks.onPlaySolo(getName(), this.selectedMap, this.selectedMode, false, Number(this.botSelect.value));
     });
+    this.el.querySelector('[data-testid="btn-tutorial"]')?.addEventListener('click', () => {
+      callbacks.onPlaySolo(getName(), 'tutorial', 'standard', false, 0);
+    });
     this.resumeBtn.addEventListener('click', () => {
       callbacks.onPlaySolo(getName(), this.selectedMap, this.selectedMode, true, Number(this.botSelect.value));
     });
@@ -313,7 +317,7 @@ export class LobbyView {
   refreshBestBadges(): void {
     const records = loadRunRecords();
     this.el.querySelectorAll<HTMLElement>('[data-best-map]').forEach((badge) => {
-      const mapId = badge.dataset.bestMap as MapId;
+      const mapId = badge.dataset.bestMap as SurvivalMapId;
       const best = records.bestWave[mapId]?.[this.selectedMode] ?? 0;
       if (best > 0) {
         badge.textContent = `W${best}`;

@@ -31,7 +31,6 @@ declare global {
 }
 
 class ChokepointApp {
-  private pendingHudSwap = false;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private viewportW = 1;
@@ -81,7 +80,7 @@ class ChokepointApp {
     this.input = new InputManager(this.canvas, unlockAudio);
 
     this.hud = new HudView(appEl, {
-      onSwapWeapon: () => { this.pendingHudSwap = true; unlockAudio(); },
+      onSwapWeapon: () => this.input.triggerWeaponSwap(),
       onToggleReady: () => this.input.triggerReadyToggle(),
       onToggleMute: () => {
         const next = !this.audio.isMuted();
@@ -101,6 +100,7 @@ class ChokepointApp {
         return next;
       },
       onPlayAgain: () => void this.playAgain(),
+      onDeploySafehouse: () => void this.startSolo(this.lastRunConfig?.playerName ?? 'Operator', 'safehouse', 'standard', false, 0),
       onExitToLobby: () => this.leaveSession(),
     });
 
@@ -313,7 +313,6 @@ class ChokepointApp {
     this.transport?.disconnect();
     this.transport = null;
     this.inMatch = false;
-    this.pendingHudSwap = false;
     this.input.resetForMatch();
     this.interpolator.reset();
     this.hud.hide();
@@ -329,8 +328,6 @@ class ChokepointApp {
 
     // Aim is resolved every render frame against the drawn player & camera (1:1 with the cursor).
     const sampled = this.input.sampleInput(this.lastAimAngle, snap?.phase ?? 'prep');
-    sampled.swap ||= this.pendingHudSwap;
-    this.pendingHudSwap = false;
     this.interpolator.recordLocalInput(sampled, localPlayer, map, performance.now());
     this.transport.sendInput(sampled);
   }
@@ -405,8 +402,10 @@ class ChokepointApp {
 
     if (snap && this.inMatch) {
       const action = actionIcon(prompt, weaponDrop);
+      const minimap = this.renderer.getMinimapBounds(w, h);
+      this.hud.updateTrainingObjective(snap.phase === 'gameover' ? undefined : snap.tutorialStep, touchMode, minimap);
       this.hud.positionInteractPrompt(prompt, target ? this.renderer.projectInteractTarget(target.x, target.y) : null,
-        touchMode, action, this.renderer.getMinimapBounds(w, h));
+        touchMode, action, minimap);
       this.touch.update(localPlayer, prompt, action);
     }
 

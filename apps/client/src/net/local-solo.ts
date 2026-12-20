@@ -113,7 +113,7 @@ export class LocalSoloTransport implements NetTransport {
     if (!this.state) return;
     const map = getMapById(this.state.mapId);
     const events = stepSimulation(this.state, this.inputsByPlayer, map);
-    if (events.some((e) => e.type === 'wave_clear')) {
+    if (!map.training && events.some((e) => e.type === 'wave_clear')) {
       saveCheckpointLocal(serializeCheckpoint(this.state));
     }
     if (events.length > 0) {

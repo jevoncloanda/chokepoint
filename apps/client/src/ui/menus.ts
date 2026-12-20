@@ -2,12 +2,14 @@ import type { GameMode, MapId, Snapshot } from '@chokepoint/engine';
 
 export interface PostRunSummaryCallbacks {
   onPlayAgain: () => void;
+  onDeploySafehouse: () => void;
   onExitToLobby: () => void;
 }
 
 export function formatMapName(mapId: MapId): string {
   if (mapId === 'precinct') return 'Precinct';
   if (mapId === 'clinic') return 'Clinic';
+  if (mapId === 'tutorial') return 'Training Yard';
   return 'Safehouse';
 }
 
@@ -30,6 +32,9 @@ export class PostRunMenuView {
   private barricadesValEl: HTMLElement;
   private revivesValEl: HTMLElement;
   private playAgainBtn: HTMLButtonElement;
+  private deployBtn: HTMLButtonElement;
+  private lobbyBtn: HTMLButtonElement;
+  private statsGrid: HTMLElement;
 
   constructor(root: HTMLElement, callbacks: PostRunSummaryCallbacks) {
     this.el = document.createElement('div');
@@ -64,6 +69,7 @@ export class PostRunMenuView {
         </div>
         <div class="postrun-actions">
           <button type="button" class="btn btn-amber" data-testid="btn-play-again">PLAY AGAIN</button>
+          <button type="button" class="btn btn-amber" data-testid="btn-deploy-safehouse" hidden>DEPLOY TO SAFEHOUSE</button>
           <button type="button" class="btn btn-steel" data-testid="btn-gameover-lobby">RETURN TO LOBBY</button>
         </div>
       </div>
@@ -79,11 +85,13 @@ export class PostRunMenuView {
     this.barricadesValEl = this.el.querySelector('[data-testid="stat-barricades"]') as HTMLElement;
     this.revivesValEl = this.el.querySelector('[data-testid="stat-revives"]') as HTMLElement;
     this.playAgainBtn = this.el.querySelector('[data-testid="btn-play-again"]') as HTMLButtonElement;
+    this.deployBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-deploy-safehouse"]')!;
+    this.lobbyBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-gameover-lobby"]')!;
+    this.statsGrid = this.el.querySelector<HTMLElement>('.postrun-grid')!;
 
     this.playAgainBtn.addEventListener('click', () => callbacks.onPlayAgain());
-    this.el.querySelector('[data-testid="btn-gameover-lobby"]')?.addEventListener('click', () => {
-      callbacks.onExitToLobby();
-    });
+    this.deployBtn.addEventListener('click', () => callbacks.onDeploySafehouse());
+    this.lobbyBtn.addEventListener('click', () => callbacks.onExitToLobby());
   }
 
   show(snap: Snapshot, isNewBest: boolean, canPlayAgain: boolean): void {
@@ -106,6 +114,23 @@ export class PostRunMenuView {
     this.barricadesValEl.textContent = String(snap.barricadesBuilt);
     this.revivesValEl.textContent = String(snap.revives);
     this.playAgainBtn.hidden = !canPlayAgain;
+    this.playAgainBtn.textContent = 'PLAY AGAIN';
+    this.lobbyBtn.textContent = 'RETURN TO LOBBY';
+    this.statsGrid.hidden = false;
+    this.deployBtn.hidden = true;
+  }
+
+  showTraining(complete: boolean): void {
+    this.el.hidden = false;
+    this.el.classList.toggle('is-victory', complete);
+    this.titleEl.textContent = complete ? 'TRAINING COMPLETE' : 'TRAINING FAILED';
+    this.subtitleEl.textContent = complete ? 'Training Yard secured.' : 'The Training Yard is ready for another run.';
+    this.bestBadgeEl.hidden = true;
+    this.statsGrid.hidden = true;
+    this.playAgainBtn.hidden = complete;
+    this.playAgainBtn.textContent = 'RETRY TRAINING';
+    this.deployBtn.hidden = !complete;
+    this.lobbyBtn.textContent = 'BACK TO LOBBY';
   }
 
   hide(): void {

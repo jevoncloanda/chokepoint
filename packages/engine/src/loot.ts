@@ -78,7 +78,8 @@ export function openContainer(
   switch (container.kind) {
     case 'weapon_case': {
       const heavyOdds = Math.min(0.62, 0.14 + (state.wave - 1) * 0.055);
-      const weaponId = rng.next() < heavyOdds ? rng.pick(HEAVY_WEAPONS) : rng.pick(FIELD_WEAPONS);
+      const weaponId = map.training ? 'mp5'
+        : rng.next() < heavyOdds ? rng.pick(HEAVY_WEAPONS) : rng.pick(FIELD_WEAPONS);
       dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId }, { kind: 'ammo', amount: rng.int(26, 46) });
       break;
     }

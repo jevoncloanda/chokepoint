@@ -585,6 +585,7 @@ type Dressing =
   | { kind: 'iv_stand'; x: number; y: number; tipped?: boolean };
 
 const DRESSING: Record<MapId, Dressing[]> = {
+  tutorial: [],
   safehouse: [
     // Living room and dining wing
     { kind: 'rug', x: 1480, y: 1225, w: 230, h: 150, color: '#582924', trim: '#92754a' },
@@ -653,6 +654,10 @@ const DRESSING: Record<MapId, Dressing[]> = {
 };
 
 const OUTER_DRESSING: Record<MapId, Dressing[]> = {
+  tutorial: [
+    { kind: 'grate', x: 1050, y: 1005, w: 50, h: 32 },
+    { kind: 'rack', x: 686, y: 911, w: 28, h: 100 },
+  ],
   safehouse: [
     { kind: 'bed', x: 494, y: 668, w: 64, h: 101, color: '#414c43' },
     { kind: 'shelf', x: 593, y: 668, w: 172, h: 22 },
@@ -706,7 +711,30 @@ function castShadow(
   ctx.fillRect(x + d, y + d, w, h);
 }
 
+const DRESSING_SCALES: Partial<Record<Dressing['kind'], number>> = {
+  desk: 0.83,
+  lcounter: 0.8,
+  gurney: 0.78,
+  grate: 0.5,
+};
+
 function drawDressing(ctx: CanvasRenderingContext2D, d: Dressing): void {
+  const scale = DRESSING_SCALES[d.kind];
+  if (!scale || !('w' in d)) {
+    drawDressingDetail(ctx, d);
+    return;
+  }
+  const cx = d.x + d.w / 2;
+  const cy = d.y + d.h / 2;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+  ctx.translate(-cx, -cy);
+  drawDressingDetail(ctx, d);
+  ctx.restore();
+}
+
+function drawDressingDetail(ctx: CanvasRenderingContext2D, d: Dressing): void {
   switch (d.kind) {
     case 'rug': {
       // Grounded edge shadow + worn woven fabric + frayed fringe
@@ -1213,14 +1241,16 @@ function drawLowCover(
     ctx.fillStyle = precinct ? '#2c3540' : '#4a3a29';
     ctx.fillRect(c.x, c.y, c.w, c.h);
     ctx.fillStyle = precinct ? '#545f6b' : '#7a6c58';
-    ctx.fillRect(c.x + 3, c.y + 3, c.w - 6, c.h - 9);
+    ctx.fillRect(c.x + 3, c.y + 4, c.w - 6, c.h - 12);
     ctx.fillStyle = 'rgba(220, 215, 200, 0.14)';
     ctx.fillRect(c.x + 3, c.y + 3, c.w - 6, 2);
     // Clutter: radio/terminal & weathered papers
     ctx.fillStyle = '#161b22';
-    ctx.fillRect(c.x + c.w * 0.62, c.y + 7, 22, 14);
+    ctx.fillRect(c.x + c.w * 0.62, c.y + 7, 15, 10);
     ctx.fillStyle = '#a8a295';
-    ctx.fillRect(c.x + 10, c.y + 8, 16, 11);
+    ctx.fillRect(c.x + 10, c.y + 8, 12, 8);
+    ctx.fillStyle = '#202424';
+    for (let x = c.x + 34; x < c.x + c.w - 3; x += 34) ctx.fillRect(x, c.y + c.h - 8, 1, 6);
     ctx.strokeStyle = '#12161b';
     ctx.lineWidth = 2.2;
     ctx.strokeRect(c.x + 1, c.y + 1, c.w - 2, c.h - 2);
@@ -1273,9 +1303,14 @@ function drawLowCover(
 function drawSupplyStations(ctx: CanvasRenderingContext2D, map: MapDef, v: View): void {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '700 8.5px monospace';
+  ctx.font = '700 9.5px monospace';
   for (const st of map.supplyStations) {
     if (!overlaps(st.x - 28, st.y - 18, 62, 49, v)) continue;
+    const scale = st.kind === 'medkit' ? 0.76 : st.kind === 'ammo' ? 0.8 : 0.86;
+    ctx.save();
+    ctx.translate(st.x, st.y);
+    ctx.scale(scale, scale);
+    ctx.translate(-st.x, -st.y);
     const isAmmo = st.kind === 'ammo';
     // Grounded cast shadow
     ctx.fillStyle = 'rgba(6, 8, 12, 0.48)';
@@ -1430,6 +1465,7 @@ function drawSupplyStations(ctx: CanvasRenderingContext2D, map: MapDef, v: View)
       ctx.fillStyle = '#fb923c';
       ctx.fillText('ORD', st.x, st.y + 23.5);
     }
+    ctx.restore();
   }
 }
 

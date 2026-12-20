@@ -540,14 +540,74 @@ function expandMap(map: MapDef): MapDef {
   return map;
 }
 
+export function createTrainingMap(): MapDef {
+  const width = 2000;
+  const height = 1600;
+  const compoundBounds = { x: 620, y: 580, w: 760, h: 540 };
+  const north = doorway('training_north', 'Yard Entrance', 900, 580, 200);
+  const east = doorway('training_east', 'Service Exit', 1356, 892, 200, 'v');
+  const interior = doorway('training_interior', 'Workshop Door', 900, 850, 200, 'h', true);
+  return {
+    id: 'tutorial',
+    name: 'Training Yard',
+    width,
+    height,
+    compoundBounds,
+    training: {
+      moveZone: { x: 1000, y: 480, radius: 62 },
+      weaponCaseId: 'training_weapon',
+      toolCacheId: 'training_tools',
+      barricadeId: north.id,
+    },
+    zones: [
+      { kind: 'grass', x: 0, y: 0, w: width, h: height },
+      { kind: 'road', x: 250, y: 140, w: 1500, h: 220 },
+      { kind: 'road', x: 250, y: 360, w: 220, h: 950 },
+      { kind: 'road', x: 250, y: 1310, w: 1500, h: 220 },
+      { kind: 'road', x: 1530, y: 360, w: 220, h: 950 },
+      { kind: 'parking_lot', x: 640, y: 360, w: 720, h: 220 },
+      { kind: 'compound_floor', x: 620, y: 580, w: 760, h: 270, floor: 'wood', lampRadius: 250 },
+      { kind: 'compound_floor', x: 620, y: 850, w: 760, h: 270, floor: 'concrete', lampRadius: 235 },
+    ],
+    walls: [
+      ...wall(620, 580, 760, WALL_T, north),
+      ...wall(620, 1096, 760, WALL_T),
+      ...wall(620, 580, WALL_T, 540),
+      ...wall(1356, 580, WALL_T, 540, east),
+      ...wall(644, 850, 712, WALL_T, interior),
+    ],
+    lowCover: [
+      { kind: 'counter', x: 768, y: 710, w: 68, h: 32 },
+      { kind: 'crate', x: 1155, y: 710, w: 57, h: 36 },
+    ],
+    doorways: [north, east, interior],
+    trapSlots: [{ id: 'training_wire', kind: 'wire', x: 1000, y: 292, radius: 64, cost: WIRE_COST }],
+    worklampSlots: [],
+    supplyStations: [
+      { id: 'training_bench', kind: 'workbench', label: 'Workbench', x: 820, y: 980, cost: WORKBENCH_T2_COST },
+      { id: 'training_ammo', kind: 'ammo', label: 'Ammo Bench', x: 1190, y: 970, cost: BENCH_AMMO_COST },
+    ],
+    containerSpawns: [
+      { id: 'training_weapon', kind: 'weapon_case', x: 845, y: 415 },
+      { id: 'training_tools', kind: 'tool_cache', x: 1155, y: 415 },
+    ],
+    playerSpawns: [{ x: 1000, y: 701 }],
+    enemySpawns: [
+      { x: 905, y: 190 }, { x: 1000, y: 190 }, { x: 1095, y: 190 },
+      { x: 1635, y: 930 }, { x: 1635, y: 1040 },
+    ],
+  };
+}
+
 export const MAPS: Record<MapId, MapDef> = {
   safehouse: createNeighborhoodMap(),
   precinct: createPrecinctMap(),
   clinic: createClinicMap(),
+  tutorial: createTrainingMap(),
 };
 
 export function parseMapId(mapId: string | undefined): MapId {
-  if (mapId === 'precinct' || mapId === 'clinic') return mapId;
+  if (mapId === 'precinct' || mapId === 'clinic' || mapId === 'tutorial') return mapId;
   return 'safehouse';
 }
 

@@ -47,7 +47,9 @@ export const DASH_COOLDOWN_SEC = 2.5;
 export const INTERACT_RADIUS = 72;
 export const AUTO_PICKUP_RADIUS = 38;
 
-export type MapId = 'safehouse' | 'precinct' | 'clinic';
+export type SurvivalMapId = 'safehouse' | 'precinct' | 'clinic';
+export type MapId = SurvivalMapId | 'tutorial';
+export type TutorialStep = 0 | 1 | 2 | 3 | 4 | 5;
 export type WorkbenchTier = 1 | 2 | 3;
 export type InteriorDoorStatus = 'closed' | 'open' | 'broken';
 export type GameMode = 'standard' | 'marathon';
@@ -371,6 +373,12 @@ export interface MapDef {
   }>;
   playerSpawns: Array<{ x: number; y: number }>;
   enemySpawns: Array<{ x: number; y: number }>;
+  training?: {
+    moveZone: { x: number; y: number; radius: number };
+    weaponCaseId: string;
+    toolCacheId: string;
+    barricadeId: string;
+  };
 }
 
 export type SimEvent =
@@ -426,6 +434,7 @@ export type SimEvent =
   | { type: 'game_over'; wave: number };
 
 export interface GameState {
+  tutorialStep?: TutorialStep;
   botCount: number;
   nightTwist: NightTwist | null;
   seed: number;
@@ -461,6 +470,7 @@ export interface GameState {
 }
 
 export interface Snapshot {
+  tutorialStep?: TutorialStep;
   nightTwist: NightTwist | null;
   tick: number;
   mapId: MapId;
