@@ -78,6 +78,10 @@ export class MapChunkCache {
     const { ctx } = chunk;
     const x = col * CHUNK_SIZE - CHUNK_BLEED;
     const y = row * CHUNK_SIZE - CHUNK_BLEED;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    // Clear the bleed too, because this surface may have held a different tile.
     ctx.clearRect(0, 0, CHUNK_TEXTURE_SIZE, CHUNK_TEXTURE_SIZE);
     ctx.save();
     ctx.translate(-x, -y);

@@ -16,7 +16,7 @@ export type ZombieAction = 'idle' | 'move' | 'attack';
 
 export interface SpriteStrip {
   meta: SpriteAnimMeta;
-  base: HTMLCanvasElement;
+  base: HTMLImageElement;
   flash: HTMLCanvasElement;
   tints: Partial<Record<EnemyKind, HTMLCanvasElement>>;
 }
@@ -86,11 +86,13 @@ class SpriteBank {
         const meta: SpriteAnimMeta = SPRITE_ANIMS[key];
         try {
           const img = await loadImage(meta.src);
-          const base = makeCanvas(img.naturalWidth, img.naturalHeight);
-          base.getContext('2d')?.drawImage(img, 0, 0);
+          await img.decode();
+          if (img.naturalWidth < meta.w * meta.frames || img.naturalHeight < meta.h) {
+            throw new Error(`sprite dimensions do not match the strip: ${meta.src}`);
+          }
           const strip: SpriteStrip = {
             meta,
-            base,
+            base: img,
             flash: bakeVariant(img, '#ffffff', 1),
             tints: {},
           };
@@ -153,7 +155,7 @@ export function zombieKey(action: ZombieAction): SpriteAnimKey {
  */
 export function drawStripFrame(
   ctx: CanvasRenderingContext2D,
-  source: HTMLCanvasElement,
+  source: HTMLImageElement | HTMLCanvasElement,
   meta: SpriteAnimMeta,
   frame: number,
   scale: number

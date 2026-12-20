@@ -34,8 +34,8 @@ export interface NetTelemetry {
  */
 export class HudView {
   readonly el: HTMLElement;
-  minimapTop = 0;
-  minimapRight = 0;
+  private topBar: HTMLElement;
+  private minimapAnchor: { top: number; right: number } | null = null;
   private loadoutMarkup = '';
   private squadSignature = '';
   private lastSnapshot: Snapshot | null = null;
@@ -125,11 +125,12 @@ export class HudView {
     this.bossFillEl = this.el.querySelector('[data-testid="boss-bar-fill"]') as HTMLElement;
     this.bossHpText = this.el.querySelector('[data-testid="boss-hp-text"]') as HTMLElement;
     this.loadoutEl = this.el.querySelector('[data-testid="loadout-bar"]') as HTMLElement;
-    const top = this.el.querySelector<HTMLElement>('.hud-top')!;
-    new ResizeObserver(() => {
-      this.minimapTop = top.offsetTop + top.offsetHeight + 12;
-      this.minimapRight = this.el.clientWidth - top.offsetLeft - top.offsetWidth;
-    }).observe(top);
+    this.topBar = this.el.querySelector<HTMLElement>('.hud-top')!;
+    const invalidateAnchor = () => { this.minimapAnchor = null; };
+    const observer = new ResizeObserver(invalidateAnchor);
+    observer.observe(this.topBar);
+    observer.observe(this.el);
+    window.addEventListener('resize', invalidateAnchor);
     this.loadoutEl.addEventListener('click', (event) => {
       if (event.target instanceof Element && event.target.closest('button[data-swap]')) callbacks.onSwapWeapon();
     });
@@ -173,6 +174,16 @@ export class HudView {
     if (tension !== null) this.tensionBtn.textContent = tension ? 'PULSE ON' : 'PULSE OFF';
   }
 
+  /** Measure the wrapped header in CSS pixels before drawing the minimap underneath it. */
+  getMinimapAnchor(): { top: number; right: number } {
+    if (!this.minimapAnchor) {
+      const bar = this.topBar.getBoundingClientRect();
+      const layer = this.el.getBoundingClientRect();
+      this.minimapAnchor = { top: bar.bottom - layer.top + 12, right: layer.right - bar.right };
+    }
+    return this.minimapAnchor;
+  }
+
   show(telemetry: NetTelemetry): void {
     this.el.hidden = false;
     this.endOverlayEl.hidden = true;
@@ -180,6 +191,7 @@ export class HudView {
   }
 
   updateTelemetry(telemetry: NetTelemetry): void {
+    this.minimapAnchor = null;
     if (telemetry.mode === 'solo') {
       this.netBadge.textContent = 'SOLO';
     } else if (telemetry.mode === 'host') {
@@ -200,6 +212,7 @@ export class HudView {
     if (snap === this.lastSnapshot && localPlayerId === this.lastLocalId && compact === this.lastCompact) {
       return this.lastPrompt;
     }
+    this.minimapAnchor = null;
     this.lastSnapshot = snap;
     this.lastLocalId = localPlayerId;
     this.lastCompact = compact;

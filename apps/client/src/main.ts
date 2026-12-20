@@ -31,6 +31,8 @@ class ChokepointApp {
   private pendingHudSwap = false;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private viewportW = 1;
+  private viewportH = 1;
   private renderer: CutawayRenderer;
   private interpolator: SnapshotInterpolator;
   private audio: TacticalAudio;
@@ -114,6 +116,8 @@ class ChokepointApp {
     spriteBank.onProgress((done, total, ready) => this.lobby.setAssetProgress(done, total, ready));
     void spriteBank.load();
 
+    // Android's browser chrome can change the CSS canvas size independently of the layout viewport.
+    new ResizeObserver(() => this.resizeCanvas()).observe(this.canvas);
     window.addEventListener('resize', () => this.resizeCanvas());
     this.resizeCanvas();
 
@@ -135,19 +139,20 @@ class ChokepointApp {
       },
       getAimAngle: () => this.lastAimAngle,
       getChunkCacheStats: () => this.renderer.getChunkCacheStats(),
-      getMinimapBounds: () => this.renderer.getMinimapBounds(window.innerWidth, window.innerHeight),
+      getMinimapBounds: () => this.renderer.getMinimapBounds(this.viewportW, this.viewportH),
     };
 
     requestAnimationFrame((now) => this.frame(now));
   }
 
   private resizeCanvas(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.canvas.width = Math.max(1, Math.floor(w * dpr));
-    this.canvas.height = Math.max(1, Math.floor(h * dpr));
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    this.viewportW = Math.max(1, this.canvas.clientWidth);
+    this.viewportH = Math.max(1, this.canvas.clientHeight);
+    const width = Math.ceil(this.viewportW * dpr);
+    const height = Math.ceil(this.viewportH * dpr);
+    if (this.canvas.width !== width) this.canvas.width = width;
+    if (this.canvas.height !== height) this.canvas.height = height;
     this.renderer.setDevicePixelRatio(dpr);
     this.touch.setVisible(this.inMatch);
   }
@@ -297,8 +302,8 @@ class ChokepointApp {
     const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
 
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.viewportW;
+    const h = this.viewportH;
     const snap = this.interpolator.getLatestSnapshot();
     const localId = this.transport?.localPlayerId ?? '';
 
@@ -320,7 +325,10 @@ class ChokepointApp {
       this.touch.update(localPlayer, prompt);
     }
 
-    this.renderer.setMinimapAnchor(this.hud.minimapTop, this.hud.minimapRight);
+    if (snap) {
+      const anchor = this.hud.getMinimapAnchor();
+      this.renderer.setMinimapAnchor(anchor.top, anchor.right);
+    }
     this.renderer.render(
       this.ctx,
       w,

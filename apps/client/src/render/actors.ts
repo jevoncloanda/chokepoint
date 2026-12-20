@@ -177,6 +177,7 @@ export class ActorPainter {
       ctx.fill();
 
       // Squad tactical ring + chevron
+      ctx.save();
       ctx.strokeStyle = p.status === 'downed' ? '#ef4444' : squad;
       ctx.globalAlpha = 0.9;
       ctx.lineWidth = isLocal ? 2.6 : 2;
@@ -184,7 +185,6 @@ export class ActorPainter {
       ctx.arc(pos.x, pos.y, 23, 0, Math.PI * 2);
       ctx.stroke();
       ctx.globalAlpha = 1;
-      ctx.save();
       ctx.translate(pos.x, pos.y);
       ctx.rotate(aim);
       ctx.fillStyle = squad;
