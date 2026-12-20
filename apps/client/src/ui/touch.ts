@@ -8,13 +8,14 @@ const AUTO_FIRE_THRESHOLD = 0.7;
  * Mobile Landscape touch layer:
  * - Floating left move stick
  * - Floating right aim stick with outer-ring >= 70% auto-fire
- * - Large contextual USE pad, DASH pad with radial cooldown, RELOAD, SWAP, and UTIL chips
+ * - Large contextual USE pad, DASH pad with radial cooldown, RLD and UTIL chips
  * - Portrait rotate-to-landscape guard with dismiss toggle
  */
 export class TouchControlsView {
   readonly el: HTMLElement;
   private rotateGuard: HTMLElement;
   private rotateDismissed = false;
+  private visible = false;
 
   private moveZone: HTMLElement;
   private aimZone: HTMLElement;
@@ -55,10 +56,9 @@ export class TouchControlsView {
         <div class="stick-base aim-stick-base" hidden><div class="stick-knob"></div></div>
       </div>
 
-      <div class="touch-pads">
+      <div class="touch-pads" data-testid="touch-pads">
         <div class="touch-chip-row">
-          <button type="button" class="touch-chip" data-testid="touch-reload">RELOAD</button>
-          <button type="button" class="touch-chip" data-testid="touch-swap">SWAP</button>
+          <button type="button" class="touch-chip" data-testid="touch-reload" aria-label="Reload">RLD</button>
           <button type="button" class="touch-chip" data-testid="touch-util">UTIL</button>
         </div>
         <div class="touch-main-row">
@@ -110,19 +110,15 @@ export class TouchControlsView {
       (down) => (this.touchState.reload = down)
     );
     this.bindHoldButton(
-      this.el.querySelector('[data-testid="touch-swap"]') as HTMLButtonElement,
-      (down) => (this.touchState.swap = down)
-    );
-    this.bindHoldButton(
       this.el.querySelector('[data-testid="touch-util"]') as HTMLButtonElement,
       (down) => (this.touchState.useUtility = down)
     );
 
-    window.addEventListener('resize', () => this.checkOrientation());
-    this.checkOrientation();
+    window.addEventListener('resize', () => this.setVisible(this.visible));
   }
 
   setVisible(visible: boolean): void {
+    this.visible = visible;
     const isCompactOrTouch =
       window.matchMedia('(pointer: coarse)').matches ||
       window.innerHeight <= 520 ||
@@ -133,13 +129,11 @@ export class TouchControlsView {
 
   update(player: PlayerState | undefined, prompt: InteractPrompt | null): void {
     if (this.el.hidden) return;
-    if (prompt) {
-      this.useBtn.classList.add('has-prompt');
-      this.useBtn.textContent = prompt.label.split(' ')[0].toUpperCase();
-    } else {
-      this.useBtn.classList.remove('has-prompt');
-      this.useBtn.textContent = 'USE';
-    }
+    this.useBtn.classList.toggle('has-prompt', Boolean(prompt));
+    const action = prompt?.kind === 'container' ? 'LOOT'
+      : prompt?.kind === 'barricade' ? 'BUILD'
+      : prompt?.kind === 'revive' ? 'REVIVE' : 'USE';
+    if (this.useBtn.textContent !== action) this.useBtn.textContent = action;
 
     if (player && player.dashCooldown > 0) {
       const pct = Math.min(100, Math.round((player.dashCooldown / DASH_COOLDOWN_SEC) * 100));
@@ -153,7 +147,7 @@ export class TouchControlsView {
 
   private checkOrientation(): void {
     const isPortrait = window.innerHeight > window.innerWidth && window.innerWidth < 760;
-    this.rotateGuard.hidden = !isPortrait || this.rotateDismissed;
+    this.rotateGuard.hidden = !this.visible || !isPortrait || this.rotateDismissed;
   }
 
   private bindHoldButton(btn: HTMLButtonElement, setter: (down: boolean) => void): void {

@@ -21,13 +21,14 @@ import {
   fetchIceServers,
   generateRoomCode,
   saveCheckpointLocal,
+  snapshotForWire,
   type LobbyMember,
   type LobbyUpdate,
   type NetConnectOptions,
   type NetTransport,
 } from './transport';
 
-const APP_ID = 'chokepoint-coop-v01';
+const APP_ID = 'chokepoint-coop-v02';
 
 /**
  * Host-as-Server NetTransport over Trystero (Nostr signaling + Cloudflare TURN).
@@ -43,6 +44,8 @@ export class TrysteroHostTransport implements NetTransport {
   private gameMode: GameMode = 'standard';
   private members = new Map<string, LobbyMember>();
   private state: GameState | null = null;
+  private lastBroadcast: Snapshot | null = null;
+  private lootTick = 0;
   private started = false;
   private resumeCheckpointJson: string | null = null;
   private inputsByPlayer: Record<string, PlayerInput | undefined> = {};
@@ -120,7 +123,7 @@ export class TrysteroHostTransport implements NetTransport {
       if (this.state) {
         addPlayerToState(this.state, peerId, name, getMapById(this.state.mapId));
         const snap = createSnapshot(this.state);
-        void this.sendSnapAction?.(JSON.stringify(snap), peerId);
+        void this.sendSnapAction?.(JSON.stringify({ ...snap, lootTick: this.lootTick }), peerId);
       }
       this.broadcastLobby(`Room ${this.roomCode} · ${this.members.size}/${MAX_PLAYERS} squad ready`);
     });
@@ -212,7 +215,10 @@ export class TrysteroHostTransport implements NetTransport {
 
     const snap = createSnapshot(this.state);
     this.emitSnapshot(snap);
-    void this.sendSnapAction?.(JSON.stringify(snap));
+    const frame = snapshotForWire(snap, this.lastBroadcast, this.lootTick);
+    this.lootTick = frame.lootTick;
+    this.lastBroadcast = snap;
+    void this.sendSnapAction?.(JSON.stringify(frame));
 
     this.tickTimer = window.setInterval(() => this.tick(), DT * 1000);
   }
@@ -244,6 +250,8 @@ export class TrysteroHostTransport implements NetTransport {
     void this.room?.leave();
     this.room = null;
     this.state = null;
+    this.lastBroadcast = null;
+    this.lootTick = 0;
     this.started = false;
     this.inputsByPlayer = {};
     this.members.clear();
@@ -265,7 +273,10 @@ export class TrysteroHostTransport implements NetTransport {
 
     const snap = createSnapshot(this.state);
     this.emitSnapshot(snap);
-    void this.sendSnapAction?.(JSON.stringify(snap));
+    const frame = snapshotForWire(snap, this.lastBroadcast, this.lootTick);
+    this.lootTick = frame.lootTick;
+    this.lastBroadcast = snap;
+    void this.sendSnapAction?.(JSON.stringify(frame));
   }
 
   private broadcastLobby(statusText: string): void {

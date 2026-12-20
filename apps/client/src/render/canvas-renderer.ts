@@ -1,9 +1,11 @@
 import {
+  CONTAINER_PROMPTS,
   DEFAULT_MAP,
   getMapById,
   MARKSMAN_LOCK_SEC,
   WEAPONS,
   type EnemyKind,
+  type LootContainerKind,
   type MapDef,
   type MapId,
   type SimEvent,
@@ -14,7 +16,7 @@ import {
 import { ActorPainter, SQUAD_COLORS } from './actors';
 import { DecalPool } from './decals';
 import type { SnapshotInterpolator } from './interp';
-import { bakeMapChunks, CHUNK_BLEED, type BakedMapChunks } from './map-chunks';
+import { CHUNK_BLEED, CHUNK_SIZE, MapChunkCache } from './map-chunks';
 
 /** Per-shot local screen shake (screen px) by weapon; total trauma is capped. */
 const SHAKE_BY_WEAPON: Record<WeaponId, number> = {
@@ -25,6 +27,14 @@ const SHAKE_BY_WEAPON: Record<WeaponId, number> = {
   m24: 3.2,
   m249: 1.4,
 };
+const CONTAINER_ART: Record<LootContainerKind, { w: number; h: number; corner: number; body: string; dot: string }> = {
+  weapon_case: { w: 60, h: 23, corner: 3, body: '#46533b', dot: '#d77852' },
+  med_cabinet: { w: 31, h: 42, corner: 2, body: '#b5b4a2', dot: '#69b48b' },
+  patrol_trunk: { w: 56, h: 29, corner: 8, body: '#394a50', dot: '#a3a58b' },
+  tool_cache: { w: 42, h: 34, corner: 2, body: '#844c3e', dot: '#d3a358' },
+  supply_crate: { w: 36, h: 36, corner: 1, body: '#71563a', dot: '#e5b968' },
+};
+
 const MAX_SHAKE_PX = 6;
 
 interface TracerFx {
@@ -73,7 +83,7 @@ const MAX_PARTICLES = 140;
 
 /**
  * Darkwood-inspired gritty cutaway 2D Canvas renderer.
- * - Caches baked 512x512 static map chunks per MapId.
+ * - Bakes visible 512x512 chunks into a shared, bounded cache.
  * - Tapered caliber-distinct tracers, weapon-shaped muzzle flashes, pooled surface impact particles.
  * - Single-pass low-res offscreen Day-Prep vignette / Night-Siege darkness with player flashlights,
  *   warm compound ceiling lamps, and combat bursts (zero canvas blur filters).
@@ -81,10 +91,13 @@ const MAX_PARTICLES = 140;
  */
 export class CutawayRenderer {
   private map: MapDef;
-  private bakedCache = new Map<MapId, BakedMapChunks>();
-  private baked: BakedMapChunks;
-  private camX = 1600;
-  private camY = 1400;
+  private chunks: MapChunkCache;
+  private camX: number;
+  private camY: number;
+  private minimapTop = 0;
+  private minimapRight = 0;
+  private chunkCamX = 0;
+  private chunkCamY = 0;
   private zoom = 1;
   private leadX = 0;
   private leadY = 0;
@@ -123,8 +136,9 @@ export class CutawayRenderer {
 
   constructor(map: MapDef = DEFAULT_MAP) {
     this.map = map;
-    this.baked = bakeMapChunks(map);
-    this.bakedCache.set(map.id, this.baked);
+    this.chunks = new MapChunkCache(map);
+    this.camX = map.playerSpawns[0].x;
+    this.camY = map.playerSpawns[0].y;
 
     for (let i = 0; i < MAX_PARTICLES; i++) {
       this.particles.push({
@@ -151,12 +165,16 @@ export class CutawayRenderer {
     if (this.map.id === mapId) return;
     const nextMap = getMapById(mapId);
     this.map = nextMap;
-    let cached = this.bakedCache.get(mapId);
-    if (!cached) {
-      cached = bakeMapChunks(nextMap);
-      this.bakedCache.set(mapId, cached);
-    }
-    this.baked = cached;
+    this.chunks.setMap(nextMap);
+  }
+
+  setMinimapAnchor(top: number, right: number): void {
+    this.minimapTop = top;
+    this.minimapRight = right;
+  }
+
+  getChunkCacheStats() {
+    return this.chunks.getStats();
   }
 
   private spawnParticles(
@@ -536,15 +554,15 @@ export class CutawayRenderer {
     // 1. Blit only visible baked 512x512 map chunks. Each chunk carries a CHUNK_BLEED border
     //    of real neighbouring pixels and is drawn overlapping its neighbours, so there are no
     //    anti-aliased seam lines at fractional zoom.
-    const cs = this.baked.chunkSize;
+    const cs = CHUNK_SIZE;
     const minCol = Math.max(0, Math.floor((this.camX - halfW) / cs));
-    const maxCol = Math.min(this.baked.cols - 1, Math.floor((this.camX + halfW) / cs));
+    const maxCol = Math.min(this.chunks.cols - 1, Math.floor((this.camX + halfW) / cs));
     const minRow = Math.max(0, Math.floor((this.camY - halfH) / cs));
-    const maxRow = Math.min(this.baked.rows - 1, Math.floor((this.camY + halfH) / cs));
+    const maxRow = Math.min(this.chunks.rows - 1, Math.floor((this.camY + halfH) / cs));
     ctx.imageSmoothingEnabled = true;
     for (let r = minRow; r <= maxRow; r++) {
       for (let c = minCol; c <= maxCol; c++) {
-        const chunk = this.baked.chunks[r * this.baked.cols + c];
+        const chunk = this.chunks.get(c, r);
         ctx.drawImage(chunk, c * cs - CHUNK_BLEED, r * cs - CHUNK_BLEED);
       }
     }
@@ -554,7 +572,7 @@ export class CutawayRenderer {
       this.decals.draw(ctx, this.camX - halfW, this.camY - halfH, this.camX + halfW, this.camY + halfH);
       this.drawTraps(ctx, snap);
       this.drawBarricades(ctx, snap);
-      this.drawContainers(ctx, snap);
+      this.drawContainers(ctx, snap, localPlayerId, halfW, halfH);
       this.drawDrops(ctx, snap);
       this.actors.drawEnemies(ctx, snap, interpolator, dtSec, nowMs);
       this.actors.drawPlayers(ctx, snap, interpolator, localPlayerId, localAimAngle);
@@ -598,6 +616,42 @@ export class CutawayRenderer {
       this.drawAimReticle(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.drawEdgeChevrons(ctx, viewportW, viewportH, snap, interpolator, localPlayerId, alpha, nowMs);
       this.drawMinimap(ctx, viewportW, viewportH, snap, localPlayerId);
+    }
+
+    const dx = this.camX - this.chunkCamX;
+    const dy = this.camY - this.chunkCamY;
+    this.chunkCamX = this.camX;
+    this.chunkCamY = this.camY;
+    // Spend spare JS time on one tile ahead of the dominant pan axis. Visible misses still
+    // bake synchronously when the camera jumps, so there is no blank strip on a teleport.
+    if (snap && performance.now() - nowMs < 5 && Math.max(Math.abs(dx), Math.abs(dy)) > 1) {
+      this.warmAhead(minCol, maxCol, minRow, maxRow, halfW, halfH, dx, dy);
+    }
+  }
+
+  private warmAhead(
+    minCol: number, maxCol: number, minRow: number, maxRow: number,
+    halfW: number, halfH: number, dx: number, dy: number
+  ): void {
+    const leadDistance = 128;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      const col = dx > 0 ? maxCol + 1 : minCol - 1;
+      const edge = dx > 0 ? col * CHUNK_SIZE : (col + 1) * CHUNK_SIZE;
+      if (col < 0 || col >= this.chunks.cols || Math.abs(edge - (this.camX + Math.sign(dx) * halfW)) > leadDistance) return;
+      for (let row = minRow; row <= maxRow; row++) {
+        if (this.chunks.has(col, row)) continue;
+        this.chunks.get(col, row);
+        break;
+      }
+    } else {
+      const row = dy > 0 ? maxRow + 1 : minRow - 1;
+      const edge = dy > 0 ? row * CHUNK_SIZE : (row + 1) * CHUNK_SIZE;
+      if (row < 0 || row >= this.chunks.rows || Math.abs(edge - (this.camY + Math.sign(dy) * halfH)) > leadDistance) return;
+      for (let col = minCol; col <= maxCol; col++) {
+        if (this.chunks.has(col, row)) continue;
+        this.chunks.get(col, row);
+        break;
+      }
     }
   }
 
@@ -748,95 +802,107 @@ export class CutawayRenderer {
     }
   }
 
-  private drawContainers(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
+  private drawContainers(
+    ctx: CanvasRenderingContext2D, snap: Snapshot, localPlayerId: string, halfW: number, halfH: number
+  ): void {
+    const player = snap.players.find((p) => p.id === localPlayerId);
     for (const c of snap.containers) {
-      const w = c.kind === 'weapon' ? 46 : 38;
-      const h = c.kind === 'weapon' ? 28 : 30;
-      const x = c.x - w / 2;
-      const y = c.y - h / 2;
-      ctx.fillStyle = 'rgba(8, 10, 14, 0.45)';
-      ctx.fillRect(x + 6, y + 7, w, h);
+      if (Math.abs(c.x - this.camX) > halfW + 90 || Math.abs(c.y - this.camY) > halfH + 90) continue;
+      const art = CONTAINER_ART[c.kind];
+      const x = c.x - art.w / 2;
+      const y = c.y - art.h / 2;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.fillStyle = '#11141299';
+      ctx.beginPath();
+      ctx.roundRect(5, 6, art.w, art.h, art.corner);
+      ctx.fill();
+      ctx.fillStyle = art.body;
+      ctx.strokeStyle = '#151412';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(0, 0, art.w, art.h, art.corner);
+      ctx.fill();
+      ctx.stroke();
 
       if (c.opened) {
-        // Pried-open empty crate: dark interior, splintered lid shoved aside
-        ctx.fillStyle = '#3d2e20';
-        ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#17120d';
-        ctx.fillRect(x + 4, y + 4, w - 8, h - 8);
-        ctx.strokeStyle = '#120d09';
-        ctx.lineWidth = 1.8;
-        ctx.strokeRect(x, y, w, h);
-        ctx.save();
-        ctx.translate(x + w + 2, y + h * 0.5);
-        ctx.rotate(0.5);
-        ctx.fillStyle = '#57412b';
-        ctx.fillRect(-4, -h / 2, 8, h);
-        ctx.strokeStyle = '#17110b';
-        ctx.lineWidth = 1.4;
-        ctx.strokeRect(-4, -h / 2, 8, h);
+        ctx.fillStyle = '#151512';
+        ctx.fillRect(4, 4, art.w - 8, art.h - 8);
+        ctx.translate(art.w / 2, -2);
+        ctx.rotate(-0.19);
+        ctx.fillStyle = art.body;
+        ctx.fillRect(-art.w / 2, -art.h * 0.5, art.w, art.h * 0.46);
+        ctx.strokeRect(-art.w / 2, -art.h * 0.5, art.w, art.h * 0.46);
         ctx.restore();
         continue;
       }
 
-      if (c.kind === 'weapon') {
-        // Weathered olive military steel case with reinforcing ribs & metal latches
-        ctx.fillStyle = '#374429';
-        ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#475736';
-        ctx.fillRect(x + 2, y + 2, w - 4, 5);
-        ctx.fillStyle = 'rgba(12, 16, 10, 0.35)';
-        ctx.fillRect(x + 6, y + 8, w - 12, 2);
-        ctx.fillRect(x + 6, y + h - 10, w - 12, 2);
-        ctx.strokeStyle = '#11160d';
-        ctx.lineWidth = 2.2;
-        ctx.strokeRect(x, y, w, h);
-        ctx.fillStyle = '#9ca3af';
-        ctx.fillRect(x + 7, y + h / 2 - 2.5, 5, 5);
-        ctx.fillRect(x + w - 12, y + h / 2 - 2.5, 5, 5);
-        ctx.fillStyle = '#d99a2b';
-        ctx.fillRect(x + w / 2 - 8, y + h - 6, 16, 3);
-      } else if (c.kind === 'med') {
-        // Battered field med case
-        ctx.fillStyle = '#b4b8b2';
-        ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#cdd1cb';
-        ctx.fillRect(x + 2, y + 2, w - 4, 4);
-        ctx.fillStyle = '#272c32';
-        ctx.fillRect(x + 5, y, 4, h);
-        ctx.fillRect(x + w - 9, y, 4, h);
-        ctx.fillStyle = '#b42323';
-        ctx.fillRect(c.x - 3, c.y - 8, 6, 16);
-        ctx.fillRect(c.x - 8, c.y - 3, 16, 6);
-        ctx.strokeStyle = '#1a1f25';
-        ctx.lineWidth = 2.2;
-        ctx.strokeRect(x, y, w, h);
-      } else {
-        // Banded dark-wood survival supply crate
-        ctx.fillStyle = '#6b5031';
-        ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = 'rgba(26, 18, 10, 0.65)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        for (let i = 1; i < 4; i++) {
-          ctx.moveTo(x, y + (h * i) / 4);
-          ctx.lineTo(x + w, y + (h * i) / 4);
-        }
-        ctx.stroke();
-        // Iron strapping bands
-        ctx.fillStyle = '#262b30';
-        ctx.fillRect(x + 6, y, 4, h);
-        ctx.fillRect(x + w - 10, y, 4, h);
-        ctx.strokeStyle = '#1c130a';
-        ctx.lineWidth = 2.2;
-        ctx.strokeRect(x, y, w, h);
+      ctx.fillStyle = '#d9cba628';
+      ctx.fillRect(5, 4, art.w - 10, 3);
+      ctx.fillStyle = '#1f201b70';
+      ctx.fillRect(8, art.h - 6, art.w - 15, 2);
+      ctx.fillRect(14, 8, 8, 1);
+
+      switch (c.kind) {
+        case 'weapon_case':
+          ctx.fillStyle = '#8d9581';
+          ctx.fillRect(8, art.h - 6, 7, 7);
+          ctx.fillRect(art.w - 15, art.h - 6, 7, 7);
+          ctx.fillStyle = '#171d15';
+          ctx.fillRect(23, art.h - 1, 14, 4);
+          break;
+        case 'med_cabinet':
+          ctx.fillStyle = '#8f3931';
+          ctx.fillRect(13, 9, 5, 19);
+          ctx.fillRect(6, 16, 19, 5);
+          ctx.fillStyle = '#383b36';
+          ctx.fillRect(23, 28, 6, 3);
+          break;
+        case 'patrol_trunk':
+          ctx.fillStyle = '#adaca0';
+          ctx.fillRect(6, 8, art.w - 12, 6);
+          ctx.fillStyle = '#933e35';
+          ctx.fillRect(3, art.h - 8, 7, 5);
+          ctx.fillRect(art.w - 10, art.h - 8, 7, 5);
+          ctx.fillStyle = '#b6a064';
+          ctx.fillRect(22, art.h - 5, 12, 4);
+          break;
+        case 'tool_cache':
+          for (let i = 8; i < art.h - 2; i += 8) {
+            ctx.fillStyle = '#4a2d26';
+            ctx.fillRect(2, i, art.w - 4, 2);
+            ctx.fillStyle = '#93918a';
+            ctx.fillRect(art.w / 2 - 7, i + 2, 14, 2);
+          }
+          break;
+        case 'supply_crate':
+          ctx.fillStyle = '#4e3927';
+          for (let i = 8; i < art.h - 2; i += 8) ctx.fillRect(1, i, art.w - 2, 1);
+          ctx.fillStyle = '#333530';
+          ctx.fillRect(6, 1, 4, art.h - 2);
+          ctx.fillRect(art.w - 10, 1, 4, art.h - 2);
+          break;
       }
+      ctx.restore();
 
       if (c.openProgress > 0) {
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 4;
+        ctx.strokeStyle = art.dot;
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * c.openProgress);
+        ctx.arc(c.x, c.y, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * c.openProgress);
         ctx.stroke();
+      }
+      if (player?.status === 'alive' && Math.hypot(c.x - player.x, c.y - player.y) < 110) {
+        ctx.font = '800 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const label = CONTAINER_PROMPTS[c.kind].toUpperCase();
+        const labelWidth = ctx.measureText(label).width + 14;
+        const labelY = y - 13;
+        ctx.fillStyle = '#141713ed';
+        ctx.fillRect(c.x - labelWidth / 2, labelY - 7, labelWidth, 14);
+        ctx.fillStyle = art.dot;
+        ctx.fillText(label, c.x, labelY);
       }
     }
   }
@@ -1294,7 +1360,7 @@ export class CutawayRenderer {
     };
 
     // Warm compound ceiling lamps (fragile lit refuge with subtle flicker on barricade hit or Boss wave)
-    const lamps = this.baked.lamps;
+    const lamps = this.chunks.lamps;
     const flickerActive = this.lampFlickerTimer > 0 || hasBoss;
     const flickerWave = flickerActive
       ? 0.84 + 0.16 * Math.sin(nowMs * 0.043) * Math.cos(nowMs * 0.019)
@@ -1481,6 +1547,17 @@ export class CutawayRenderer {
     }
   }
 
+  getMinimapBounds(viewportW: number, viewportH: number) {
+    const desktop = viewportW >= 960 && viewportH >= 600;
+    const width = desktop ? (viewportW >= 1600 ? 176 : 162) : viewportH < 480 ? 112 : 148;
+    return {
+      x: viewportW - width - Math.max(this.minimapRight, desktop ? 16 : 12),
+      y: Math.max(this.minimapTop, desktop ? 66 : 48),
+      width,
+      height: Math.round(width * this.map.height / this.map.width),
+    };
+  }
+
   private drawMinimap(
     ctx: CanvasRenderingContext2D,
     viewportW: number,
@@ -1488,12 +1565,7 @@ export class CutawayRenderer {
     snap: Snapshot,
     localPlayerId: string
   ): void {
-    const compact = viewportH < 480;
-    const isDesktop = viewportW >= 960 && viewportH >= 600;
-    const mapW = isDesktop ? (viewportW >= 1600 ? 176 : 162) : compact ? 112 : 148;
-    const mapH = Math.round((mapW * this.map.height) / this.map.width);
-    const x0 = viewportW - mapW - (isDesktop ? 16 : 12);
-    const y0 = isDesktop ? 66 : compact ? 48 : 56;
+    const { x: x0, y: y0, width: mapW, height: mapH } = this.getMinimapBounds(viewportW, viewportH);
     const sx = mapW / this.map.width;
     const sy = mapH / this.map.height;
 
@@ -1506,7 +1578,7 @@ export class CutawayRenderer {
 
     for (const z of this.map.zones) {
       switch (z.kind) {
-        case 'road': ctx.fillStyle = '#222a30'; break;
+        case 'road': ctx.fillStyle = z.surface === 'dirt' ? '#4a4436' : '#293138'; break;
         case 'sidewalk':
         case 'parking_lot': ctx.fillStyle = '#384142'; break;
         case 'compound_floor': ctx.fillStyle = '#63513a'; break;
@@ -1525,9 +1597,9 @@ export class CutawayRenderer {
       ctx.fillRect(x0 + wall.x * sx, y0 + wall.y * sy, wall.w * sx, wall.h * sy);
     }
 
-    ctx.fillStyle = '#fbbf24';
     for (const c of snap.containers) {
       if (c.opened) continue;
+      ctx.fillStyle = CONTAINER_ART[c.kind].dot;
       ctx.fillRect(x0 + c.x * sx - 1.5, y0 + c.y * sy - 1.5, 3, 3);
     }
 

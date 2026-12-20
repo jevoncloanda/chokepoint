@@ -5,9 +5,10 @@ import {
   type LobbyUpdate,
   type NetConnectOptions,
   type NetTransport,
+  type WireSnapshot,
 } from './transport';
 
-const APP_ID = 'chokepoint-coop-v01';
+const APP_ID = 'chokepoint-coop-v02';
 
 /**
  * Remote peer client transport connecting to a Trystero Host-as-Server room.
@@ -19,6 +20,8 @@ export class TrysteroPeerTransport implements NetTransport {
 
   private room: Room | null = null;
   private hostPeerId: string | null = null;
+  private lastSnapshot: Snapshot | null = null;
+  private lootTick = -1;
   private roomCode = '';
   private playerName = 'Operator';
   private lastLobby: LobbyUpdate | null = null;
@@ -84,7 +87,16 @@ export class TrysteroPeerTransport implements NetTransport {
 
     onSnap((raw, peerId) => {
       try {
-        const snap = JSON.parse(raw) as Snapshot;
+        const { lootTick, ...frame } = JSON.parse(raw) as WireSnapshot;
+        const previous = this.lastSnapshot;
+        if (previous && frame.tick < previous.tick) return;
+        if ((!frame.containers || !frame.drops) && lootTick !== this.lootTick) return;
+        const containers = frame.containers ?? previous?.containers;
+        const drops = frame.drops ?? previous?.drops;
+        if (!containers || !drops) return;
+        const snap: Snapshot = { ...frame, containers, drops };
+        this.lastSnapshot = snap;
+        this.lootTick = lootTick;
         this.hostPeerId = peerId;
         for (const cb of this.snapListeners) cb(snap);
       } catch {
@@ -110,6 +122,8 @@ export class TrysteroPeerTransport implements NetTransport {
     room.onPeerLeave((peerId) => {
       if (peerId === this.hostPeerId) {
         this.hostPeerId = null;
+        this.lastSnapshot = null;
+        this.lootTick = -1;
         this.lastPingMs = null;
         this.emitLobby({
           mode: 'peer',
@@ -172,6 +186,8 @@ export class TrysteroPeerTransport implements NetTransport {
     void this.room?.leave();
     this.room = null;
     this.hostPeerId = null;
+    this.lastSnapshot = null;
+    this.lootTick = -1;
     this.lastPingMs = null;
     this.lastLobby = null;
     this.sendInputAction = null;

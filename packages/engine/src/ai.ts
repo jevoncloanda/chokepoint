@@ -4,6 +4,7 @@ import {
   clamp,
   dist,
   distSq,
+  isInsideCompound,
   rayRectT,
   raycastWalls,
   resolveEntityCollisions,
@@ -187,6 +188,27 @@ export function chooseEnemyKind(wave: number, rng: Rng): EnemyKind {
   return 'swarmer';
 }
 
+// Conservative sight clearance for players away from the compound too.
+export const ENEMY_SPAWN_PLAYER_CLEARANCE = 1000;
+
+function findWaveSpawn(state: GameState, map: MapDef, rng: Rng, radius: number) {
+  if (!map.enemySpawns.length) return null;
+  const start = rng.int(0, map.enemySpawns.length - 1);
+  for (let i = 0; i < map.enemySpawns.length; i++) {
+    const spawn = map.enemySpawns[(start + i) % map.enemySpawns.length];
+    if (isInsideCompound(spawn.x, spawn.y, map)) continue;
+    if (state.playerOrder.some((id) => {
+      const player = state.players[id];
+      return player && player.status !== 'dead' &&
+        distSq(spawn.x, spawn.y, player.x, player.y) < ENEMY_SPAWN_PLAYER_CLEARANCE ** 2;
+    })) continue;
+    if (state.enemies.some((e) => distSq(spawn.x, spawn.y, e.x, e.y) < (radius + e.radius + 8) ** 2)) continue;
+    if (state.barricades.some((b) => b.hp > 0 && circleIntersectsRect(spawn.x, spawn.y, radius, b))) continue;
+    return spawn;
+  }
+  return null;
+}
+
 export function spawnSpecificEnemy(
   state: GameState,
   kind: EnemyKind,
@@ -196,18 +218,14 @@ export function spawnSpecificEnemy(
 ): EnemyState | null {
   if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return null;
 
-  const spawn = overridePos ?? rng.pick(map.enemySpawns);
   const cfg = ENEMY_CONFIGS[kind];
+  const spawn = overridePos ?? findWaveSpawn(state, map, rng, cfg.radius);
+  if (!spawn) return null;
   const waveHpScale = cfg.isBoss
     ? 1 + (clamp(state.playerOrder.length, 1, 6) - 1) * 0.42
     : 1 + (state.wave - 1) * 0.12;
 
-  const pos = overridePos
-    ? { x: overridePos.x, y: overridePos.y }
-    : {
-        x: spawn.x + rng.range(-24, 24),
-        y: spawn.y + rng.range(-24, 24),
-      };
+  const pos = { x: spawn.x, y: spawn.y };
   resolveEntityCollisions(pos, cfg.radius, map, state.barricades, true);
 
   const maxHp = Math.round(cfg.hp * waveHpScale);

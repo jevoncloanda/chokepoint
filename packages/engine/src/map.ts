@@ -12,8 +12,8 @@ import {
 } from './types.js';
 
 const WALL_T = 24;
-const WIDTH = 3200;
-const HEIGHT = 2800;
+const WIDTH = 5600;
+const HEIGHT = 4800;
 
 type Doorway = MapDef['doorways'][number];
 type Wall = MapDef['walls'][number];
@@ -59,7 +59,7 @@ export function createNeighborhoodMap(): MapDef {
   const mart = doorway('mart_entry', 'Corner Mart', 2610, 1220, 220, 'v');
   const shack = doorway('shack_entry', 'Shack', 548, 2120, 200, 'v');
 
-  return {
+  return expandMap({
     id: 'safehouse',
     name: 'Safehouse',
     width: WIDTH,
@@ -71,7 +71,7 @@ export function createNeighborhoodMap(): MapDef {
       { kind: 'road', x: 2240, y: 1770, w: 320, h: 990 },
       { kind: 'road', x: 2240, y: 1610, w: 960, h: 320 },
       { kind: 'road', x: 2380, y: 0, w: 210, h: 1610 },
-      { kind: 'parking_lot', x: 1840, y: 2440, w: 380, h: 115, label: 'DELIVERY VAN ROADBLOCK' },
+      { kind: 'parking_lot', x: 1840, y: 2440, w: 380, h: 115, label: 'DELIVERY VAN ROADBLOCK', poi: true },
       { kind: 'sidewalk', x: 1390, y: 1956, w: 430, h: 484, label: 'FRONT WALK' },
       { kind: 'compound_floor', x: 1060, y: 1000, w: 760, h: 550, floor: 'wood', lampRadius: 245, label: 'LIVING ROOM' },
       { kind: 'compound_floor', x: 1060, y: 1550, w: 760, h: 430, floor: 'tile', lampRadius: 195, label: 'KITCHEN / DINING' },
@@ -79,9 +79,9 @@ export function createNeighborhoodMap(): MapDef {
       { kind: 'compound_floor', x: 1820, y: 1340, w: 540, h: 260, floor: 'wood', lampRadius: 116, label: 'HALL' },
       { kind: 'compound_floor', x: 1060, y: 1980, w: 390, h: 120, floor: 'tile' },
       { kind: 'sidewalk', x: 1450, y: 1980, w: 370, h: 120, label: 'FRONT PORCH' },
-      { kind: 'outbuilding_floor', x: 320, y: 340, w: 340, h: 260, floor: 'wood', label: 'WOODSHED' },
-      { kind: 'outbuilding_floor', x: 2610, y: 1060, w: 450, h: 440, floor: 'tile', label: 'CORNER MART' },
-      { kind: 'outbuilding_floor', x: 210, y: 1960, w: 362, h: 390, floor: 'wood', label: 'NEIGHBOR SHACK' },
+      { poi: true, kind: 'outbuilding_floor', x: 320, y: 340, w: 340, h: 260, floor: 'wood', label: 'ABANDONED TOOL SHED' },
+      { poi: true, kind: 'outbuilding_floor', x: 2610, y: 1060, w: 450, h: 440, floor: 'tile', label: 'CORNER MART' },
+      { poi: true, kind: 'outbuilding_floor', x: 210, y: 1960, w: 362, h: 390, floor: 'wood', label: 'NEIGHBOR SHACK' },
     ],
     walls: [
       ...wall(1060, 1000, 1300, WALL_T, north),
@@ -124,25 +124,20 @@ export function createNeighborhoodMap(): MapDef {
       { id: 'bench_medkit', kind: 'medkit', x: 1230, y: 1655, cost: BENCH_MEDKIT_COST, label: 'Kitchen Med Bench' },
     ],
     containerSpawns: [
-      { id: 'crate_yard_n', kind: 'weapon', x: 1600, y: 830 },
-      { id: 'crate_shed', kind: 'supply', x: 454, y: 440 },
-      { id: 'crate_mart_stock', kind: 'supply', x: 2910, y: 1170 },
-      { id: 'crate_mart_meds', kind: 'med', x: 2840, y: 1410 },
-      { id: 'crate_van', kind: 'weapon', x: 2095, y: 2570 },
-      { id: 'crate_shack', kind: 'med', x: 350, y: 2100 },
-      { id: 'crate_garage', kind: 'supply', x: 2000, y: 1255 },
+      { id: 'crate_yard_n', kind: 'weapon_case', x: 1600, y: 830 },
+      { id: 'crate_shed', kind: 'tool_cache', x: 454, y: 440 },
+      { id: 'crate_mart_stock', kind: 'supply_crate', x: 2910, y: 1170 },
+      { id: 'crate_mart_meds', kind: 'med_cabinet', x: 2840, y: 1410 },
+      { id: 'crate_van', kind: 'patrol_trunk', x: 2095, y: 2570 },
+      { id: 'crate_shack', kind: 'med_cabinet', x: 350, y: 2100 },
+      { id: 'crate_garage', kind: 'tool_cache', x: 2000, y: 1255 },
     ],
     playerSpawns: [
       { x: 1600, y: 1340 }, { x: 1500, y: 1275 }, { x: 1155, y: 1350 },
       { x: 1530, y: 1700 }, { x: 1660, y: 1800 }, { x: 2025, y: 1470 },
     ],
-    enemySpawns: [
-      { x: 575, y: 70 }, { x: 1260, y: 70 }, { x: 2020, y: 70 }, { x: 2475, y: 70 },
-      { x: 820, y: 2730 }, { x: 1440, y: 2730 }, { x: 2170, y: 2730 }, { x: 2830, y: 2730 },
-      { x: 70, y: 860 }, { x: 70, y: 1530 }, { x: 70, y: 2280 }, { x: 70, y: 2570 },
-      { x: 3130, y: 820 }, { x: 3130, y: 1360 }, { x: 3130, y: 1740 }, { x: 3130, y: 2300 },
-    ],
-  };
+    enemySpawns: [],
+  });
 }
 
 export function createPrecinctMap(): MapDef {
@@ -161,7 +156,7 @@ export function createPrecinctMap(): MapDef {
   const diner = doorway('diner_entry', 'Roadside Diner', 2710, 2310, 240);
   const checkpoint = doorway('checkpoint_entry', 'Emergency Checkpoint', 2780, 508, 240);
 
-  return {
+  return expandMap({
     id: 'precinct',
     name: 'Precinct',
     width: WIDTH,
@@ -173,17 +168,17 @@ export function createPrecinctMap(): MapDef {
       { kind: 'road', x: 2370, y: 1950, w: 830, h: 330 },
       { kind: 'road', x: 2380, y: 0, w: 230, h: 1950 },
       { kind: 'road', x: 660, y: 520, w: 1950, h: 216 },
-      { kind: 'parking_lot', x: 150, y: 1150, w: 548, h: 722, label: 'IMPOUND LOT' },
+      { kind: 'parking_lot', x: 150, y: 1150, w: 548, h: 722, label: 'IMPOUND LOT', poi: true },
       { kind: 'sidewalk', x: 1380, y: 1430, w: 526, h: 614, label: 'SALLY PORT' },
-      { kind: 'sidewalk', x: 2690, y: 300, w: 390, h: 232, label: 'EMERGENCY CHECKPOINT' },
+      { kind: 'sidewalk', x: 2690, y: 300, w: 390, h: 232, label: 'NATIONAL GUARD CHECKPOINT', poi: true },
       { kind: 'compound_floor', x: 1360, y: 960, w: 546, h: 470, floor: 'tile', lampRadius: 208, label: 'LOBBY' },
       { kind: 'compound_floor', x: 940, y: 960, w: 420, h: 234, floor: 'concrete', lampRadius: 100, label: 'HOLDING A' },
       { kind: 'compound_floor', x: 940, y: 1194, w: 420, h: 526, floor: 'tile', lampRadius: 178, label: 'CELLBLOCK CORRIDOR' },
       { kind: 'compound_floor', x: 940, y: 1720, w: 420, h: 420, floor: 'concrete', lampRadius: 169, label: 'HOLDING B' },
       { kind: 'compound_floor', x: 1906, y: 960, w: 454, h: 534, floor: 'concrete', lampRadius: 190, label: 'ARMORY' },
       { kind: 'compound_floor', x: 1906, y: 1494, w: 454, h: 550, floor: 'tile', lampRadius: 192, label: 'EVIDENCE' },
-      { kind: 'outbuilding_floor', x: 980, y: 210, w: 452, h: 300, floor: 'concrete', label: 'GENERATOR ANNEX' },
-      { kind: 'outbuilding_floor', x: 2590, y: 2310, w: 480, h: 340, floor: 'tile', label: 'ROADSIDE DINER' },
+      { poi: true, kind: 'outbuilding_floor', x: 980, y: 210, w: 452, h: 300, floor: 'concrete', label: 'GENERATOR ANNEX' },
+      { poi: true, kind: 'outbuilding_floor', x: 2590, y: 2310, w: 480, h: 340, floor: 'tile', label: 'ROADSIDE DINER' },
     ],
     walls: [
       ...wall(940, 960, 1420, WALL_T, north),
@@ -239,26 +234,132 @@ export function createPrecinctMap(): MapDef {
       { id: 'bench_medkit', kind: 'medkit', x: 1820, y: 1285, cost: BENCH_MEDKIT_COST, label: 'Lobby Trauma Bench' },
     ],
     containerSpawns: [
-      { id: 'crate_yard_n', kind: 'weapon', x: 1600, y: 790 },
-      { id: 'crate_courtyard', kind: 'supply', x: 1810, y: 1920 },
-      { id: 'crate_impound', kind: 'weapon', x: 525, y: 1745 },
-      { id: 'crate_generator', kind: 'supply', x: 1160, y: 350 },
-      { id: 'crate_diner', kind: 'med', x: 2670, y: 2450 },
-      { id: 'crate_checkpoint', kind: 'weapon', x: 2920, y: 400 },
-      { id: 'crate_evidence', kind: 'supply', x: 2150, y: 1860 },
-      { id: 'crate_cells', kind: 'med', x: 1190, y: 1860 },
+      { id: 'crate_yard_n', kind: 'weapon_case', x: 1600, y: 790 },
+      { id: 'crate_courtyard', kind: 'supply_crate', x: 1810, y: 1920 },
+      { id: 'crate_impound', kind: 'patrol_trunk', x: 525, y: 1745 },
+      { id: 'crate_generator', kind: 'weapon_case', x: 1160, y: 350 },
+      { id: 'crate_diner', kind: 'med_cabinet', x: 2670, y: 2450 },
+      { id: 'crate_checkpoint', kind: 'weapon_case', x: 2920, y: 400 },
+      { id: 'crate_evidence', kind: 'supply_crate', x: 2150, y: 1860 },
+      { id: 'crate_cells', kind: 'med_cabinet', x: 1190, y: 1860 },
     ],
     playerSpawns: [
       { x: 1600, y: 1340 }, { x: 1750, y: 1330 }, { x: 1200, y: 1220 },
       { x: 1180, y: 1580 }, { x: 2140, y: 1240 }, { x: 2220, y: 1550 },
     ],
-    enemySpawns: [
-      { x: 780, y: 70 }, { x: 1540, y: 70 }, { x: 2080, y: 70 }, { x: 2490, y: 70 },
-      { x: 1100, y: 2730 }, { x: 1530, y: 2730 }, { x: 1800, y: 2730 }, { x: 2180, y: 2730 },
-      { x: 70, y: 800 }, { x: 70, y: 1140 }, { x: 70, y: 1810 }, { x: 70, y: 2410 },
-      { x: 3130, y: 680 }, { x: 3130, y: 1090 }, { x: 3130, y: 1740 }, { x: 3130, y: 2120 },
-    ],
-  };
+    enemySpawns: [],
+  });
+}
+
+export const COMPOUND_OFFSET = { x: 1200, y: 1000 } as const;
+
+const RING_MIN = 1100;
+const RING_MAX = 1750;
+
+export function distanceFromCompound(x: number, y: number, bounds: Rect): number {
+  return Math.hypot(x - clamp(x, bounds.x, bounds.x + bounds.w), y - clamp(y, bounds.y, bounds.y + bounds.h));
+}
+
+function addOuterBuilding(
+  map: MapDef, id: string, label: string, footprint: Rect, floor: MapDef['zones'][number]['floor'],
+  kind: MapDef['containerSpawns'][number]['kind']
+): void {
+  const { x, y, w, h } = footprint;
+  const entry = doorway(`${id}_entry`, label, x + (w - 216) / 2, y + h - WALL_T, 216);
+  map.zones.push({ ...footprint, kind: 'outbuilding_floor', floor, label, poi: true });
+  map.walls.push(...enclosure(x, y, w, h, entry));
+  map.doorways.push(entry);
+  map.containerSpawns.push({ id: `crate_${id}`, kind, x: x + w / 2, y: y + h / 2 });
+}
+
+function expandMap(map: MapDef): MapDef {
+  const shift = <T extends { x: number; y: number }>(item: T): T => ({
+    ...item, x: item.x + COMPOUND_OFFSET.x, y: item.y + COMPOUND_OFFSET.y,
+  });
+  map.compoundBounds = shift(map.compoundBounds);
+  map.zones = map.zones.map((z) => z.kind === 'grass' ? z : shift(z));
+  map.walls = map.walls.map(shift);
+  map.lowCover = map.lowCover.map(shift);
+  map.decals = map.decals?.map(shift);
+  map.doorways = map.doorways.map(shift);
+  map.trapSlots = map.trapSlots.map(shift);
+  map.supplyStations = map.supplyStations.map(shift);
+  map.containerSpawns = map.containerSpawns.map(shift);
+  map.playerSpawns = map.playerSpawns.map(shift);
+
+  if (map.id === 'safehouse') {
+    map.zones.splice(1, 0,
+      { kind: 'road', x: 0, y: 3440, w: 1200, h: 320 },
+      { kind: 'road', x: 3440, y: 3760, w: 320, h: 800 },
+      { kind: 'road', x: 3440, y: 3860, w: 2160, h: 320 },
+      { kind: 'road', x: 4400, y: 2610, w: 1200, h: 320 },
+      { kind: 'road', x: 3580, y: 0, w: 210, h: 1000 },
+      { kind: 'road', x: 3580, y: 1250, w: 2020, h: 250 },
+      { kind: 'road', surface: 'dirt', x: 0, y: 1050, w: 1500, h: 220 },
+      { kind: 'road', surface: 'dirt', x: 610, y: 1050, w: 240, h: 2390 },
+      { kind: 'road', surface: 'dirt', x: 610, y: 2620, w: 1460, h: 230 },
+      { kind: 'road', surface: 'dirt', x: 0, y: 4280, w: 3760, h: 224 },
+    );
+    addOuterBuilding(map, 'clinic', 'RURAL CLINIC', { x: 4570, y: 815, w: 530, h: 400 }, 'tile', 'med_cabinet');
+    addOuterBuilding(map, 'cabin', "HUNTER'S CABIN", { x: 455, y: 630, w: 344, h: 292 }, 'wood', 'weapon_case');
+    addOuterBuilding(map, 'neighbor_garage', "NEIGHBOR'S GARAGE", { x: 700, y: 3825, w: 500, h: 336 }, 'concrete', 'tool_cache');
+    map.zones.push({ kind: 'parking_lot', x: 4540, y: 3420, w: 635, h: 425, label: 'GAS STATION CANOPY', poi: true });
+    map.lowCover.push(
+      { kind: 'counter', x: 4700, y: 3530, w: 124, h: 34 },
+      { kind: 'counter', x: 4920, y: 3530, w: 124, h: 34 },
+      { kind: 'car', x: 4720, y: 3730, w: 138, h: 60, color: '#65554a' },
+    );
+    map.decals = [
+      { kind: 'parking_lines', x: 4580, y: 3700, w: 548, h: 105 },
+      { kind: 'tactical_stripe', x: 4645, y: 3494, w: 464, h: 120 },
+    ];
+    map.containerSpawns.push({ id: 'crate_gas_station', kind: 'patrol_trunk', x: 4910, y: 3755 });
+  } else {
+    map.zones.splice(1, 0,
+      { kind: 'road', x: 0, y: 3190, w: 1200, h: 390 },
+      { kind: 'road', x: 3470, y: 3580, w: 300, h: 995 },
+      { kind: 'road', x: 3470, y: 3770, w: 2130, h: 360 },
+      { kind: 'road', x: 4400, y: 2950, w: 1200, h: 330 },
+      { kind: 'road', x: 3580, y: 0, w: 230, h: 1000 },
+      { kind: 'road', x: 0, y: 980, w: 4080, h: 250 },
+      { kind: 'road', x: 940, y: 980, w: 265, h: 2410 },
+      { kind: 'road', x: 3780, y: 1610, w: 1820, h: 260 },
+      { kind: 'road', x: 0, y: 3980, w: 3240, h: 320 },
+    );
+    addOuterBuilding(map, 'urgent_care', 'URGENT CARE', { x: 4620, y: 800, w: 518, h: 396 }, 'tile', 'med_cabinet');
+    addOuterBuilding(map, 'subway', 'SUBWAY UTILITY ANNEX', { x: 280, y: 1570, w: 404, h: 470 }, 'concrete', 'weapon_case');
+    const hardware = { x: 520, y: 3620, w: 650, h: 340 };
+    const gate = doorway('hardware_gate', 'Construction Yard Gate', 738, 3620, 228);
+    map.zones.push({ ...hardware, kind: 'parking_lot', label: 'HARDWARE CONSTRUCTION YARD', poi: true });
+    map.walls.push(...enclosure(hardware.x, hardware.y, hardware.w, hardware.h, gate, 'fence'));
+    map.doorways.push(gate);
+    map.lowCover.push({ kind: 'crate', x: 615, y: 3800, w: 86, h: 64 });
+    map.containerSpawns.push({ id: 'crate_hardware', kind: 'tool_cache', x: 964, y: 3810 });
+
+    map.zones.push({ kind: 'parking_lot', x: 4250, y: 3770, w: 630, h: 178, label: 'ARMORED BANK VAN CRASH', poi: true });
+    map.lowCover.push(
+      { kind: 'van', x: 4390, y: 3795, w: 194, h: 80, color: '#68756e' },
+      { kind: 'car', x: 4660, y: 3780, w: 142, h: 59, color: '#55474c' },
+    );
+    map.decals?.push(
+      { kind: 'tactical_stripe', x: 4310, y: 3760, w: 570, h: 178 },
+      { kind: 'tactical_stripe', x: 425, y: 1650, w: 180, h: 320 },
+    );
+    map.containerSpawns.push({ id: 'crate_bank_van', kind: 'weapon_case', x: 4625, y: 3920 });
+  }
+
+  // Wide exterior band, excluding compounds, POIs and solids at Breacher clearance.
+  for (let y = 112; y < map.height - 100; y += 173) {
+    for (let x = 112 + (Math.floor(y / 173) % 2) * 83; x < map.width - 100; x += 167) {
+      const distance = distanceFromCompound(x, y, map.compoundBounds);
+      if (distance < RING_MIN || distance > RING_MAX) continue;
+      if (map.zones.some((z) => (z.poi || z.kind === 'outbuilding_floor') && circleIntersectsRect(x, y, 34, z))) continue;
+      if (map.walls.some((w) => circleIntersectsRect(x, y, 34, w)) ||
+          map.lowCover.some((c) => circleIntersectsRect(x, y, 34, c))) continue;
+      map.enemySpawns.push({ x, y });
+    }
+  }
+  return map;
 }
 
 export const MAPS: Record<MapId, MapDef> = {

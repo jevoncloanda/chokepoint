@@ -4,7 +4,11 @@ import {
   BARRICADE_COST,
   circleIntersectsRect,
   computeBotInputs,
+  COMPOUND_OFFSET,
+  distanceFromCompound,
+  ENEMY_SPAWN_PLAYER_CLEARANCE,
   createGameState,
+  createRng,
   createNeutralInput,
   createWeaponSlot,
   DEFAULT_MAP,
@@ -16,6 +20,10 @@ import {
   MAX_ACTIVE_ENEMIES,
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
+  openContainer,
+  pickupInteractiveDrop,
+  PRIMARY_WEAPONS,
+  spawnSpecificEnemy,
   restoreCheckpoint,
   serializeCheckpoint,
   STANDARD_MAX_WAVE,
@@ -24,6 +32,7 @@ import {
   type GameState,
   type MapDef,
   type MapId,
+  type LootContainerKind,
   type Rect,
   type SimEvent,
 } from '../src/index.js';
@@ -152,24 +161,116 @@ function assertMapInvariants(map: MapDef): void {
 describe('CHOKEPOINT pure co-op engine', () => {
   it('uses distinct L- and U-shaped compound footprints and asymmetric outbuildings', () => {
     const { safehouse, precinct } = MAPS;
+    const inside = (x: number, y: number, map: MapDef) =>
+      isInsideCompound(x + COMPOUND_OFFSET.x, y + COMPOUND_OFFSET.y, map);
     // Safehouse has a continuous upper bar and only a southwest leg.
-    expect([1170, 1570, 2160].map((x) => isInsideCompound(x, 1250, safehouse))).toEqual([true, true, true]);
-    expect([1170, 1570, 2160].map((x) => isInsideCompound(x, 2025, safehouse))).toEqual([true, false, false]);
+    expect([1170, 1570, 2160].map((x) => inside(x, 1250, safehouse))).toEqual([true, true, true]);
+    expect([1170, 1570, 2160].map((x) => inside(x, 2025, safehouse))).toEqual([true, false, false]);
     // The Precinct's open-air courtyard sits between two enclosed wings.
-    expect([1120, 1650, 2190].map((x) => isInsideCompound(x, 1200, precinct))).toEqual([true, true, true]);
-    expect([1120, 1650, 2190].map((x) => isInsideCompound(x, 1850, precinct))).toEqual([true, false, true]);
+    expect([1120, 1650, 2190].map((x) => inside(x, 1200, precinct))).toEqual([true, true, true]);
+    expect([1120, 1650, 2190].map((x) => inside(x, 1850, precinct))).toEqual([true, false, true]);
 
-    const landmarks = (map: MapDef) => map.zones.filter((z) =>
-      z.label && z.label !== 'FRONT WALK' && z.label !== 'FRONT PORCH' && z.label !== 'SALLY PORT' &&
-      (z.kind === 'outbuilding_floor' || z.kind === 'parking_lot' || z.kind === 'sidewalk')
-    );
+    const landmarks = (map: MapDef) => map.zones.filter((z) => z.poi);
     for (const map of [safehouse, precinct]) {
+      expect([map.width, map.height]).toEqual([5600, 4800]);
       const sites = landmarks(map);
-      expect(sites).toHaveLength(4);
+      expect(sites).toHaveLength(8);
       expect(new Set(sites.map(({ w, h }) => `${w}×${h}`)).size).toBe(sites.length);
+      expect(new Set(sites.map((site) => site.label)).size).toBe(sites.length);
+      expect(new Set(map.containerSpawns.map((c) => c.kind)).size).toBe(5);
     }
     expect(landmarks(safehouse).map(({ x, y }) => [x, y]))
       .not.toEqual(landmarks(precinct).map(({ x, y }) => [x, y]));
+  });
+
+  it('keeps the 55-second prep skippable and places every wave spawn in the exterior band', () => {
+    for (const map of Object.values(MAPS)) {
+      const state = createGameState({ seed: 701, mapId: map.id, players: [{ id: 'p1', name: 'Scout' }] });
+      expect(state.phaseTimer).toBe(55);
+      const ready = createNeutralInput(1);
+      ready.ready = true;
+      expect(stepSimulation(state, { p1: ready }).some((e) => e.type === 'wave_start')).toBe(true);
+
+      const radius = ENEMY_CONFIGS.breacher.radius;
+      const solids = [...map.walls, ...map.lowCover];
+      for (const point of map.enemySpawns) {
+        const d = distanceFromCompound(point.x, point.y, map.compoundBounds);
+        expect(d).toBeGreaterThanOrEqual(1100);
+        expect(d).toBeLessThanOrEqual(1750);
+        expect(solids.some((r) => circleIntersectsRect(point.x, point.y, radius, r))).toBe(false);
+        expect(isInsideCompound(point.x, point.y, map)).toBe(false);
+      }
+      for (let i = 0; i < 32; i++) {
+        // A scavenger may be in the ring when the timer expires.
+        const point = map.enemySpawns[i];
+        Object.assign(state.players.p1, point);
+        const enemy = spawnSpecificEnemy(state, 'breacher', map, createRng(700 + i))!;
+        expect(Math.hypot(enemy.x - point.x, enemy.y - point.y)).toBeGreaterThanOrEqual(ENEMY_SPAWN_PLAYER_CLEARANCE);
+      }
+    }
+  });
+
+  it('rolls thematic loot, emits one opening event and preserves the sidearm slot', () => {
+    const state = createGameState({ seed: 351, players: [{ id: 'p1', name: 'Scavenger' }] });
+    const kinds: LootContainerKind[] = ['weapon_case', 'med_cabinet', 'patrol_trunk', 'tool_cache', 'supply_crate'];
+    for (const kind of kinds) {
+      const seen = new Set<string>();
+      for (let seed = 1; seed <= 128; seed++) {
+        const container = { ...state.containers[0], opened: false, kind };
+        const rng = createRng(seed);
+        const events: SimEvent[] = [];
+        state.drops = [];
+        openContainer(state, container, DEFAULT_MAP, rng, events);
+        openContainer(state, container, DEFAULT_MAP, rng, events);
+        expect(events.map((e) => e.type)).toEqual(['container_opened']);
+        expect(container.opened).toBe(true);
+        const ammo = state.drops.find((d) => d.kind === 'ammo');
+        const salvage = state.drops.find((d) => d.kind === 'salvage');
+        const weapon = state.drops.find((d) => d.kind === 'weapon')?.weaponId;
+        const utility = state.drops.find((d) => d.kind === 'utility')?.utilityType;
+        if (weapon) {
+          if (kind !== 'patrol_trunk') expect(PRIMARY_WEAPONS).toContain(weapon);
+          seen.add(weapon);
+        }
+        if (utility) seen.add(utility);
+        if (kind === 'weapon_case') {
+          expect(weapon).toBeDefined();
+          expect(ammo?.amount).toBeGreaterThanOrEqual(26);
+        } else if (kind === 'med_cabinet') {
+          expect(['medkit', 'stim']).toContain(utility);
+          expect(salvage?.amount).toBeLessThan(20);
+          expect(weapon).toBeUndefined();
+        } else if (kind === 'patrol_trunk') {
+          expect(ammo?.amount).toBeGreaterThan(0);
+          expect(salvage?.amount).toBeGreaterThan(0);
+          if (weapon) expect(['glock17', 'm870', 'mp5']).toContain(weapon);
+          if (utility) expect(utility).toBe('frag');
+        } else if (kind === 'tool_cache') {
+          expect(state.drops).toHaveLength(1);
+          expect(salvage?.amount).toBeGreaterThanOrEqual(25);
+          expect(salvage?.amount).toBeLessThanOrEqual(45);
+        } else {
+          expect(ammo?.amount).toBeGreaterThan(0);
+          expect(salvage?.amount).toBeGreaterThan(0);
+        }
+      }
+      if (kind === 'weapon_case') expect(seen).toEqual(new Set(PRIMARY_WEAPONS));
+      if (kind === 'med_cabinet') expect(seen).toEqual(new Set(['medkit', 'stim']));
+      if (kind === 'patrol_trunk') expect(seen).toEqual(new Set(['glock17', 'm870', 'mp5', 'frag']));
+      if (kind === 'supply_crate') {
+        expect(seen.has('frag')).toBe(true);
+        expect(PRIMARY_WEAPONS.some((weapon) => seen.has(weapon))).toBe(true);
+      }
+    }
+    const player = state.players.p1;
+    player.sidearm.mag = 2;
+    player.primary = createWeaponSlot('ak47');
+    player.activeSlot = 'primary';
+    state.drops = [{ id: 'patrol_g17', kind: 'weapon', weaponId: 'glock17', x: player.x, y: player.y, amount: 1 }];
+    expect(pickupInteractiveDrop(state, player, 'patrol_g17', [])).toBe(true);
+    expect(player.sidearm).toEqual(createWeaponSlot('glock17'));
+    expect(player.primary).toEqual(createWeaponSlot('ak47'));
+    expect(player.activeSlot).toBe('primary');
   });
 
   it('enforces all geometry and reachability invariants on Safehouse and Precinct', () => {
@@ -219,12 +320,12 @@ describe('CHOKEPOINT pure co-op engine', () => {
     // 1. M24 pierces 3 enemies lined up horizontally
     p.primary = createWeaponSlot('m24');
     p.activeSlot = 'primary';
-    p.x = 1440;
-    p.y = 1400;
+    p.x = 1440 + COMPOUND_OFFSET.x;
+    p.y = 1400 + COMPOUND_OFFSET.y;
     state.enemies.push(
-      { id: 'e1', kind: 'swarmer', x: 1540, y: 1400, vx: 0, vy: 0, angle: 0, hp: 50, maxHp: 50, radius: 14, speed: 0, attackCooldown: 5, slowTimer: 0 },
-      { id: 'e2', kind: 'swarmer', x: 1620, y: 1400, vx: 0, vy: 0, angle: 0, hp: 50, maxHp: 50, radius: 14, speed: 0, attackCooldown: 5, slowTimer: 0 },
-      { id: 'e3', kind: 'swarmer', x: 1700, y: 1400, vx: 0, vy: 0, angle: 0, hp: 50, maxHp: 50, radius: 14, speed: 0, attackCooldown: 5, slowTimer: 0 }
+      { id: 'e1', kind: 'swarmer', x: 1540 + COMPOUND_OFFSET.x, y: 1400 + COMPOUND_OFFSET.y, vx: 0, vy: 0, angle: 0, hp: 50, maxHp: 50, radius: 14, speed: 0, attackCooldown: 5, slowTimer: 0 },
+      { id: 'e2', kind: 'swarmer', x: 1620 + COMPOUND_OFFSET.x, y: 1400 + COMPOUND_OFFSET.y, vx: 0, vy: 0, angle: 0, hp: 50, maxHp: 50, radius: 14, speed: 0, attackCooldown: 5, slowTimer: 0 },
+      { id: 'e3', kind: 'swarmer', x: 1700 + COMPOUND_OFFSET.x, y: 1400 + COMPOUND_OFFSET.y, vx: 0, vy: 0, angle: 0, hp: 50, maxHp: 50, radius: 14, speed: 0, attackCooldown: 5, slowTimer: 0 }
     );
 
     const shotInp = createNeutralInput(1);
@@ -287,8 +388,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
     state.enemies.push({
       id: 'sh1',
       kind: 'shielder',
-      x: 1620,
-      y: 1400,
+      x: 1620 + COMPOUND_OFFSET.x,
+      y: 1400 + COMPOUND_OFFSET.y,
       vx: 0,
       vy: 0,
       angle: Math.PI,
@@ -300,8 +401,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
       slowTimer: 0,
     });
 
-    p.x = 1500;
-    p.y = 1400;
+    p.x = 1500 + COMPOUND_OFFSET.x;
+    p.y = 1400 + COMPOUND_OFFSET.y;
     const frontShot = createNeutralInput(1);
     frontShot.aimAngle = 0;
     frontShot.fire = true;
@@ -312,8 +413,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
 
     // Flank from behind (player at x=1740 shooting left into Shielder's back)
     const hpBeforeFlank = state.enemies[0].hp;
-    p.x = 1740;
-    p.y = 1400;
+    p.x = 1740 + COMPOUND_OFFSET.x;
+    p.y = 1400 + COMPOUND_OFFSET.y;
     p.fireCooldown = 0;
     state.enemies[0].angle = Math.PI; // facing away from x=1740
     const flankShot = createNeutralInput(2);
@@ -334,13 +435,13 @@ describe('CHOKEPOINT pure co-op engine', () => {
     state.enemiesRemainingToSpawn = 0;
 
     // 1. Wall-blocked LOS: player in living room, Marksman behind the garage partition
-    p.x = 1640;
-    p.y = 1100;
+    p.x = 1640 + COMPOUND_OFFSET.x;
+    p.y = 1100 + COMPOUND_OFFSET.y;
     state.enemies.push({
       id: 'mk1',
       kind: 'marksman',
-      x: 1950,
-      y: 1100,
+      x: 1950 + COMPOUND_OFFSET.x,
+      y: 1100 + COMPOUND_OFFSET.y,
       vx: 0,
       vy: 0,
       angle: Math.PI,
@@ -360,10 +461,10 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(state.enemies[0].aimTimer).toBe(0);
 
     // 2. Clear LOS in foyer: Marksman locks laser and fires after ~1.1s (22 ticks)
-    p.x = 1460;
-    p.y = 1400;
-    state.enemies[0].x = 1720;
-    state.enemies[0].y = 1400;
+    p.x = 1460 + COMPOUND_OFFSET.x;
+    p.y = 1400 + COMPOUND_OFFSET.y;
+    state.enemies[0].x = 1720 + COMPOUND_OFFSET.x;
+    state.enemies[0].y = 1400 + COMPOUND_OFFSET.y;
     state.enemies[0].attackCooldown = 0;
 
     let firedShot = false;
@@ -489,7 +590,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
       players: [{ id: 'p1', name: 'Scout' }],
     });
     const p = state.players.p1;
-    const weaponCrate = state.containers.find((c) => c.kind === 'weapon')!;
+    const weaponCrate = state.containers.find((c) => c.kind === 'weapon_case')!;
     p.x = weaponCrate.x;
     p.y = weaponCrate.y + 30;
 
@@ -679,15 +780,15 @@ describe('CHOKEPOINT pure co-op engine', () => {
     state.phase = 'wave';
     state.enemiesRemainingToSpawn = 0;
     const player = state.players.p1;
-    player.x = 1635;
-    player.y = 1320;
+    player.x = 1635 + COMPOUND_OFFSET.x;
+    player.y = 1320 + COMPOUND_OFFSET.y;
     const gate = state.barricades.find((b) => b.id === 'courtyard_gate')!;
     const sally = state.barricades.find((b) => b.id === 'door_s')!;
     gate.hp = gate.maxHp;
     sally.hp = sally.maxHp;
     const { hp, radius, speed } = ENEMY_CONFIGS.brute;
     state.enemies.push({
-      id: 'south_brute', kind: 'brute', x: 1635, y: 2150,
+      id: 'south_brute', kind: 'brute', x: 1635 + COMPOUND_OFFSET.x, y: 2150 + COMPOUND_OFFSET.y,
       vx: 0, vy: 0, angle: 0, hp, maxHp: hp, radius, speed, attackCooldown: 0, slowTimer: 0,
     });
 

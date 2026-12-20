@@ -6,7 +6,7 @@ export const MAX_ACTIVE_ENEMIES = 70;
 export const STANDARD_MAX_WAVE = 10;
 export const MARATHON_MAX_WAVE = 15;
 
-export const PREP_DURATION_SEC = 45;
+export const PREP_DURATION_SEC = 55;
 export const REVIVE_DURATION_SEC = 3.0;
 export const BLEEDOUT_DURATION_SEC = 30.0;
 export const CONTAINER_OPEN_SEC = 1.0;
@@ -221,9 +221,11 @@ export interface SupplyStationState {
   label: string;
 }
 
+export type LootContainerKind = 'weapon_case' | 'med_cabinet' | 'patrol_trunk' | 'tool_cache' | 'supply_crate';
+
 export interface LootContainerState {
   id: string;
-  kind: 'weapon' | 'supply' | 'med';
+  kind: LootContainerKind;
   x: number;
   y: number;
   opened: boolean;
@@ -251,6 +253,8 @@ export interface Rect {
 export interface ZoneRect extends Rect {
   kind: 'grass' | 'road' | 'sidewalk' | 'compound_floor' | 'outbuilding_floor' | 'parking_lot';
   label?: string;
+  poi?: boolean;
+  surface?: 'dirt';
   floor?: 'wood' | 'concrete' | 'tile';
   lampRadius?: number;
 }
@@ -303,7 +307,7 @@ export interface MapDef {
   supplyStations: SupplyStationState[];
   containerSpawns: Array<{
     id: string;
-    kind: 'weapon' | 'supply' | 'med';
+    kind: LootContainerKind;
     x: number;
     y: number;
   }>;
@@ -368,6 +372,7 @@ export interface GameState {
   phaseTimer: number;
   enemiesRemainingToSpawn: number;
   spawnTimer: number;
+  pendingBoss?: EnemyKind;
   nextEntitySeq: number;
   friendlyFire: boolean;
   players: Record<string, PlayerState>;

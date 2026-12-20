@@ -55,6 +55,7 @@ export class TacticalAudio {
   private lockingMarksmen = new Set<string>();
   private bomberBeepTimer = 0;
   private tensionTimer = 0;
+  private prepWarningPlayed = false;
 
   unlock(): void {
     if (this.ctx) {
@@ -228,6 +229,16 @@ export class TacticalAudio {
     if (!snap) return;
     const live = this.live;
     const local = snap.players.find((p) => p.id === localPlayerId);
+
+    if (snap.phase !== 'prep' || snap.phaseTimer > 10) {
+      this.prepWarningPlayed = false;
+    } else if (!this.prepWarningPlayed) {
+      this.prepWarningPlayed = true;
+      if (live) {
+        this.playToneSweep(240, 490, 0.45, 'triangle', 0.19);
+        this.playToneSweep(490, 260, 0.55, 'triangle', 0.17, 0.46);
+      }
+    }
 
     // Marksman lock-on whine: rising tone timed to the remaining lock window.
     const lockingNow = new Set<string>();

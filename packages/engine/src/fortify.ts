@@ -1,5 +1,5 @@
 import { killEnemyAtIndex, WEAPONS } from './combat.js';
-import { openContainer, pickupInteractiveDrop } from './loot.js';
+import { CONTAINER_PROMPTS, openContainer, pickupInteractiveDrop } from './loot.js';
 import { clamp, dist, distSq } from './map.js';
 import { Rng } from './rng.js';
 import {
@@ -67,8 +67,7 @@ export function findBestInteractPrompt(
     if (d < bestContainerDist) {
       bestContainerDist = d;
       bestContainerId = c.id;
-      bestContainerLabel =
-        c.kind === 'weapon' ? 'Open Weapon Crate' : c.kind === 'med' ? 'Open Med Cabinet' : 'Open Supply Crate';
+      bestContainerLabel = CONTAINER_PROMPTS[c.kind];
       bestContainerProgress = c.openProgress;
     }
   }
@@ -89,12 +88,14 @@ export function findBestInteractPrompt(
     const d = dist(player.x, player.y, drop.x, drop.y);
     if (d < bestDropDist) {
       if (drop.kind === 'weapon' && drop.weaponId) {
+        const weapon = WEAPONS[drop.weaponId];
+        if (weapon.slot === 'sidearm' && player.sidearm.mag >= weapon.magSize) continue;
         bestDropDist = d;
-        const name = WEAPONS[drop.weaponId].name;
         bestDropPrompt = {
           kind: 'drop',
           targetId: drop.id,
-          label: player.primary ? `Swap ${name}` : `Equip ${name}`,
+          label: weapon.slot === 'sidearm' ? `Restock ${weapon.name}`
+            : player.primary ? `Swap ${weapon.name}` : `Equip ${weapon.name}`,
         };
       } else if (drop.kind === 'utility' && drop.utilityType) {
         const atCap = player.utility === drop.utilityType && player.utilityCount >= 2;
