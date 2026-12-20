@@ -2,13 +2,21 @@ import {
   BARREL_COST,
   BARRICADE_MAX_HP,
   BENCH_AMMO_COST,
+  BENCH_FRAG_COST,
   BENCH_MEDKIT_COST,
+  BENCH_T2_WEAPON_COST,
   DoorwayBarricadeState,
+  INTERIOR_DOOR_MAX_HP,
+  InteriorDoorState,
   MapDef,
   MapId,
   Rect,
   TrapSlotState,
   WIRE_COST,
+  WORKBENCH_T2_COST,
+  WORKLAMP_COST,
+  WORKLAMP_MAX_HP,
+  WorklampState,
 } from './types.js';
 
 const WALL_T = 24;
@@ -19,9 +27,24 @@ type Doorway = MapDef['doorways'][number];
 type Wall = MapDef['walls'][number];
 
 function doorway(
-  id: string, label: string, x: number, y: number, span: number, orientation: Doorway['orientation'] = 'h'
+  id: string,
+  label: string,
+  x: number,
+  y: number,
+  span: number,
+  orientation: Doorway['orientation'] = 'h',
+  interiorDoor = false,
 ): Doorway {
-  return { id, label, x, y, w: orientation === 'h' ? span : WALL_T, h: orientation === 'v' ? span : WALL_T, orientation };
+  return {
+    id,
+    label,
+    x,
+    y,
+    w: orientation === 'h' ? span : WALL_T,
+    h: orientation === 'v' ? span : WALL_T,
+    orientation,
+    ...(interiorDoor ? { interiorDoor: true } : {}),
+  };
 }
 
 /** Construct a wall and its jambs from the same opening used by collision and barricades. */
@@ -52,9 +75,9 @@ export function createNeighborhoodMap(): MapDef {
   const porch = doorway('door_s', 'Recessed Front Porch', 1500, 1956, 220);
   const west = doorway('door_w', 'Dining Side Door', 1060, 1620, 220, 'v');
   const garage = doorway('door_e', 'Garage Bay', 2336, 1060, 220, 'v');
-  const kitchen = doorway('kitchen_entry', 'Kitchen Entry', 1410, 1526, 240);
-  const hall = doorway('hall_entry', 'Hall Entry', 1796, 1372, 204, 'v');
-  const garageEntry = doorway('garage_entry', 'Garage Hall Door', 1950, 1316, 220);
+  const kitchen = doorway('kitchen_entry', 'Kitchen Entry', 1410, 1526, 240, 'h', true);
+  const hall = doorway('hall_entry', 'Hall Entry', 1796, 1372, 204, 'v', true);
+  const garageEntry = doorway('garage_entry', 'Garage Hall Door', 1950, 1316, 220, 'h', true);
   const shed = doorway('shed_entry', 'Woodshed', 385, 576, 200);
   const mart = doorway('mart_entry', 'Corner Mart', 2610, 1220, 220, 'v');
   const shack = doorway('shack_entry', 'Shack', 548, 2120, 200, 'v');
@@ -119,9 +142,18 @@ export function createNeighborhoodMap(): MapDef {
       { id: 'barrel_sw', kind: 'barrel', x: 952, y: 1880, radius: 22, cost: BARREL_COST },
       { id: 'barrel_ne', kind: 'barrel', x: 2510, y: 1320, radius: 22, cost: BARREL_COST },
     ],
+    worklampSlots: [
+      { id: 'lamp_n', x: 1455, y: 1085, angle: -Math.PI / 2, cost: WORKLAMP_COST },
+      { id: 'lamp_s', x: 1495, y: 1890, angle: Math.PI / 2, cost: WORKLAMP_COST },
+      { id: 'lamp_w', x: 1135, y: 1615, angle: Math.PI, cost: WORKLAMP_COST },
+      { id: 'lamp_e', x: 2260, y: 1085, angle: 0, cost: WORKLAMP_COST },
+    ],
     supplyStations: [
       { id: 'bench_ammo', kind: 'ammo', x: 2200, y: 1185, cost: BENCH_AMMO_COST, label: 'Garage Ammo Bench' },
       { id: 'bench_medkit', kind: 'medkit', x: 1230, y: 1655, cost: BENCH_MEDKIT_COST, label: 'Kitchen Med Bench' },
+      { id: 'bench_workbench', kind: 'workbench', x: 1685, y: 1115, cost: WORKBENCH_T2_COST, label: 'Compound Workbench' },
+      { id: 'bench_armory', kind: 'armory', x: 1430, y: 1115, cost: BENCH_T2_WEAPON_COST, label: 'Weapon Rack' },
+      { id: 'bench_ordnance', kind: 'ordnance', x: 2080, y: 1465, cost: BENCH_FRAG_COST, label: 'Ordnance Box' },
     ],
     containerSpawns: [
       { id: 'crate_yard_n', kind: 'weapon_case', x: 1600, y: 830 },
@@ -146,10 +178,10 @@ export function createPrecinctMap(): MapDef {
   const west = doorway('door_w', 'Cellblock Service Door', 940, 1500, 220, 'v');
   const east = doorway('door_e', 'Armory Service Door', 2336, 1210, 220, 'v');
   const westHall = doorway('cell_corridor', 'Cellblock Corridor', 1336, 1200, 200, 'v');
-  const eastHall = doorway('armory_entry', 'Armory Entry', 1906, 1085, 220, 'v');
-  const cellNorth = doorway('holding_north', 'Holding A', 1020, 1170, 220);
-  const cellSouth = doorway('holding_south', 'Holding B', 1040, 1720, 200);
-  const evidence = doorway('evidence_entry', 'Evidence Room', 2030, 1470, 220);
+  const eastHall = doorway('armory_entry', 'Armory Entry', 1906, 1085, 220, 'v', true);
+  const cellNorth = doorway('holding_north', 'Holding A', 1020, 1170, 220, 'h', true);
+  const cellSouth = doorway('holding_south', 'Holding B', 1040, 1720, 200, 'h', true);
+  const evidence = doorway('evidence_entry', 'Evidence Room', 2030, 1470, 220, 'h', true);
   const gate = doorway('courtyard_gate', 'Outer Sally-Port Gate', 1470, 2020, 320);
   const impound = doorway('impound_gate', 'Impound Lot Gate', 674, 1490, 240, 'v');
   const annex = doorway('generator_entry', 'Generator Annex', 1140, 486, 200);
@@ -229,9 +261,18 @@ export function createPrecinctMap(): MapDef {
       { id: 'barrel_ne', kind: 'barrel', x: 2490, y: 1100, radius: 22, cost: BARREL_COST },
       { id: 'wire_gate', kind: 'wire', x: 1630, y: 2090, radius: 52, cost: WIRE_COST },
     ],
+    worklampSlots: [
+      { id: 'lamp_n', x: 1455, y: 1045, angle: -Math.PI / 2, cost: WORKLAMP_COST },
+      { id: 'lamp_s', x: 1465, y: 1355, angle: Math.PI / 2, cost: WORKLAMP_COST },
+      { id: 'lamp_w', x: 1015, y: 1465, angle: Math.PI, cost: WORKLAMP_COST },
+      { id: 'lamp_e', x: 2265, y: 1175, angle: 0, cost: WORKLAMP_COST },
+    ],
     supplyStations: [
       { id: 'bench_ammo', kind: 'ammo', x: 2180, y: 1370, cost: BENCH_AMMO_COST, label: 'Armory Bench' },
       { id: 'bench_medkit', kind: 'medkit', x: 1820, y: 1285, cost: BENCH_MEDKIT_COST, label: 'Lobby Trauma Bench' },
+      { id: 'bench_workbench', kind: 'workbench', x: 1760, y: 1080, cost: WORKBENCH_T2_COST, label: 'Precinct Workbench' },
+      { id: 'bench_armory', kind: 'armory', x: 2120, y: 1080, cost: BENCH_T2_WEAPON_COST, label: 'Armory Rack' },
+      { id: 'bench_ordnance', kind: 'ordnance', x: 2010, y: 1820, cost: BENCH_FRAG_COST, label: 'Evidence Ordnance' },
     ],
     containerSpawns: [
       { id: 'crate_yard_n', kind: 'weapon_case', x: 1600, y: 790 },
@@ -251,6 +292,99 @@ export function createPrecinctMap(): MapDef {
   });
 }
 
+export function createClinicMap(): MapDef {
+  const north = doorway('door_n', 'North Operating Exit', 1550, 880, 200);
+  const south = doorway('door_s', 'Main Triage Entrance', 1540, 1916, 220);
+  const west = doorway('door_w', 'Ambulance Bay Doors', 900, 1470, 260, 'v');
+  const east = doorway('door_e', 'Pharmacy Loading Door', 2376, 1440, 200, 'v');
+  const examDoor = doorway('exam_corridor', 'Exam Corridor Door', 1550, 1276, 200, 'h', true);
+  const pharmacyDoor = doorway('pharmacy_door', 'Pharmacy Vault Door', 1916, 1440, 200, 'v', true);
+  const morgueDoor = doorway('morgue_door', 'Morgue Bay Door', 1360, 1490, 210, 'v', true);
+
+  return expandMap({
+    id: 'clinic',
+    name: 'Clinic',
+    width: WIDTH,
+    height: HEIGHT,
+    compoundBounds: { x: 900, y: 880, w: 1500, h: 1060 },
+    zones: [
+      grass,
+      { kind: 'sidewalk', x: 380, y: 1400, w: 520, h: 400, label: 'AMBULANCE APRON' },
+      { kind: 'sidewalk', x: 1360, y: 1940, w: 580, h: 320, label: 'TRIAGE WALK' },
+      { kind: 'sidewalk', x: 1440, y: 540, w: 420, h: 340 },
+      { kind: 'compound_floor', x: 1360, y: 1300, w: 580, h: 640, floor: 'tile', lampRadius: 235, lampTint: 'warm', label: 'TRIAGE ATRIUM' },
+      { kind: 'compound_floor', x: 1420, y: 880, w: 460, h: 420, floor: 'tile', lampRadius: 195, lampTint: 'cold', label: 'OPERATING CORRIDOR' },
+      { kind: 'compound_floor', x: 1940, y: 1340, w: 460, h: 420, floor: 'tile', lampRadius: 185, lampTint: 'warm', label: 'PHARMACY VAULT' },
+      { kind: 'compound_floor', x: 900, y: 1340, w: 460, h: 520, floor: 'concrete', lampRadius: 205, lampTint: 'cold', label: 'MORGUE & AMBULANCE BAY' },
+    ],
+    walls: [
+      // North Exam & Operating Corridor
+      ...wall(1420, 880, 460, WALL_T, north),
+      ...wall(1420, 880, WALL_T, 444),
+      ...wall(1856, 880, WALL_T, 444),
+      ...wall(1420, 1276, 460, WALL_T, examDoor),
+      // Central Reception & Triage Atrium
+      ...wall(1360, 1300, 84, WALL_T),
+      ...wall(1856, 1300, 84, WALL_T),
+      ...wall(1360, 1916, 580, WALL_T, south),
+      ...wall(1360, 1300, WALL_T, 640, morgueDoor),
+      ...wall(1916, 1300, WALL_T, 640, pharmacyDoor),
+      // West Morgue & Ambulance Bay
+      ...wall(900, 1340, 484, WALL_T),
+      ...wall(900, 1836, 484, WALL_T),
+      ...wall(900, 1340, WALL_T, 520, west),
+      // East Pharmacy & Supply Vault
+      ...wall(1916, 1340, 484, WALL_T),
+      ...wall(1916, 1736, 484, WALL_T),
+      ...wall(2376, 1340, WALL_T, 420, east),
+    ],
+    lowCover: [
+      { x: 1580, y: 1680, w: 140, h: 48, kind: 'counter' },
+      { x: 1540, y: 1040, w: 90, h: 48, kind: 'counter' },
+      { x: 1090, y: 1560, w: 104, h: 52, kind: 'counter' },
+      { x: 2100, y: 1520, w: 110, h: 48, kind: 'counter' },
+    ],
+    decals: [
+      { kind: 'tactical_stripe', x: 940, y: 1455, w: 390, h: 290 },
+      { kind: 'tactical_stripe', x: 1465, y: 1965, w: 370, h: 110 },
+    ],
+    doorways: [north, south, west, east, examDoor, pharmacyDoor, morgueDoor],
+    trapSlots: [
+      { id: 'wire_n', kind: 'wire', x: 1650, y: 800, radius: 52, cost: WIRE_COST },
+      { id: 'wire_s', kind: 'wire', x: 1650, y: 2015, radius: 52, cost: WIRE_COST },
+      { id: 'wire_w', kind: 'wire', x: 810, y: 1600, radius: 52, cost: WIRE_COST },
+      { id: 'wire_e', kind: 'wire', x: 2480, y: 1540, radius: 52, cost: WIRE_COST },
+      { id: 'barrel_nw', kind: 'barrel', x: 1480, y: 800, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_se', kind: 'barrel', x: 1830, y: 2060, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_sw', kind: 'barrel', x: 800, y: 1775, radius: 22, cost: BARREL_COST },
+      { id: 'barrel_ne', kind: 'barrel', x: 2510, y: 1690, radius: 22, cost: BARREL_COST },
+    ],
+    worklampSlots: [
+      { id: 'lamp_n', x: 1495, y: 1005, angle: -Math.PI / 2, cost: WORKLAMP_COST },
+      { id: 'lamp_s', x: 1495, y: 1825, angle: Math.PI / 2, cost: WORKLAMP_COST },
+      { id: 'lamp_w', x: 1025, y: 1415, angle: Math.PI, cost: WORKLAMP_COST },
+      { id: 'lamp_e', x: 2275, y: 1665, angle: 0, cost: WORKLAMP_COST },
+    ],
+    supplyStations: [
+      { id: 'bench_ammo', kind: 'ammo', x: 2240, y: 1420, cost: BENCH_AMMO_COST, label: 'Pharmacy Ammo Bench' },
+      { id: 'bench_medkit', kind: 'medkit', x: 1820, y: 1800, cost: BENCH_MEDKIT_COST, label: 'Triage Med Station' },
+      { id: 'bench_workbench', kind: 'workbench', x: 1470, y: 1410, cost: WORKBENCH_T2_COST, label: 'Clinic Workbench' },
+      { id: 'bench_armory', kind: 'armory', x: 1820, y: 1410, cost: BENCH_T2_WEAPON_COST, label: 'Trauma Weapon Rack' },
+      { id: 'bench_ordnance', kind: 'ordnance', x: 1260, y: 1760, cost: BENCH_FRAG_COST, label: 'Morgue Ordnance Box' },
+    ],
+    containerSpawns: [
+      { id: 'crate_yard_n', kind: 'weapon_case', x: 1650, y: 720 },
+      { id: 'crate_pharmacy_vault', kind: 'med_cabinet', x: 2070, y: 1650 },
+      { id: 'crate_morgue_bay', kind: 'tool_cache', x: 1040, y: 1740 },
+    ],
+    playerSpawns: [
+      { x: 1650, y: 1560 }, { x: 1550, y: 1540 }, { x: 1750, y: 1540 },
+      { x: 1650, y: 1180 }, { x: 1210, y: 1680 }, { x: 2070, y: 1640 },
+    ],
+    enemySpawns: [],
+  });
+}
+
 export const COMPOUND_OFFSET = { x: 1200, y: 1000 } as const;
 
 const RING_MIN = 1100;
@@ -262,10 +396,12 @@ export function distanceFromCompound(x: number, y: number, bounds: Rect): number
 
 function addOuterBuilding(
   map: MapDef, id: string, label: string, footprint: Rect, floor: MapDef['zones'][number]['floor'],
-  kind: MapDef['containerSpawns'][number]['kind']
+  kind: MapDef['containerSpawns'][number]['kind'],
+  entrySide: 's' | 'n' = 's',
 ): void {
   const { x, y, w, h } = footprint;
-  const entry = doorway(`${id}_entry`, label, x + (w - 216) / 2, y + h - WALL_T, 216);
+  const doorY = entrySide === 'n' ? y : y + h - WALL_T;
+  const entry = doorway(`${id}_entry`, label, x + (w - 216) / 2, doorY, 216);
   map.zones.push({ ...footprint, kind: 'outbuilding_floor', floor, label, poi: true });
   map.walls.push(...enclosure(x, y, w, h, entry));
   map.doorways.push(entry);
@@ -283,6 +419,7 @@ function expandMap(map: MapDef): MapDef {
   map.decals = map.decals?.map(shift);
   map.doorways = map.doorways.map(shift);
   map.trapSlots = map.trapSlots.map(shift);
+  map.worklampSlots = map.worklampSlots.map(shift);
   map.supplyStations = map.supplyStations.map(shift);
   map.containerSpawns = map.containerSpawns.map(shift);
   map.playerSpawns = map.playerSpawns.map(shift);
@@ -314,7 +451,7 @@ function expandMap(map: MapDef): MapDef {
       { kind: 'tactical_stripe', x: 4645, y: 3494, w: 464, h: 120 },
     ];
     map.containerSpawns.push({ id: 'crate_gas_station', kind: 'patrol_trunk', x: 4910, y: 3755 });
-  } else {
+  } else if (map.id === 'precinct') {
     map.zones.splice(1, 0,
       { kind: 'road', x: 0, y: 3190, w: 1200, h: 390 },
       { kind: 'road', x: 3470, y: 3580, w: 300, h: 995 },
@@ -346,6 +483,47 @@ function expandMap(map: MapDef): MapDef {
       { kind: 'tactical_stripe', x: 425, y: 1650, w: 180, h: 320 },
     );
     map.containerSpawns.push({ id: 'crate_bank_van', kind: 'weapon_case', x: 4625, y: 3920 });
+  } else {
+    // Abandoned Clinic quarantine roads & 8 asymmetric outer POIs (5600 x 4800)
+    map.zones.splice(1, 0,
+      { kind: 'road', x: 0, y: 3260, w: 5600, h: 300 },
+      { kind: 'road', x: 1320, y: 0, w: 260, h: 4800 },
+      { kind: 'road', x: 3960, y: 820, w: 250, h: 3980 },
+      { kind: 'road', x: 0, y: 940, w: 4210, h: 240 },
+      { kind: 'road', surface: 'dirt', x: 4210, y: 1580, w: 1390, h: 230 },
+      { kind: 'road', surface: 'dirt', x: 0, y: 2200, w: 1320, h: 220 },
+    );
+    // 1. Ambulance Quarantine Tent (NW)
+    addOuterBuilding(map, 'quarantine_tent', 'AMBULANCE QUARANTINE TENT', { x: 420, y: 1360, w: 520, h: 350 }, 'concrete', 'med_cabinet');
+    // 2. Biohazard Containment Trailer (NE)
+    addOuterBuilding(map, 'biohazard_trailer', 'BIOHAZARD CONTAINMENT TRAILER', { x: 4460, y: 1040, w: 560, h: 340 }, 'tile', 'weapon_case');
+    // 3. Pharmacy Delivery Van Wreck (East)
+    map.zones.push({ kind: 'parking_lot', x: 4320, y: 2420, w: 620, h: 260, label: 'PHARMACY DELIVERY VAN WRECK', poi: true });
+    map.lowCover.push({ kind: 'van', x: 4470, y: 2490, w: 190, h: 80, color: '#7f8c84' });
+    map.containerSpawns.push({ id: 'crate_pharmacy_van', kind: 'supply_crate', x: 4790, y: 2550 });
+    // 4. Parking Garage Deck (SE fenced lot)
+    const deck = { x: 4420, y: 3720, w: 720, h: 460 };
+    const deckGate = doorway('garage_deck_gate', 'Parking Deck Gate', 4660, 3720, 240);
+    map.zones.push({ ...deck, kind: 'parking_lot', label: 'PARKING GARAGE DECK', poi: true });
+    map.walls.push(...enclosure(deck.x, deck.y, deck.w, deck.h, deckGate, 'fence'));
+    map.doorways.push(deckGate);
+    map.lowCover.push({ kind: 'car', x: 4540, y: 3940, w: 140, h: 62, color: '#58626b' });
+    map.decals?.push({ kind: 'parking_lines', x: 4490, y: 3820, w: 560, h: 170 });
+    map.containerSpawns.push({ id: 'crate_garage_deck', kind: 'patrol_trunk', x: 4960, y: 3960 });
+    // 5. Morgue Overflow Shed (WSW)
+    addOuterBuilding(map, 'morgue_shed', 'MORGUE OVERFLOW SHED', { x: 440, y: 2620, w: 410, h: 310 }, 'concrete', 'tool_cache');
+    // 6. Security Guardhouse (South)
+    addOuterBuilding(map, 'guardhouse', 'SECURITY GUARDHOUSE', { x: 2040, y: 3760, w: 360, h: 280 }, 'tile', 'weapon_case', 'n');
+    // 7. Blood Bank Annex (North)
+    addOuterBuilding(map, 'blood_bank', 'BLOOD BANK ANNEX', { x: 2680, y: 420, w: 490, h: 370 }, 'tile', 'med_cabinet');
+    // 8. Perimeter Roadblock (SW)
+    map.zones.push({ kind: 'parking_lot', x: 460, y: 3760, w: 610, h: 320, label: 'PERIMETER ROADBLOCK', poi: true });
+    map.lowCover.push(
+      { kind: 'cruiser', x: 580, y: 3880, w: 148, h: 64, color: '#2b3947' },
+      { kind: 'crate', x: 840, y: 3940, w: 76, h: 56 },
+    );
+    map.decals?.push({ kind: 'tactical_stripe', x: 510, y: 3800, w: 510, h: 220 });
+    map.containerSpawns.push({ id: 'crate_roadblock', kind: 'patrol_trunk', x: 960, y: 3860 });
   }
 
   // Wide exterior band, excluding compounds, POIs and solids at Breacher clearance.
@@ -365,26 +543,34 @@ function expandMap(map: MapDef): MapDef {
 export const MAPS: Record<MapId, MapDef> = {
   safehouse: createNeighborhoodMap(),
   precinct: createPrecinctMap(),
+  clinic: createClinicMap(),
 };
 
+export function parseMapId(mapId: string | undefined): MapId {
+  if (mapId === 'precinct' || mapId === 'clinic') return mapId;
+  return 'safehouse';
+}
+
 export function getMapById(mapId: MapId | undefined): MapDef {
-  return mapId === 'precinct' ? MAPS.precinct : MAPS.safehouse;
+  return MAPS[parseMapId(mapId)];
 }
 
 export const DEFAULT_MAP: MapDef = MAPS.safehouse;
 
 export function createInitialBarricades(map: MapDef): DoorwayBarricadeState[] {
-  return map.doorways.map((d) => ({
-    id: d.id,
-    label: d.label,
-    x: d.x,
-    y: d.y,
-    w: d.w,
-    h: d.h,
-    orientation: d.orientation,
-    hp: 0,
-    maxHp: BARRICADE_MAX_HP,
-  }));
+  return map.doorways
+    .filter((d) => !d.interiorDoor)
+    .map((d) => ({
+      id: d.id,
+      label: d.label,
+      x: d.x,
+      y: d.y,
+      w: d.w,
+      h: d.h,
+      orientation: d.orientation,
+      hp: 0,
+      maxHp: BARRICADE_MAX_HP,
+    }));
 }
 
 export function createInitialTraps(map: MapDef): TrapSlotState[] {
@@ -399,6 +585,37 @@ export function createInitialTraps(map: MapDef): TrapSlotState[] {
     built: false,
     cost: t.cost,
   }));
+}
+
+export function createInitialWorklamps(map: MapDef): WorklampState[] {
+  return map.worklampSlots.map((w) => ({
+    id: w.id,
+    x: w.x,
+    y: w.y,
+    angle: w.angle,
+    hp: WORKLAMP_MAX_HP,
+    maxHp: WORKLAMP_MAX_HP,
+    built: false,
+    cost: w.cost,
+  }));
+}
+
+export function createInitialInteriorDoors(map: MapDef): InteriorDoorState[] {
+  return map.doorways
+    .filter((d) => d.interiorDoor)
+    .map((d) => ({
+      id: d.id,
+      label: d.label,
+      x: d.x,
+      y: d.y,
+      w: d.w,
+      h: d.h,
+      orientation: d.orientation,
+      status: 'closed',
+      hp: INTERIOR_DOOR_MAX_HP,
+      maxHp: INTERIOR_DOOR_MAX_HP,
+      swingDir: 1,
+    }));
 }
 
 export function isInsideCompound(x: number, y: number, map: MapDef): boolean {
@@ -473,7 +690,8 @@ export function resolveEntityCollisions(
   radius: number,
   map: MapDef,
   barricades: readonly DoorwayBarricadeState[],
-  blockedByBarricades: boolean
+  blockedByBarricades: boolean,
+  interiorDoors?: readonly InteriorDoorState[],
 ): void {
   // A push off one leg of a corner can overlap the other leg.
   for (let pass = 0; pass < 8; pass++) {
@@ -490,6 +708,14 @@ export function resolveEntityCollisions(
         const b = barricades[i];
         if (b.hp > 0) {
           resolveCircleRect(pos, radius, b);
+        }
+      }
+      if (interiorDoors) {
+        for (let i = 0; i < interiorDoors.length; i++) {
+          const d = interiorDoors[i];
+          if (d.status === 'closed' && d.hp > 0) {
+            resolveCircleRect(pos, radius, d);
+          }
         }
       }
     }

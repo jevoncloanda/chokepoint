@@ -8,7 +8,7 @@ import {
   type WireSnapshot,
 } from './transport';
 
-const APP_ID = 'chokepoint-coop-v02';
+const APP_ID = 'chokepoint-coop-v03';
 
 /**
  * Remote peer client transport connecting to a Trystero Host-as-Server room.
@@ -22,6 +22,7 @@ export class TrysteroPeerTransport implements NetTransport {
   private hostPeerId: string | null = null;
   private lastSnapshot: Snapshot | null = null;
   private lootTick = -1;
+  private fortTick = -1;
   private roomCode = '';
   private playerName = 'Operator';
   private lastLobby: LobbyUpdate | null = null;
@@ -87,16 +88,44 @@ export class TrysteroPeerTransport implements NetTransport {
 
     onSnap((raw, peerId) => {
       try {
-        const { lootTick, ...frame } = JSON.parse(raw) as WireSnapshot;
+        const { lootTick, fortTick, ...frame } = JSON.parse(raw) as WireSnapshot;
         const previous = this.lastSnapshot;
         if (previous && frame.tick < previous.tick) return;
         if ((!frame.containers || !frame.drops) && lootTick !== this.lootTick) return;
+        if (
+          (!frame.barricades || !frame.traps || !frame.worklamps || !frame.interiorDoors || frame.workbenchTier === undefined) &&
+          fortTick !== this.fortTick
+        ) return;
+
         const containers = frame.containers ?? previous?.containers;
         const drops = frame.drops ?? previous?.drops;
-        if (!containers || !drops) return;
-        const snap: Snapshot = { ...frame, containers, drops };
+        const barricades = frame.barricades ?? previous?.barricades;
+        const traps = frame.traps ?? previous?.traps;
+        const worklamps = frame.worklamps ?? previous?.worklamps;
+        const interiorDoors = frame.interiorDoors ?? previous?.interiorDoors;
+        const workbenchTier = frame.workbenchTier ?? previous?.workbenchTier;
+        const workbenchProgress = frame.workbenchProgress ?? previous?.workbenchProgress;
+        const workbenchCraftIdx = frame.workbenchCraftIdx ?? previous?.workbenchCraftIdx;
+        if (
+          !containers || !drops || !barricades || !traps || !worklamps || !interiorDoors ||
+          workbenchTier === undefined || workbenchProgress === undefined || workbenchCraftIdx === undefined
+        ) return;
+
+        const snap: Snapshot = {
+          ...frame,
+          containers,
+          drops,
+          barricades,
+          traps,
+          worklamps,
+          interiorDoors,
+          workbenchTier,
+          workbenchProgress,
+          workbenchCraftIdx,
+        };
         this.lastSnapshot = snap;
         this.lootTick = lootTick;
+        this.fortTick = fortTick;
         this.hostPeerId = peerId;
         for (const cb of this.snapListeners) cb(snap);
       } catch {
@@ -124,6 +153,7 @@ export class TrysteroPeerTransport implements NetTransport {
         this.hostPeerId = null;
         this.lastSnapshot = null;
         this.lootTick = -1;
+        this.fortTick = -1;
         this.lastPingMs = null;
         this.emitLobby({
           mode: 'peer',
@@ -188,6 +218,7 @@ export class TrysteroPeerTransport implements NetTransport {
     this.hostPeerId = null;
     this.lastSnapshot = null;
     this.lootTick = -1;
+    this.fortTick = -1;
     this.lastPingMs = null;
     this.lastLobby = null;
     this.sendInputAction = null;

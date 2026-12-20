@@ -20,7 +20,7 @@ export class MapChunkCache {
   private readonly pool: Chunk[] = [];
   private clock = 0;
   private bakes = 0;
-  readonly lamps: Array<{ x: number; y: number; r: number }> = [];
+  readonly lamps: Array<{ x: number; y: number; r: number; tint: 'warm' | 'cold' }> = [];
   cols = 0;
   rows = 0;
 
@@ -36,7 +36,12 @@ export class MapChunkCache {
     this.lamps.length = 0;
     for (const room of map.zones) {
       if (room.lampRadius !== undefined) {
-        this.lamps.push({ x: room.x + room.w / 2, y: room.y + room.h / 2, r: room.lampRadius });
+        this.lamps.push({
+          x: room.x + room.w / 2,
+          y: room.y + room.h / 2,
+          r: room.lampRadius,
+          tint: room.lampTint ?? 'warm',
+        });
       }
     }
   }
@@ -573,7 +578,11 @@ type Dressing =
   | { kind: 'lcounter'; x: number; y: number; w: number; h: number; leg: number }
   | { kind: 'bunk'; x: number; y: number; w: number; h: number }
   | { kind: 'rack'; x: number; y: number; w: number; h: number }
-  | { kind: 'seal'; x: number; y: number; r: number };
+  | { kind: 'seal'; x: number; y: number; r: number }
+  | { kind: 'gurney'; x: number; y: number; w: number; h: number }
+  | { kind: 'curtain'; x: number; y: number; w: number; h: number }
+  | { kind: 'grate'; x: number; y: number; w: number; h: number }
+  | { kind: 'iv_stand'; x: number; y: number; tipped?: boolean };
 
 const DRESSING: Record<MapId, Dressing[]> = {
   safehouse: [
@@ -617,6 +626,30 @@ const DRESSING: Record<MapId, Dressing[]> = {
     { kind: 'desk', x: 2956, y: 2370, w: 68, h: 38, chair: 's' },
     { kind: 'desk', x: 2956, y: 2530, w: 68, h: 38, chair: 'n' },
   ],
+  clinic: [
+    // Central Reception & Triage Atrium
+    { kind: 'grate', x: 1625, y: 1475, w: 50, h: 50 },
+    { kind: 'gurney', x: 1412, y: 1550, w: 46, h: 98 },
+    { kind: 'curtain', x: 1468, y: 1535, w: 10, h: 126 },
+    { kind: 'iv_stand', x: 1474, y: 1664, tipped: true },
+    { kind: 'desk', x: 1765, y: 1615, w: 112, h: 40, chair: 'w' },
+    // North Exam & Operating Corridor
+    { kind: 'gurney', x: 1768, y: 970, w: 52, h: 108 },
+    { kind: 'curtain', x: 1752, y: 955, w: 10, h: 134 },
+    { kind: 'grate', x: 1645, y: 1140, w: 44, h: 44 },
+    { kind: 'iv_stand', x: 1738, y: 1106, tipped: false },
+    { kind: 'shelf', x: 1456, y: 932, w: 22, h: 105 },
+    // East Pharmacy & Supply Vault
+    { kind: 'shelf', x: 1968, y: 1378, w: 148, h: 24 },
+    { kind: 'rack', x: 2150, y: 1690, w: 150, h: 26 },
+    { kind: 'shelf', x: 1968, y: 1688, w: 132, h: 24 },
+    // West Morgue & Ambulance Bay
+    { kind: 'grate', x: 1110, y: 1445, w: 64, h: 40 },
+    { kind: 'grate', x: 1110, y: 1695, w: 64, h: 40 },
+    { kind: 'gurney', x: 1255, y: 1390, w: 72, h: 46 },
+    { kind: 'gurney', x: 1255, y: 1758, w: 72, h: 46 },
+    { kind: 'iv_stand', x: 1228, y: 1450, tipped: true },
+  ],
 };
 
 const OUTER_DRESSING: Record<MapId, Dressing[]> = {
@@ -637,6 +670,26 @@ const OUTER_DRESSING: Record<MapId, Dressing[]> = {
     { kind: 'bed', x: 4750, y: 844, w: 65, h: 100, color: '#697671' },
     { kind: 'lcounter', x: 4990, y: 862, w: 103, h: 125, leg: 26 },
     { kind: 'rack', x: 972, y: 3875, w: 145, h: 26 },
+  ],
+  clinic: [
+    // Ambulance Quarantine Tent
+    { kind: 'gurney', x: 465, y: 1410, w: 54, h: 106 },
+    { kind: 'gurney', x: 830, y: 1410, w: 54, h: 106 },
+    { kind: 'curtain', x: 535, y: 1405, w: 10, h: 118 },
+    { kind: 'iv_stand', x: 805, y: 1525, tipped: true },
+    // Biohazard Containment Trailer
+    { kind: 'rack', x: 4510, y: 1060, w: 150, h: 28 },
+    { kind: 'grate', x: 4715, y: 1210, w: 56, h: 40 },
+    { kind: 'shelf', x: 4965, y: 1090, w: 24, h: 150 },
+    // Morgue Overflow Shed
+    { kind: 'gurney', x: 485, y: 2670, w: 54, h: 100 },
+    { kind: 'grate', x: 625, y: 2810, w: 46, h: 46 },
+    // Security Guardhouse
+    { kind: 'desk', x: 2260, y: 3940, w: 96, h: 38, chair: 'n' },
+    // Blood Bank Annex
+    { kind: 'shelf', x: 2725, y: 465, w: 140, h: 24 },
+    { kind: 'rack', x: 2980, y: 465, w: 140, h: 24 },
+    { kind: 'iv_stand', x: 3060, y: 650, tipped: false },
   ],
 };
 
@@ -880,11 +933,132 @@ function drawDressing(ctx: CanvasRenderingContext2D, d: Dressing): void {
       ctx.fill();
       break;
     }
+    case 'gurney': {
+      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.4);
+      // Weathered steel frame + rails
+      ctx.fillStyle = '#4e585a';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      // Stained pale mint-grey mattress pad
+      ctx.fillStyle = '#9aa39c';
+      ctx.fillRect(d.x + 4, d.y + 4, d.w - 8, d.h - 8);
+      // Dried rust/grime blotch on sheet
+      ctx.fillStyle = 'rgba(72, 42, 34, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(d.x + d.w * 0.52, d.y + d.h * 0.56, d.w * 0.28, d.h * 0.18, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      // Pillow at head end
+      ctx.fillStyle = '#b9beb6';
+      if (d.h >= d.w) {
+        ctx.fillRect(d.x + 7, d.y + 7, d.w - 14, 15);
+      } else {
+        ctx.fillRect(d.x + 7, d.y + 7, 15, d.h - 14);
+      }
+      // Side guardrails
+      ctx.strokeStyle = '#202628';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(d.x + 1, d.y + 1, d.w - 2, d.h - 2);
+      ctx.strokeStyle = '#7e8a8c';
+      ctx.lineWidth = 1.4;
+      if (d.h >= d.w) {
+        ctx.beginPath();
+        ctx.moveTo(d.x + 2, d.y + 14);
+        ctx.lineTo(d.x + 2, d.y + d.h - 14);
+        ctx.moveTo(d.x + d.w - 2, d.y + 14);
+        ctx.lineTo(d.x + d.w - 2, d.y + d.h - 14);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(d.x + 14, d.y + 2);
+        ctx.lineTo(d.x + d.w - 14, d.y + 2);
+        ctx.moveTo(d.x + 14, d.y + d.h - 2);
+        ctx.lineTo(d.x + d.w - 14, d.y + d.h - 2);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'curtain': {
+      // Exam privacy curtain track + rumpled faded teal pleats
+      ctx.fillStyle = 'rgba(8, 12, 12, 0.34)';
+      ctx.fillRect(d.x + 3, d.y + 3, d.w, d.h);
+      ctx.fillStyle = '#4c6560';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.strokeStyle = '#253532';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(d.x, d.y, d.w, d.h);
+      // Gathered cloth pleat ripples
+      ctx.fillStyle = 'rgba(182, 204, 196, 0.22)';
+      const vertical = d.h >= d.w;
+      const count = Math.max(3, Math.floor((vertical ? d.h : d.w) / 14));
+      for (let i = 0; i < count; i++) {
+        if (vertical) ctx.fillRect(d.x + 2, d.y + 4 + i * 14, d.w - 4, 5);
+        else ctx.fillRect(d.x + 4 + i * 14, d.y + 2, 5, d.h - 4);
+      }
+      break;
+    }
+    case 'grate': {
+      // Rusted institutional floor drainage grate + damp dark stain ring
+      ctx.fillStyle = 'rgba(18, 22, 20, 0.28)';
+      ctx.fillRect(d.x - 5, d.y - 5, d.w + 10, d.h + 10);
+      ctx.fillStyle = '#181c1c';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.strokeStyle = '#5a4332';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(d.x + 1.5, d.y + 1.5, d.w - 3, d.h - 3);
+      ctx.fillStyle = '#3c342e';
+      for (let gx = d.x + 6; gx < d.x + d.w - 4; gx += 7) {
+        ctx.fillRect(gx, d.y + 3, 3, d.h - 6);
+      }
+      ctx.fillStyle = '#4f3a2b';
+      ctx.fillRect(d.x + 3, d.y + d.h * 0.5 - 1.5, d.w - 6, 3);
+      break;
+    }
+    case 'iv_stand': {
+      // Standing or tipped chrome IV pole with spilled fluid puddle
+      if (d.tipped) {
+        ctx.fillStyle = 'rgba(128, 168, 162, 0.22)';
+        ctx.beginPath();
+        ctx.ellipse(d.x + 14, d.y + 8, 16, 10, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(8, 10, 12, 0.4)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(d.x - 10, d.y + 3);
+        ctx.lineTo(d.x + 18, d.y + 11);
+        ctx.stroke();
+        ctx.strokeStyle = '#8d999e';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(d.x - 12, d.y);
+        ctx.lineTo(d.x + 16, d.y + 8);
+        ctx.stroke();
+        ctx.fillStyle = '#b4c6c4';
+        ctx.fillRect(d.x + 12, d.y + 5, 7, 5);
+      } else {
+        ctx.fillStyle = 'rgba(8, 10, 12, 0.42)';
+        ctx.beginPath();
+        ctx.arc(d.x + 2, d.y + 3, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#687478';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(d.x - 7, d.y);
+        ctx.lineTo(d.x + 7, d.y);
+        ctx.moveTo(d.x, d.y - 7);
+        ctx.lineTo(d.x, d.y + 7);
+        ctx.stroke();
+        ctx.fillStyle = '#c4d2d0';
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
   }
 }
 
 function dressingBounds(d: Dressing): View {
   if (d.kind === 'seal') return { x: d.x - d.r, y: d.y - d.r, w: d.r * 2, h: d.r * 2 };
+  if (d.kind === 'iv_stand') return { x: d.x - 24, y: d.y - 24, w: 56, h: 48 };
   return { x: d.x - 20, y: d.y - 20, w: d.w + 40, h: d.h + 40 };
 }
 
@@ -1159,7 +1333,7 @@ function drawSupplyStations(ctx: CanvasRenderingContext2D, map: MapDef, v: View)
       ctx.fillRect(st.x - 18, st.y + 20, 36, 11);
       ctx.fillStyle = '#d99a2b';
       ctx.fillText('AMMO', st.x, st.y + 25.5);
-    } else {
+    } else if (st.kind === 'medkit') {
       // Battered white/steel field medical trunk
       ctx.fillStyle = '#2d333a';
       ctx.fillRect(st.x - 27, st.y - 17, 54, 34);
@@ -1194,6 +1368,67 @@ function drawSupplyStations(ctx: CanvasRenderingContext2D, map: MapDef, v: View)
       ctx.fillRect(st.x - 16, st.y + 19, 32, 11);
       ctx.fillStyle = '#4ade80';
       ctx.fillText('MED', st.x, st.y + 24.5);
+    } else if (st.kind === 'workbench') {
+      // Heavy bolted fabrication workbench with vise, schematic & wrench
+      ctx.fillStyle = '#25292c';
+      ctx.fillRect(st.x - 30, st.y - 18, 60, 36);
+      ctx.fillStyle = '#4e3c2a';
+      ctx.fillRect(st.x - 27, st.y - 15, 54, 30);
+      // Blueprint sheet on bench
+      ctx.fillStyle = '#2c4a60';
+      ctx.fillRect(st.x - 22, st.y - 11, 24, 18);
+      ctx.strokeStyle = 'rgba(198, 224, 240, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(st.x - 19, st.y - 8, 18, 12);
+      // Steel bench vise + tools
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(st.x + 8, st.y - 12, 14, 10);
+      ctx.fillStyle = '#b8893a';
+      ctx.fillRect(st.x + 7, st.y + 3, 16, 4);
+      ctx.strokeStyle = '#0f1316';
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(st.x - 30, st.y - 18, 60, 36);
+      ctx.fillStyle = 'rgba(18, 22, 26, 0.88)';
+      ctx.fillRect(st.x - 22, st.y + 20, 44, 11);
+      ctx.fillStyle = '#eab308';
+      ctx.fillText('BENCH', st.x, st.y + 25.5);
+    } else if (st.kind === 'armory') {
+      // Steel weapon rack with dark rifle silhouettes
+      ctx.fillStyle = '#22282d';
+      ctx.fillRect(st.x - 28, st.y - 17, 56, 34);
+      ctx.fillStyle = '#363f46';
+      ctx.fillRect(st.x - 25, st.y - 14, 50, 28);
+      ctx.fillStyle = '#14171a';
+      ctx.fillRect(st.x - 21, st.y - 9, 42, 4);
+      ctx.fillRect(st.x - 19, st.y + 1, 38, 4);
+      ctx.fillStyle = '#785633';
+      ctx.fillRect(st.x - 21, st.y - 9, 10, 4);
+      ctx.fillRect(st.x - 19, st.y + 1, 9, 4);
+      ctx.strokeStyle = '#0d1014';
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(st.x - 28, st.y - 17, 56, 34);
+      ctx.fillStyle = 'rgba(18, 22, 26, 0.88)';
+      ctx.fillRect(st.x - 19, st.y + 19, 38, 11);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillText('ARMS', st.x, st.y + 24.5);
+    } else {
+      // Tactical ordnance crate (Frag grenades)
+      ctx.fillStyle = '#2b3324';
+      ctx.fillRect(st.x - 26, st.y - 16, 52, 32);
+      ctx.fillStyle = '#3e4a32';
+      ctx.fillRect(st.x - 23, st.y - 13, 46, 26);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(st.x - 23, st.y - 2, 46, 4);
+      ctx.fillStyle = '#181e14';
+      ctx.fillRect(st.x - 14, st.y - 10, 6, 20);
+      ctx.fillRect(st.x + 8, st.y - 10, 6, 20);
+      ctx.strokeStyle = '#0f140d';
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(st.x - 26, st.y - 16, 52, 32);
+      ctx.fillStyle = 'rgba(18, 22, 26, 0.88)';
+      ctx.fillRect(st.x - 18, st.y + 18, 36, 11);
+      ctx.fillStyle = '#fb923c';
+      ctx.fillText('ORD', st.x, st.y + 23.5);
     }
   }
 }
@@ -1208,23 +1443,28 @@ function renderStaticWorldToContext(
 ): void {
   const v: View = { x: vx, y: vy, w: vw, h: vh };
   const precinct = map.id === 'precinct';
+  const clinic = map.id === 'clinic';
 
   // 1. Ground zones (no large compound floor text stencils — diegetic Darkwood look)
   for (const z of map.zones) {
     if (!overlaps(z.x, z.y, z.w, z.h, v)) continue;
     if (z.kind === 'grass') {
-      drawGrass(ctx, z, v, precinct);
+      drawGrass(ctx, z, v, precinct || clinic);
     } else if (z.surface === 'dirt') {
       drawDirtTrail(ctx, z, v);
     } else if (z.kind === 'road' || z.kind === 'parking_lot') {
       drawAsphalt(ctx, z, v, z.kind === 'parking_lot');
     } else if (z.kind === 'sidewalk') {
-      drawSidewalk(ctx, z, v, precinct);
+      drawSidewalk(ctx, z, v, precinct || clinic);
     } else if (z.floor === 'wood') {
       drawPlanks(ctx, z.x, z.y, z.w, z.h, v);
     } else {
       const tiled = z.floor === 'tile';
-      const base = tiled ? (precinct ? '#5b6369' : '#61625d') : '#525654';
+      const base = clinic
+        ? (tiled ? '#576560' : '#4a5250')
+        : tiled
+          ? (precinct ? '#5b6369' : '#61625d')
+          : '#525654';
       drawTiles(ctx, z.x, z.y, z.w, z.h, v, base, tiled ? 40 : 36, tiled);
     }
   }
@@ -1316,7 +1556,7 @@ function renderStaticWorldToContext(
     if (!overlaps(d.x - 10, d.y - 10, d.w + 20, d.h + 20, v)) continue;
     const horiz = d.orientation === 'h';
     // Recessed worn steel/timber threshold sill
-    ctx.fillStyle = precinct ? '#40454c' : '#4a3d30';
+    ctx.fillStyle = precinct || clinic ? '#40454c' : '#4a3d30';
     ctx.fillRect(d.x, d.y, d.w, d.h);
     // Grip ridges across threshold plate
     ctx.fillStyle = 'rgba(15, 18, 22, 0.45)';
@@ -1332,8 +1572,8 @@ function renderStaticWorldToContext(
     ctx.strokeRect(d.x + 1, d.y + 1, d.w - 2, d.h - 2);
 
     // Heavy wooden/steel doorframe jamb posts on both sides of the choke point
-    const jambColor = precinct ? '#363f4a' : '#5e4228';
-    const jambTrim = precinct ? '#64748b' : '#85603d';
+    const jambColor = clinic ? '#3b4846' : precinct ? '#363f4a' : '#5e4228';
+    const jambTrim = clinic ? '#6c807c' : precinct ? '#64748b' : '#85603d';
     ctx.fillStyle = jambColor;
     if (horiz) {
       ctx.fillRect(d.x - 4, d.y - 2, 12, d.h + 4);
@@ -1382,7 +1622,7 @@ function renderStaticWorldToContext(
   // 6. Low cover (cars, cruisers, counters, crates)
   for (const c of map.lowCover) {
     if (!overlaps(c.x, c.y, c.w + 20, c.h + 20, v)) continue;
-    drawLowCover(ctx, c, precinct);
+    drawLowCover(ctx, c, precinct || clinic);
   }
 
   // 7. Heavy weathered cutaway walls (dark concrete/plaster cap with cracks & beveled inner rim)

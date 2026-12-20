@@ -1,7 +1,75 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="24" fill="#14191f" />
-  <rect x="8" y="8" width="112" height="112" rx="18" fill="none" stroke="#2f3b49" stroke-width="4" />
-  <circle cx="64" cy="64" r="34" fill="none" stroke="#f59e0b" stroke-width="7" />
-  <circle cx="64" cy="64" r="8" fill="#fbbf24" />
-  <path d="M64 16v20M64 92v20M16 64h20M92 64h20" stroke="#fbbf24" stroke-width="7" stroke-linecap="round" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgVignette" cx="50%" cy="48%" r="62%">
+      <stop offset="0%" stop-color="#191c18" />
+      <stop offset="68%" stop-color="#101210" />
+      <stop offset="100%" stop-color="#090a09" />
+    </radialGradient>
+    <linearGradient id="beamGrad" x1="50%" y1="100%" x2="50%" y2="0%">
+      <stop offset="0%" stop-color="#e5b35c" stop-opacity="0.72" />
+      <stop offset="48%" stop-color="#b8893a" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#b8893a" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="frameMetal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#48362a" />
+      <stop offset="50%" stop-color="#32261e" />
+      <stop offset="100%" stop-color="#221a15" />
+    </linearGradient>
+    <clipPath id="doorOpening">
+      <rect x="150" y="130" width="212" height="278" />
+    </clipPath>
+  </defs>
+
+  <!-- Full-bleed maskable soot/charcoal badge -->
+  <rect width="512" height="512" fill="url(#bgVignette)" />
+  <rect x="28" y="28" width="456" height="456" rx="34" fill="none" stroke="#2c2a24" stroke-width="6" />
+  <rect x="40" y="40" width="432" height="432" rx="26" fill="none" stroke="#1d1e1b" stroke-width="2" />
+
+  <!-- Rusted bolted doorway outer frame (within maskable safe zone) -->
+  <rect x="116" y="96" width="280" height="324" rx="6" fill="url(#frameMetal)" stroke="#0b0c0b" stroke-width="8" />
+  <!-- Interior rusted rim highlight -->
+  <rect x="128" y="108" width="256" height="300" fill="none" stroke="#5b4332" stroke-width="3" opacity="0.7" />
+  <!-- Abyssal dark doorway opening -->
+  <rect x="150" y="130" width="212" height="278" fill="#070908" stroke="#121412" stroke-width="4" />
+
+  <!-- Threshold steel sill -->
+  <rect x="108" y="404" width="296" height="22" rx="3" fill="#2c2824" stroke="#0b0c0b" stroke-width="5" />
+  <line x1="126" y1="415" x2="386" y2="415" stroke="#574a3e" stroke-width="3" stroke-dasharray="18 10" />
+
+  <!-- Narrow tungsten flashlight beam cutting through the doorway darkness -->
+  <g clip-path="url(#doorOpening)">
+    <polygon points="240,408 272,408 352,130 160,130" fill="url(#beamGrad)" />
+    <polygon points="249,408 263,408 302,130 210,130" fill="#f3d28c" opacity="0.22" />
+  </g>
+
+  <!-- Corner rusted iron reinforcement plates & bolts -->
+  <g fill="#261f1a" stroke="#0d0e0d" stroke-width="3">
+    <rect x="118" y="98" width="38" height="38" rx="3" />
+    <rect x="356" y="98" width="38" height="38" rx="3" />
+    <rect x="118" y="366" width="38" height="38" rx="3" />
+    <rect x="356" y="366" width="38" height="38" rx="3" />
+  </g>
+  <g fill="#7c563a" stroke="#14110f" stroke-width="2.5">
+    <circle cx="137" cy="117" r="6.5" />
+    <circle cx="375" cy="117" r="6.5" />
+    <circle cx="137" cy="385" r="6.5" />
+    <circle cx="375" cy="385" r="6.5" />
+    <circle cx="133" cy="256" r="5" />
+    <circle cx="379" cy="256" r="5" />
+  </g>
+
+  <!-- Dried-crimson tactical crosshair center -->
+  <g stroke-linecap="square">
+    <!-- Dark contrast backing -->
+    <circle cx="256" cy="256" r="64" fill="none" stroke="#0a0b0a" stroke-width="18" />
+    <path d="M256 164v42M256 306v42M164 256h42M306 256h42" stroke="#0a0b0a" stroke-width="18" />
+    <!-- Dried crimson ring & ticks -->
+    <circle cx="256" cy="256" r="64" fill="none" stroke="#b91c1c" stroke-width="10" />
+    <path d="M256 168v38M256 306v38M168 256h38M306 256h38" stroke="#b91c1c" stroke-width="10" />
+    <!-- Inner subtle crimson highlight & center reticle dot -->
+    <circle cx="256" cy="256" r="64" fill="none" stroke="#dc2626" stroke-width="3" opacity="0.7" />
+    <circle cx="256" cy="256" r="14" fill="#0a0b0a" />
+    <circle cx="256" cy="256" r="8.5" fill="#b91c1c" />
+    <circle cx="256" cy="256" r="3" fill="#fca5a5" />
+  </g>
 </svg>

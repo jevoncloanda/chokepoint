@@ -18,11 +18,24 @@ export const BREACHER_CHARGE_SEC = 0.55;
 
 export const BARRICADE_COST = 15;
 export const BARRICADE_MAX_HP = 120;
+export const BARRICADE_T3_HP_MUL = 1.25;
 export const WIRE_COST = 20;
 export const BARREL_COST = 25;
+export const WORKLAMP_COST = 20;
+export const WORKLAMP_REPAIR_COST = 10;
+export const WORKLAMP_MAX_HP = 70;
+export const WORKLAMP_MAX_COUNT = 4;
+export const WORKLAMP_LIGHT_RADIUS = 255;
+export const INTERIOR_DOOR_MAX_HP = 45;
 export const BENCH_AMMO_COST = 15;
 export const BENCH_AMMO_AMOUNT = 35;
 export const BENCH_MEDKIT_COST = 20;
+export const BENCH_FRAG_COST = 25;
+export const BENCH_STIM_COST = 30;
+export const BENCH_T2_WEAPON_COST = 45;
+export const BENCH_T3_WEAPON_COST = 70;
+export const WORKBENCH_T2_COST = 60;
+export const WORKBENCH_T3_COST = 110;
 
 export const PLAYER_RADIUS = 16;
 export const PLAYER_SPEED = 240;
@@ -34,7 +47,9 @@ export const DASH_COOLDOWN_SEC = 2.5;
 export const INTERACT_RADIUS = 72;
 export const AUTO_PICKUP_RADIUS = 38;
 
-export type MapId = 'safehouse' | 'precinct';
+export type MapId = 'safehouse' | 'precinct' | 'clinic';
+export type WorkbenchTier = 1 | 2 | 3;
+export type InteriorDoorStatus = 'closed' | 'open' | 'broken';
 export type GameMode = 'standard' | 'marathon';
 export type WeaponId = 'glock17' | 'm870' | 'mp5' | 'ak47' | 'm24' | 'm249';
 export type UtilityType = 'medkit' | 'frag' | 'stim';
@@ -221,9 +236,34 @@ export interface TrapSlotState {
   cost: number;
 }
 
+export interface WorklampState {
+  id: string;
+  x: number;
+  y: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  built: boolean;
+  cost: number;
+}
+
+export interface InteriorDoorState {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  orientation: 'h' | 'v';
+  status: InteriorDoorStatus;
+  hp: number;
+  maxHp: number;
+  swingDir: 1 | -1;
+}
+
 export interface SupplyStationState {
   id: string;
-  kind: 'ammo' | 'medkit';
+  kind: 'ammo' | 'medkit' | 'workbench' | 'armory' | 'ordnance';
   x: number;
   y: number;
   cost: number;
@@ -266,6 +306,7 @@ export interface ZoneRect extends Rect {
   surface?: 'dirt';
   floor?: 'wood' | 'concrete' | 'tile';
   lampRadius?: number;
+  lampTint?: 'warm' | 'cold';
 }
 
 export interface MapWall extends Rect {
@@ -304,6 +345,7 @@ export interface MapDef {
     w: number;
     h: number;
     orientation: 'h' | 'v';
+    interiorDoor?: boolean;
   }>;
   trapSlots: Array<{
     id: string;
@@ -311,6 +353,13 @@ export interface MapDef {
     x: number;
     y: number;
     radius: number;
+    cost: number;
+  }>;
+  worklampSlots: Array<{
+    id: string;
+    x: number;
+    y: number;
+    angle: number;
     cost: number;
   }>;
   supplyStations: SupplyStationState[];
@@ -363,6 +412,13 @@ export type SimEvent =
   | { type: 'barricade_damaged'; barricadeId: string; x: number; y: number; hp: number }
   | { type: 'barricade_broken'; barricadeId: string; x: number; y: number }
   | { type: 'trap_placed'; trapId: string; kind: 'wire' | 'barrel'; x: number; y: number }
+  | { type: 'worklamp_placed'; worklampId: string; x: number; y: number; hp: number }
+  | { type: 'worklamp_damaged'; worklampId: string; x: number; y: number; hp: number }
+  | { type: 'worklamp_broken'; worklampId: string; x: number; y: number }
+  | { type: 'door_kicked'; doorId: string; x: number; y: number }
+  | { type: 'door_damaged'; doorId: string; x: number; y: number; hp: number }
+  | { type: 'door_broken'; doorId: string; x: number; y: number }
+  | { type: 'workbench_upgraded'; tier: WorkbenchTier; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number }
   | { type: 'wave_start'; wave: number; totalEnemies: number; bossKind?: EnemyKind; nightTwist?: NightTwist }
   | { type: 'wave_clear'; wave: number }
@@ -392,9 +448,16 @@ export interface GameState {
   projectiles: ProjectileState[];
   barricades: DoorwayBarricadeState[];
   traps: TrapSlotState[];
+  worklamps: WorklampState[];
+  interiorDoors: InteriorDoorState[];
+  workbenchTier: WorkbenchTier;
+  workbenchProgress: number;
+  workbenchCraftIdx: number;
   containers: LootContainerState[];
   drops: FloorDropState[];
   totalKills: number;
+  barricadesBuilt: number;
+  revives: number;
 }
 
 export interface Snapshot {
@@ -408,11 +471,18 @@ export interface Snapshot {
   phaseTimer: number;
   enemiesRemaining: number;
   totalKills: number;
+  barricadesBuilt: number;
+  revives: number;
+  workbenchTier: WorkbenchTier;
+  workbenchProgress: number;
+  workbenchCraftIdx: number;
   players: PlayerState[];
   enemies: EnemyState[];
   projectiles: ProjectileState[];
   barricades: DoorwayBarricadeState[];
   traps: TrapSlotState[];
+  worklamps: WorklampState[];
+  interiorDoors: InteriorDoorState[];
   containers: LootContainerState[];
   drops: FloorDropState[];
 }
@@ -427,6 +497,11 @@ export interface CheckpointData {
   mode?: GameMode;
   wave: number;
   totalKills: number;
+  barricadesBuilt?: number;
+  revives?: number;
+  workbenchTier?: WorkbenchTier;
+  workbenchProgress?: number;
+  workbenchCraftIdx?: number;
   players: Array<{
     isBot?: true;
     id: string;
@@ -442,13 +517,15 @@ export interface CheckpointData {
   }>;
   barricades: Array<{ id: string; hp: number }>;
   traps: Array<{ id: string; built: boolean; hp: number }>;
+  worklamps?: Array<{ id: string; built: boolean; hp: number }>;
+  interiorDoors?: Array<{ id: string; status: InteriorDoorStatus; hp: number }>;
 }
 
 export interface InteractPrompt {
   label: string;
   cost?: number;
   affordable?: boolean;
-  kind: 'revive' | 'container' | 'drop' | 'barricade' | 'trap' | 'bench';
+  kind: 'revive' | 'container' | 'drop' | 'barricade' | 'trap' | 'worklamp' | 'bench' | 'interior_door';
   targetId: string;
   progress?: number;
 }

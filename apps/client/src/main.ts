@@ -51,6 +51,14 @@ class ChokepointApp {
     peerCount: 1,
     pingMs: 0,
   };
+  private lastRunConfig: {
+    mode: 'solo' | 'host';
+    playerName: string;
+    password: string;
+    mapId: MapId;
+    gameMode: GameMode;
+    botCount: number;
+  } | null = null;
   private lastFrameMs = performance.now();
   private lastAimAngle = -Math.PI / 2;
 
@@ -88,6 +96,7 @@ class ChokepointApp {
         saveFxPref('chokepoint_tension', next);
         return next;
       },
+      onPlayAgain: () => void this.playAgain(),
       onExitToLobby: () => this.leaveSession(),
     });
 
@@ -223,6 +232,7 @@ class ChokepointApp {
     resumeCheckpoint: boolean,
     botCount: number,
   ): Promise<void> {
+    this.lastRunConfig = { mode: 'solo', playerName, password: '', mapId, gameMode, botCount };
     this.audio.unlock();
     const transport = new LocalSoloTransport();
     await this.attachTransport(transport);
@@ -243,6 +253,7 @@ class ChokepointApp {
     resumeCheckpoint: boolean,
     botCount: number,
   ): Promise<void> {
+    this.lastRunConfig = { mode: 'host', playerName, password, mapId, gameMode, botCount };
     this.audio.unlock();
     const transport = new TrysteroHostTransport();
     await this.attachTransport(transport);
@@ -254,6 +265,19 @@ class ChokepointApp {
       botCount,
       resumeCheckpointJson: resumeCheckpoint ? loadCheckpointLocal() : null,
     });
+  }
+
+  private async playAgain(): Promise<void> {
+    const cfg = this.lastRunConfig;
+    if (!cfg) {
+      this.leaveSession();
+      return;
+    }
+    if (cfg.mode === 'solo') {
+      await this.startSolo(cfg.playerName, cfg.mapId, cfg.gameMode, false, cfg.botCount);
+    } else {
+      await this.startHost(cfg.playerName, cfg.password, cfg.mapId, cfg.gameMode, false, cfg.botCount);
+    }
   }
 
   private async startPeer(

@@ -1,26 +1,94 @@
-import { killEnemyAtIndex, WEAPONS } from './combat.js';
+import { createWeaponSlot, killEnemyAtIndex, WEAPONS } from './combat.js';
 import { CONTAINER_PROMPTS, openContainer, pickupInteractiveDrop } from './loot.js';
 import { clamp, dist, distSq } from './map.js';
 import { Rng } from './rng.js';
 import {
   BARRICADE_COST,
   BARRICADE_MAX_HP,
+  BARRICADE_T3_HP_MUL,
   BENCH_AMMO_AMOUNT,
+  BENCH_FRAG_COST,
+  BENCH_STIM_COST,
+  BENCH_T2_WEAPON_COST,
+  BENCH_T3_WEAPON_COST,
   CONTAINER_OPEN_SEC,
   GameState,
   INTERACT_RADIUS,
   InteractPrompt,
   MapDef,
   PLAYER_MAX_HP,
+  PLAYER_RADIUS,
   PlayerState,
   REVIVE_DURATION_SEC,
   SimEvent,
+  WeaponId,
+  WORKBENCH_T2_COST,
+  WORKBENCH_T3_COST,
+  WorkbenchTier,
+  WORKLAMP_MAX_COUNT,
+  WORKLAMP_REPAIR_COST,
 } from './types.js';
+
+const T2_CRAFT_WEAPONS: readonly WeaponId[] = ['m870', 'mp5', 'ak47'];
+const T3_CRAFT_WEAPONS: readonly WeaponId[] = ['m24', 'm249'];
+
+export function getBarricadeMaxHp(tier: WorkbenchTier): number {
+  return tier >= 3 ? Math.round(BARRICADE_MAX_HP * BARRICADE_T3_HP_MUL) : BARRICADE_MAX_HP;
+}
+
+export function getWorkbenchUpgradeCost(tier: WorkbenchTier): number | null {
+  if (tier === 1) return WORKBENCH_T2_COST;
+  if (tier === 2) return WORKBENCH_T3_COST;
+  return null;
+}
+
+export function getWorkbenchCraftWeapon(tier: WorkbenchTier, craftIdx: number): WeaponId | null {
+  if (tier === 2) return T2_CRAFT_WEAPONS[craftIdx % T2_CRAFT_WEAPONS.length];
+  if (tier === 3) return T3_CRAFT_WEAPONS[craftIdx % T3_CRAFT_WEAPONS.length];
+  return null;
+}
+
+export function applyWorkbenchBarricadeBonus(state: GameState): void {
+  const newMax = getBarricadeMaxHp(state.workbenchTier);
+  for (const b of state.barricades) {
+    if (b.maxHp !== newMax) {
+      const ratio = b.maxHp > 0 ? b.hp / b.maxHp : 0;
+      b.maxHp = newMax;
+      if (b.hp > 0) {
+        b.hp = Math.min(newMax, Math.max(b.hp, Math.round(newMax * ratio)));
+      }
+    }
+  }
+}
 
 function distToRect(px: number, py: number, rx: number, ry: number, rw: number, rh: number): number {
   const cx = clamp(px, rx, rx + rw);
   const cy = clamp(py, ry, ry + rh);
   return Math.hypot(px - cx, py - cy);
+}
+
+/**
+ * Players and AI squadmates smoothly auto-kick closed interior wooden doors open as they approach,
+ * so they never snag on interior dividers.
+ */
+export function autoKickInteriorDoors(
+  state: GameState,
+  player: PlayerState,
+  events: SimEvent[],
+): void {
+  if (player.status !== 'alive') return;
+  for (const door of state.interiorDoors) {
+    if (door.status !== 'closed') continue;
+    if (distToRect(player.x, player.y, door.x, door.y, door.w, door.h) <= PLAYER_RADIUS + 26) {
+      door.status = 'open';
+      const cx = door.x + door.w * 0.5;
+      const cy = door.y + door.h * 0.5;
+      door.swingDir = door.orientation === 'h'
+        ? (player.y < cy ? 1 : -1)
+        : (player.x < cx ? 1 : -1);
+      events.push({ type: 'door_kicked', doorId: door.id, x: cx, y: cy });
+    }
+  }
 }
 
 /**
@@ -161,32 +229,160 @@ export function findBestInteractPrompt(
   }
   if (bestTrapPrompt) return bestTrapPrompt;
 
-  // 6. Compound Supply Bench
+  // 5b. Placeable / repairable Tactical Worklamps (unlocked at Workbench Tier 2, capped at 4)
+  let bestLampDist = INTERACT_RADIUS;
+  let bestLampPrompt: InteractPrompt | null = null;
+  const builtLampCount = state.worklamps.filter((w) => w.built && w.hp > 0).length;
+  for (const wl of state.worklamps) {
+    if (targetId && targetId !== wl.id) continue;
+    const d = dist(player.x, player.y, wl.x, wl.y);
+    if (d >= bestLampDist) continue;
+    if (!wl.built) {
+      if (state.workbenchTier < 2) {
+        bestLampDist = d;
+        bestLampPrompt = {
+          kind: 'worklamp',
+          targetId: wl.id,
+          label: 'Worklamp · Needs Bench T2',
+          cost: wl.cost,
+          affordable: false,
+        };
+      } else if (builtLampCount < WORKLAMP_MAX_COUNT) {
+        bestLampDist = d;
+        bestLampPrompt = {
+          kind: 'worklamp',
+          targetId: wl.id,
+          label: `Place Worklamp (${wl.cost})`,
+          cost: wl.cost,
+          affordable: player.salvage >= wl.cost,
+        };
+      }
+    } else if (wl.hp < wl.maxHp) {
+      bestLampDist = d;
+      bestLampPrompt = {
+        kind: 'worklamp',
+        targetId: wl.id,
+        label: `Repair Worklamp (${WORKLAMP_REPAIR_COST})`,
+        cost: WORKLAMP_REPAIR_COST,
+        affordable: player.salvage >= WORKLAMP_REPAIR_COST,
+      };
+    }
+  }
+  if (bestLampPrompt) return bestLampPrompt;
+
+  // 6. Compound Supply Benches & Upgradeable Workbench
   let bestBenchDist = INTERACT_RADIUS;
   let bestBenchPrompt: InteractPrompt | null = null;
   for (const st of map.supplyStations) {
     if (targetId && targetId !== st.id) continue;
     const d = dist(player.x, player.y, st.x, st.y);
-    if (d < bestBenchDist) {
-      const canBuy =
-        st.kind === 'ammo' ||
-        !(player.utility === 'medkit' && player.utilityCount >= 2);
-      if (canBuy) {
+    if (d >= bestBenchDist) continue;
+
+    if (st.kind === 'ammo') {
+      bestBenchDist = d;
+      bestBenchPrompt = {
+        kind: 'bench',
+        targetId: st.id,
+        label: `Buy Ammo +${BENCH_AMMO_AMOUNT} (${st.cost})`,
+        cost: st.cost,
+        affordable: player.salvage >= st.cost,
+      };
+    } else if (st.kind === 'medkit') {
+      if (!(player.utility === 'medkit' && player.utilityCount >= 2)) {
         bestBenchDist = d;
         bestBenchPrompt = {
           kind: 'bench',
           targetId: st.id,
-          label:
-            st.kind === 'ammo'
-              ? `Buy Ammo +${BENCH_AMMO_AMOUNT} (${st.cost})`
-              : `Buy Medkit (${st.cost})`,
+          label: `Buy Medkit (${st.cost})`,
           cost: st.cost,
           affordable: player.salvage >= st.cost,
         };
       }
+    } else if (st.kind === 'workbench') {
+      const nextCost = getWorkbenchUpgradeCost(state.workbenchTier);
+      if (nextCost !== null) {
+        const nextTier = state.workbenchTier + 1;
+        const remaining = Math.max(1, nextCost - state.workbenchProgress);
+        bestBenchDist = d;
+        bestBenchPrompt = {
+          kind: 'bench',
+          targetId: st.id,
+          label: state.workbenchProgress > 0
+            ? `Upgrade Bench T${nextTier} (${remaining} left)`
+            : `Upgrade Bench T${nextTier} (${nextCost})`,
+          cost: remaining,
+          affordable: player.salvage > 0,
+        };
+      } else if (!(player.utility === 'stim' && player.utilityCount >= 2)) {
+        bestBenchDist = d;
+        bestBenchPrompt = {
+          kind: 'bench',
+          targetId: st.id,
+          label: `Buy Stim Pack (${BENCH_STIM_COST})`,
+          cost: BENCH_STIM_COST,
+          affordable: player.salvage >= BENCH_STIM_COST,
+        };
+      }
+    } else if (st.kind === 'armory') {
+      bestBenchDist = d;
+      const weaponId = getWorkbenchCraftWeapon(state.workbenchTier, state.workbenchCraftIdx);
+      if (!weaponId) {
+        bestBenchPrompt = {
+          kind: 'bench',
+          targetId: st.id,
+          label: 'Weapon Rack · Needs Bench T2',
+          cost: BENCH_T2_WEAPON_COST,
+          affordable: false,
+        };
+      } else {
+        const cost = state.workbenchTier >= 3 ? BENCH_T3_WEAPON_COST : BENCH_T2_WEAPON_COST;
+        bestBenchPrompt = {
+          kind: 'bench',
+          targetId: st.id,
+          label: `Craft ${WEAPONS[weaponId].name} (${cost})`,
+          cost,
+          affordable: player.salvage >= cost,
+        };
+      }
+    } else if (st.kind === 'ordnance') {
+      if (state.workbenchTier < 2) {
+        bestBenchDist = d;
+        bestBenchPrompt = {
+          kind: 'bench',
+          targetId: st.id,
+          label: 'Frag Grenades · Needs Bench T2',
+          cost: BENCH_FRAG_COST,
+          affordable: false,
+        };
+      } else if (!(player.utility === 'frag' && player.utilityCount >= 2)) {
+        bestBenchDist = d;
+        bestBenchPrompt = {
+          kind: 'bench',
+          targetId: st.id,
+          label: `Buy Frag Grenade (${BENCH_FRAG_COST})`,
+          cost: BENCH_FRAG_COST,
+          affordable: player.salvage >= BENCH_FRAG_COST,
+        };
+      }
     }
   }
-  return bestBenchPrompt;
+  if (bestBenchPrompt) return bestBenchPrompt;
+
+  // 7. Shut an open interior wooden door (only when standing clear of the auto-kick zone)
+  for (const door of state.interiorDoors) {
+    if (targetId && targetId !== door.id) continue;
+    if (door.status !== 'open') continue;
+    const d = distToRect(player.x, player.y, door.x, door.y, door.w, door.h);
+    if (d > PLAYER_RADIUS + 28 && d < INTERACT_RADIUS + 8) {
+      return {
+        kind: 'interior_door',
+        targetId: door.id,
+        label: `Shut ${door.label}`,
+      };
+    }
+  }
+
+  return null;
 }
 
 export function processPlayerInteract(
@@ -249,6 +445,7 @@ export function processPlayerInteract(
       player.interactProgress = 0;
       player.interactTargetId = null;
       player.interactTargetKind = null;
+      state.revives += 1;
       events.push({
         type: 'player_revived',
         playerId: ally.id,
@@ -278,7 +475,7 @@ export function processPlayerInteract(
     return;
   }
 
-  // Instant edge-triggered interactions: Drops, Barricades, Traps, Supply Bench
+  // Instant edge-triggered interactions: Drops, Barricades, Traps, Worklamps, Supply Bench, Interior Doors
   if (!justPressedInteract) return;
 
   if (prompt.kind === 'drop') {
@@ -290,8 +487,9 @@ export function processPlayerInteract(
     const b = state.barricades.find((it) => it.id === prompt.targetId);
     if (!b || b.hp >= b.maxHp || player.salvage < BARRICADE_COST) return;
     player.salvage -= BARRICADE_COST;
-    b.hp = Math.min(b.maxHp, b.hp + Math.round(BARRICADE_MAX_HP * 0.5));
+    b.hp = Math.min(b.maxHp, b.hp + Math.round(b.maxHp * 0.5));
     if (b.hp > b.maxHp - 15) b.hp = b.maxHp;
+    state.barricadesBuilt += 1;
     events.push({
       type: 'barricade_built',
       barricadeId: b.id,
@@ -318,10 +516,39 @@ export function processPlayerInteract(
     return;
   }
 
+  if (prompt.kind === 'worklamp') {
+    const wl = state.worklamps.find((it) => it.id === prompt.targetId);
+    if (!wl) return;
+    if (!wl.built) {
+      if (state.workbenchTier < 2) return;
+      const activeCount = state.worklamps.filter((w) => w.built && w.hp > 0).length;
+      if (activeCount >= WORKLAMP_MAX_COUNT || player.salvage < wl.cost) return;
+      player.salvage -= wl.cost;
+      wl.built = true;
+      wl.hp = wl.maxHp;
+      events.push({ type: 'worklamp_placed', worklampId: wl.id, x: wl.x, y: wl.y, hp: wl.hp });
+    } else if (wl.hp < wl.maxHp && player.salvage >= WORKLAMP_REPAIR_COST) {
+      player.salvage -= WORKLAMP_REPAIR_COST;
+      wl.hp = wl.maxHp;
+      events.push({ type: 'worklamp_placed', worklampId: wl.id, x: wl.x, y: wl.y, hp: wl.hp });
+    }
+    return;
+  }
+
+  if (prompt.kind === 'interior_door') {
+    const door = state.interiorDoors.find((it) => it.id === prompt.targetId);
+    if (door && door.status === 'open') {
+      door.status = 'closed';
+    }
+    return;
+  }
+
   if (prompt.kind === 'bench') {
     const st = map.supplyStations.find((it) => it.id === prompt.targetId);
-    if (!st || player.salvage < st.cost) return;
+    if (!st) return;
+
     if (st.kind === 'ammo') {
+      if (player.salvage < st.cost) return;
       player.salvage -= st.cost;
       player.ammo += BENCH_AMMO_AMOUNT;
       events.push({
@@ -333,6 +560,7 @@ export function processPlayerInteract(
         y: st.y,
       });
     } else if (st.kind === 'medkit') {
+      if (player.salvage < st.cost) return;
       if (player.utility === 'medkit' && player.utilityCount >= 2) return;
       player.salvage -= st.cost;
       if (player.utility === 'medkit') {
@@ -346,6 +574,102 @@ export function processPlayerInteract(
         playerId: player.id,
         kind: 'utility',
         label: 'Field Medkit',
+        x: st.x,
+        y: st.y,
+      });
+    } else if (st.kind === 'workbench') {
+      const nextCost = getWorkbenchUpgradeCost(state.workbenchTier);
+      if (nextCost !== null) {
+        if (player.salvage <= 0) return;
+        const needed = Math.max(1, nextCost - state.workbenchProgress);
+        const spend = Math.min(player.salvage, needed);
+        player.salvage -= spend;
+        state.workbenchProgress += spend;
+        if (state.workbenchProgress >= nextCost) {
+          state.workbenchTier = (state.workbenchTier + 1) as WorkbenchTier;
+          state.workbenchProgress = 0;
+          state.workbenchCraftIdx = 0;
+          applyWorkbenchBarricadeBonus(state);
+          events.push({
+            type: 'workbench_upgraded',
+            tier: state.workbenchTier,
+            x: st.x,
+            y: st.y,
+          });
+        } else {
+          events.push({
+            type: 'pickup',
+            playerId: player.id,
+            kind: 'salvage',
+            label: `Bench +${spend} (${nextCost - state.workbenchProgress} left)`,
+            x: st.x,
+            y: st.y,
+          });
+        }
+      } else {
+        // Tier 3 unlocked Stim Packs at Workbench
+        if (player.salvage < BENCH_STIM_COST) return;
+        if (player.utility === 'stim' && player.utilityCount >= 2) return;
+        player.salvage -= BENCH_STIM_COST;
+        if (player.utility === 'stim') {
+          player.utilityCount = Math.min(2, player.utilityCount + 1);
+        } else {
+          player.utility = 'stim';
+          player.utilityCount = 1;
+        }
+        events.push({
+          type: 'pickup',
+          playerId: player.id,
+          kind: 'utility',
+          label: 'Combat Stim',
+          x: st.x,
+          y: st.y,
+        });
+      }
+    } else if (st.kind === 'armory') {
+      const weaponId = getWorkbenchCraftWeapon(state.workbenchTier, state.workbenchCraftIdx);
+      if (!weaponId) return;
+      const cost = state.workbenchTier >= 3 ? BENCH_T3_WEAPON_COST : BENCH_T2_WEAPON_COST;
+      if (player.salvage < cost) return;
+      player.salvage -= cost;
+      const previous = player.primary;
+      player.primary = createWeaponSlot(weaponId);
+      player.activeSlot = 'primary';
+      player.reloadTimer = 0;
+      state.workbenchCraftIdx += 1;
+      if (previous) {
+        state.drops.push({
+          id: `drop_${state.nextEntitySeq++}`,
+          kind: 'weapon',
+          x: st.x,
+          y: st.y + 26,
+          amount: 1,
+          weaponId: previous.weaponId,
+        });
+      }
+      events.push({
+        type: 'pickup',
+        playerId: player.id,
+        kind: 'weapon',
+        label: WEAPONS[weaponId].name,
+        x: st.x,
+        y: st.y,
+      });
+    } else if (st.kind === 'ordnance') {
+      if (state.workbenchTier < 2 || player.salvage < BENCH_FRAG_COST) return;
+      if (player.utility === 'frag' && player.utilityCount >= 2) return;
+      player.salvage -= BENCH_FRAG_COST;
+      if (player.utility === 'frag') {
+        player.utilityCount = Math.min(2, player.utilityCount + 1);
+      } else {
+        player.utility = 'frag';
+        player.utilityCount = 1;
+      }
+      events.push({
+        type: 'pickup',
+        playerId: player.id,
+        kind: 'utility',
+        label: 'Frag Grenade',
         x: st.x,
         y: st.y,
       });

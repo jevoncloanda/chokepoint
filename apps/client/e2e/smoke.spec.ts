@@ -19,6 +19,9 @@ interface DebugSnap {
   }>;
   barricades: Array<{ id: string; x: number; y: number; w: number; h: number; hp: number }>;
   containers: Array<{ id: string; x: number; y: number; opened: boolean }>;
+  interiorDoors?: Array<{ id: string; status: string }>;
+  worklamps?: Array<{ id: string; built: boolean }>;
+  workbenchTier?: number;
 }
 
 async function getSnap(page: Page): Promise<DebugSnap | null> {
@@ -124,7 +127,7 @@ async function walkToward(page: Page, targetX: number, targetY: number, toleranc
 async function runSoloSmokeFlow(
   page: Page,
   viewport: { width: number; height: number },
-  mapId: 'safehouse' | 'precinct'
+  mapId: 'safehouse' | 'precinct' | 'clinic'
 ): Promise<void> {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -169,6 +172,8 @@ async function runSoloSmokeFlow(
 
   if (mapId === 'precinct') {
     await page.getByTestId('map-precinct').click();
+  } else if (mapId === 'clinic') {
+    await page.getByTestId('map-clinic').click();
   } else {
     await page.getByTestId('map-safehouse').click();
   }
@@ -229,13 +234,22 @@ async function runSoloSmokeFlow(
     .poll(async () => (await getSnap(page))?.players[0].sidearm.mag ?? startMag)
     .toBeLessThan(startMag);
 
-  // 4. Move right past central counter, clear north of it, then approach North Doorway
+  // 4. Move right past central counter (or through Clinic exam corridor interior door), then approach North Doorway
   const northDoor = startSnap.barricades.find((b) => b.id === 'door_n')!;
   const yardCase = startSnap.containers.find((c) => c.id === 'crate_yard_n')!;
   const doorX = northDoor.x + northDoor.w / 2;
-  await walkToward(page, startX + 110, startY, 28);
-  await walkToward(page, doorX + 110, northDoor.y + (mapId === 'precinct' ? 150 : 110), 28);
-  await walkToward(page, doorX, northDoor.y + 50, 24);
+  if (mapId === 'clinic') {
+    await walkToward(page, doorX + 55, startY - 120, 28);
+    await walkToward(page, doorX + 55, northDoor.y + 110, 28);
+    await walkToward(page, doorX, northDoor.y + 50, 24);
+    await expect
+      .poll(async () => (await getSnap(page))?.interiorDoors?.find((d) => d.id === 'exam_corridor')?.status)
+      .toBe('open');
+  } else {
+    await walkToward(page, startX + 110, startY, 28);
+    await walkToward(page, doorX + 110, northDoor.y + (mapId === 'precinct' ? 150 : 110), 28);
+    await walkToward(page, doorX, northDoor.y + 50, 24);
+  }
   await assertBottomHudSpacing(page, viewport.width < 900);
 
   const movedSnap = (await getSnap(page))!;
@@ -276,10 +290,22 @@ test('Desktop 1280x720 Precinct solo smoke flow: select Precinct, move, shoot, b
   await runSoloSmokeFlow(page, { width: 1280, height: 720 }, 'precinct');
 });
 
+test('Desktop 1280x720 Clinic solo smoke flow: select Clinic, auto-kick interior door, shoot, barricade, open crate', async ({
+  page,
+}) => {
+  await runSoloSmokeFlow(page, { width: 1280, height: 720 }, 'clinic');
+});
+
 test('Mobile landscape 844x390 Safehouse solo smoke flow: boot, move, shoot, barricade, open crate', async ({
   page,
 }) => {
   await runSoloSmokeFlow(page, { width: 844, height: 390 }, 'safehouse');
+});
+
+test('Mobile landscape 844x390 Clinic solo smoke flow: boot, move, shoot, barricade, open crate', async ({
+  page,
+}) => {
+  await runSoloSmokeFlow(page, { width: 844, height: 390 }, 'clinic');
 });
 
 test('Mobile touch aim lock: left-stick touch never snaps aimAngle to bottom-left and release preserves last aim', async ({
@@ -633,4 +659,76 @@ test('Wave 3 checkpoints restore all night twists with readable DPR 2 lighting',
   } finally {
     await context.close();
   }
+});
+
+test('PWA manifest, horror icons, Best Wave lobby badges, and zero-scroll 3-map layout across viewports', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/');
+
+  // 1. Verify manifest.webmanifest and all horror PWA icons return HTTP 200 via relative paths
+  const manifestRes = await page.request.get('./manifest.webmanifest');
+  expect(manifestRes.status()).toBe(200);
+  const manifest = await manifestRes.json() as {
+    theme_color?: string;
+    background_color?: string;
+    icons?: Array<{ src: string; sizes: string; type: string }>;
+  };
+  expect(manifest.theme_color).toBe('#101210');
+  expect(manifest.background_color).toBe('#101210');
+  const iconUrls = ['./icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+  for (const iconUrl of iconUrls) {
+    const res = await page.request.get(iconUrl);
+    expect(res.status(), iconUrl).toBe(200);
+    expect((await res.body()).byteLength, iconUrl).toBeGreaterThan(200);
+  }
+  expect(manifest.icons?.map((i) => i.src)).toEqual(
+    expect.arrayContaining(['./icon.svg', './icon-192.png', './icon-512.png']),
+  );
+
+  // 2. Seed localStorage records and verify compact Best Wave badges appear on Lobby map buttons
+  await page.evaluate(() => {
+    localStorage.setItem(
+      'chokepoint_records_v1',
+      JSON.stringify({
+        version: 1,
+        bestWave: {
+          safehouse: { standard: 4, marathon: 0 },
+          precinct: { standard: 7, marathon: 2 },
+          clinic: { standard: 5, marathon: 0 },
+        },
+        totalKills: 142,
+        totalRevives: 3,
+        totalVictories: 1,
+      }),
+    );
+  });
+  await page.reload();
+  await expect(page.getByTestId('map-safehouse')).toContainText('W4');
+  await expect(page.getByTestId('map-precinct')).toContainText('W7');
+  await expect(page.getByTestId('map-clinic')).toContainText('W5');
+
+  // 3. Verify all 3 map buttons + controls stay in-bounds with zero overflow on Desktop, Mobile Landscape & Portrait
+  for (const viewport of [
+    { width: 1280, height: 720 },
+    { width: 844, height: 390 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await assertNoOverflow(page);
+    for (const id of ['map-safehouse', 'map-precinct', 'map-clinic', 'mode-standard', 'mode-marathon', 'btn-solo']) {
+      const box = (await page.getByTestId(id).boundingBox())!;
+      expect(box.x, `${id} at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${id} at ${viewport.width}x${viewport.height}`).toBeLessThanOrEqual(viewport.width + 1);
+      expect(box.y, `${id} at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height, `${id} at ${viewport.width}x${viewport.height}`).toBeLessThanOrEqual(viewport.height + 1);
+    }
+  }
+
+  expect(errors).toEqual([]);
 });

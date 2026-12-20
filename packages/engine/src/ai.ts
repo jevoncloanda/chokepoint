@@ -14,7 +14,6 @@ import { Rng } from './rng.js';
 import {
   BREACHER_CHARGE_SEC,
   BREACHER_TELEGRAPH_SEC,
-  DoorwayBarricadeState,
   EnemyKind,
   EnemyState,
   GameState,
@@ -23,6 +22,7 @@ import {
   MAX_ACTIVE_ENEMIES,
   PLAYER_RADIUS,
   PlayerState,
+  Rect,
   SimEvent,
 } from './types.js';
 
@@ -300,7 +300,7 @@ function findNearestTargetPlayer(
   return best;
 }
 
-function distToBarricade(px: number, py: number, b: DoorwayBarricadeState): number {
+function distToBarricade(px: number, py: number, b: Rect): number {
   const cx = clamp(px, b.x, b.x + b.w);
   const cy = clamp(py, b.y, b.y + b.h);
   return Math.hypot(px - cx, py - cy);
@@ -360,7 +360,7 @@ export function updateEnemies(
 
         const nextPos = { x: e.x + e.vx * dt, y: e.y + e.vy * dt };
 
-        // Smash straight through any barricade in the charge lane
+        // Smash straight through any barricade, closed interior door, or worklamp in the charge lane
         for (const b of state.barricades) {
           if (b.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, b)) {
             b.hp = 0;
@@ -372,10 +372,29 @@ export function updateEnemies(
             });
           }
         }
+        for (const d of state.interiorDoors) {
+          if (d.status === 'closed' && d.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, d)) {
+            d.hp = 0;
+            d.status = 'broken';
+            events.push({
+              type: 'door_broken',
+              doorId: d.id,
+              x: d.x + d.w * 0.5,
+              y: d.y + d.h * 0.5,
+            });
+          }
+        }
+        for (const wl of state.worklamps) {
+          if (wl.built && wl.hp > 0 && dist(nextPos.x, nextPos.y, wl.x, wl.y) <= e.radius + 26) {
+            wl.hp = 0;
+            wl.built = false;
+            events.push({ type: 'worklamp_broken', worklampId: wl.id, x: wl.x, y: wl.y });
+          }
+        }
 
-        // Resolve walls & cover (barricades already smashed)
+        // Resolve walls & cover (barricades & interior doors already smashed)
         const wallCheck = raycastWalls(e.x, e.y, nextPos.x, nextPos.y, map);
-        resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true);
+        resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true, state.interiorDoors);
         e.x = nextPos.x;
         e.y = nextPos.y;
         if (wallCheck.hit) {
@@ -422,6 +441,12 @@ export function updateEnemies(
       b.hp > 0 && distToBarricade(e.x, e.y, b) <= e.radius + 26 &&
       rayRectT(e.x, e.y, goal.x, goal.y, b) !== null
     );
+    const blockingDoor = !blockingBarricade
+      ? state.interiorDoors.find((d) =>
+          d.status === 'closed' && d.hp > 0 && distToBarricade(e.x, e.y, d) <= e.radius + 26 &&
+          rayRectT(e.x, e.y, goal.x, goal.y, d) !== null
+        )
+      : undefined;
 
     const distToPlayer = dist(e.x, e.y, target.x, target.y);
 
@@ -463,6 +488,74 @@ export function updateEnemies(
         }
       }
       continue;
+    }
+
+    // 1b. Bash closed interior wooden door blocking path
+    if (blockingDoor) {
+      if (e.kind === 'marksman') {
+        e.aimTimer = 0;
+        e.aimTargetX = undefined;
+        e.aimTargetY = undefined;
+      }
+      const dx = blockingDoor.x + blockingDoor.w * 0.5;
+      const dy = blockingDoor.y + blockingDoor.h * 0.5;
+      e.angle = Math.atan2(dy - e.y, dx - e.x);
+      e.vx = 0;
+      e.vy = 0;
+      if (e.attackCooldown <= 0) {
+        e.attackCooldown = cfg.attackIntervalSec;
+        blockingDoor.hp = Math.max(0, blockingDoor.hp - cfg.barricadeDamage);
+        events.push({
+          type: 'door_damaged',
+          doorId: blockingDoor.id,
+          x: dx,
+          y: dy,
+          hp: blockingDoor.hp,
+        });
+        if (blockingDoor.hp <= 0) {
+          blockingDoor.status = 'broken';
+          events.push({
+            type: 'door_broken',
+            doorId: blockingDoor.id,
+            x: dx,
+            y: dy,
+          });
+        }
+      }
+      continue;
+    }
+
+    // 1c. Bash undefended active worklamp when passing right beside it
+    if (distToPlayer > e.radius + PLAYER_RADIUS + 26) {
+      const nearbyLamp = state.worklamps.find(
+        (wl) => wl.built && wl.hp > 0 && dist(e.x, e.y, wl.x, wl.y) <= e.radius + 32
+      );
+      if (nearbyLamp) {
+        e.angle = Math.atan2(nearbyLamp.y - e.y, nearbyLamp.x - e.x);
+        e.vx = 0;
+        e.vy = 0;
+        if (e.attackCooldown <= 0) {
+          e.attackCooldown = cfg.attackIntervalSec;
+          nearbyLamp.hp = Math.max(0, nearbyLamp.hp - cfg.barricadeDamage);
+          events.push({
+            type: 'worklamp_damaged',
+            worklampId: nearbyLamp.id,
+            x: nearbyLamp.x,
+            y: nearbyLamp.y,
+            hp: nearbyLamp.hp,
+          });
+          if (nearbyLamp.hp <= 0) {
+            nearbyLamp.built = false;
+            events.push({
+              type: 'worklamp_broken',
+              worklampId: nearbyLamp.id,
+              x: nearbyLamp.x,
+              y: nearbyLamp.y,
+            });
+          }
+        }
+        continue;
+      }
     }
 
     // 2. Marksman sightline laser lock (~1.1s, strictly respects solid wall LOS)
@@ -643,7 +736,7 @@ export function updateEnemies(
     }
 
     const nextPos = { x: e.x + e.vx * dt, y: e.y + e.vy * dt };
-    resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true);
+    resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true, state.interiorDoors);
     e.x = nextPos.x;
     e.y = nextPos.y;
   }

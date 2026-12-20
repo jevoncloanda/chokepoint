@@ -3,11 +3,18 @@ import {
   addPlayerToState,
   applyDamageToPlayer,
   BARRICADE_COST,
+  BARRICADE_MAX_HP,
+  BARRICADE_T3_HP_MUL,
+  BENCH_FRAG_COST,
+  BENCH_STIM_COST,
+  BENCH_T2_WEAPON_COST,
+  BENCH_T3_WEAPON_COST,
   circleIntersectsRect,
   computeBotInputs,
   COMPOUND_OFFSET,
   distanceFromCompound,
   ENEMY_SPAWN_PLAYER_CLEARANCE,
+  findBestInteractPrompt,
   createGameState,
   createRng,
   createSnapshot,
@@ -32,6 +39,11 @@ import {
   STANDARD_MAX_WAVE,
   stepSimulation,
   WEAPONS,
+  WORKBENCH_T2_COST,
+  WORKBENCH_T3_COST,
+  WORKLAMP_COST,
+  WORKLAMP_MAX_COUNT,
+  WORKLAMP_REPAIR_COST,
   type GameState,
   type MapDef,
   type MapId,
@@ -145,6 +157,7 @@ function assertMapInvariants(map: MapDef): void {
 
   const targets = [
     ...map.playerSpawns, ...map.enemySpawns, ...map.containerSpawns, ...map.supplyStations,
+    ...map.worklampSlots,
     ...map.doorways.map((d) => ({ x: d.x + d.w / 2, y: d.y + d.h / 2 })),
   ];
   for (const { x, y } of targets) {
@@ -162,8 +175,8 @@ function assertMapInvariants(map: MapDef): void {
 }
 
 describe('CHOKEPOINT pure co-op engine', () => {
-  it('uses distinct L- and U-shaped compound footprints and asymmetric outbuildings', () => {
-    const { safehouse, precinct } = MAPS;
+  it('uses distinct L-, U-, and Cross-wing compound footprints and asymmetric outbuildings across all 3 maps', () => {
+    const { safehouse, precinct, clinic } = MAPS;
     const inside = (x: number, y: number, map: MapDef) =>
       isInsideCompound(x + COMPOUND_OFFSET.x, y + COMPOUND_OFFSET.y, map);
     // Safehouse has a continuous upper bar and only a southwest leg.
@@ -172,17 +185,26 @@ describe('CHOKEPOINT pure co-op engine', () => {
     // The Precinct's open-air courtyard sits between two enclosed wings.
     expect([1120, 1650, 2190].map((x) => inside(x, 1200, precinct))).toEqual([true, true, true]);
     expect([1120, 1650, 2190].map((x) => inside(x, 1850, precinct))).toEqual([true, false, true]);
+    // The Clinic has a T/Cross-wing field hospital silhouette: narrow north stem, full east-west wings, protruding south atrium.
+    expect([1120, 1650, 2160].map((x) => inside(x, 1080, clinic))).toEqual([false, true, false]);
+    expect([1120, 1650, 2160].map((x) => inside(x, 1560, clinic))).toEqual([true, true, true]);
+    expect([1120, 1650, 2160].map((x) => inside(x, 1890, clinic))).toEqual([false, true, false]);
 
     const landmarks = (map: MapDef) => map.zones.filter((z) => z.poi);
-    for (const map of [safehouse, precinct]) {
+    for (const map of [safehouse, precinct, clinic]) {
       expect([map.width, map.height]).toEqual([5600, 4800]);
       const sites = landmarks(map);
       expect(sites).toHaveLength(8);
       expect(new Set(sites.map(({ w, h }) => `${w}×${h}`)).size).toBe(sites.length);
       expect(new Set(sites.map((site) => site.label)).size).toBe(sites.length);
       expect(new Set(map.containerSpawns.map((c) => c.kind)).size).toBe(5);
+      expect(map.worklampSlots).toHaveLength(WORKLAMP_MAX_COUNT);
     }
     expect(landmarks(safehouse).map(({ x, y }) => [x, y]))
+      .not.toEqual(landmarks(precinct).map(({ x, y }) => [x, y]));
+    expect(landmarks(clinic).map(({ x, y }) => [x, y]))
+      .not.toEqual(landmarks(safehouse).map(({ x, y }) => [x, y]));
+    expect(landmarks(clinic).map(({ x, y }) => [x, y]))
       .not.toEqual(landmarks(precinct).map(({ x, y }) => [x, y]));
   });
 
@@ -276,9 +298,10 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(player.activeSlot).toBe('primary');
   });
 
-  it('enforces all geometry and reachability invariants on Safehouse and Precinct', () => {
+  it('enforces all geometry and reachability invariants on Safehouse, Precinct, and Clinic', () => {
     assertMapInvariants(MAPS.safehouse);
     assertMapInvariants(MAPS.precinct);
+    assertMapInvariants(MAPS.clinic);
   });
 
   it('is 100% deterministic for identical seed and inputs', () => {
@@ -902,7 +925,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     }
   });
 
-  for (const mapId of ['safehouse', 'precinct'] as const) {
+  for (const mapId of ['safehouse', 'precinct', 'clinic'] as const) {
     it(`clears waves one through three with a mixed human and AI roster on ${mapId}`, () => {
       const humans = [{ id: 'lead', name: 'Lead' }, { id: 'peer', name: 'Peer' }];
       const run = (humanCount: number, validate: boolean) => {
@@ -920,7 +943,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     }, 35_000);
   }
 
-  for (const mapId of ['safehouse', 'precinct'] as MapId[]) {
+  for (const mapId of ['safehouse', 'precinct', 'clinic'] as MapId[]) {
     it(`clears wave one deterministically with 1, 4, and 6 headless bots on ${mapId}`, () => {
       for (const count of [1, 4, 6]) {
         const players = Array.from({ length: count }, (_, i) => ({
@@ -941,4 +964,261 @@ describe('CHOKEPOINT pure co-op engine', () => {
       }
     }, 15_000);
   }
+
+  it('tactical worklamps unlock at Workbench T2, deploy up to cap 4, take enemy damage, and repair cleanly', () => {
+    const state = createGameState({ seed: 808, mapId: 'clinic', players: [{ id: 'p1', name: 'Lead' }] });
+    const map = getMapById('clinic');
+    const player = state.players.p1;
+    player.salvage = 200;
+    expect(state.worklamps).toHaveLength(WORKLAMP_MAX_COUNT);
+
+    const tapInteract = (pid = 'p1'): SimEvent[] => {
+      const inp = createNeutralInput(state.tick + 1);
+      inp.interact = true;
+      const ev = stepSimulation(state, { [pid]: inp });
+      stepSimulation(state, {});
+      return ev;
+    };
+
+    // Locked at Workbench Tier 1
+    const firstLamp = state.worklamps[0];
+    player.x = firstLamp.x;
+    player.y = firstLamp.y;
+    const lockedPrompt = findBestInteractPrompt(state, player, map, firstLamp.id);
+    expect(lockedPrompt?.kind).toBe('worklamp');
+    expect(lockedPrompt?.affordable).toBe(false);
+    expect(lockedPrompt?.label).toContain('Needs Bench T2');
+    tapInteract();
+    expect(firstLamp.built).toBe(false);
+
+    // Unlock Workbench Tier 2 and deploy all 4 worklamps
+    state.workbenchTier = 2;
+    const placedEvents: SimEvent[] = [];
+    for (const wl of state.worklamps) {
+      player.x = wl.x;
+      player.y = wl.y;
+      const beforeSalvage = player.salvage;
+      const prompt = findBestInteractPrompt(state, player, map, wl.id);
+      expect(prompt).toMatchObject({ kind: 'worklamp', cost: WORKLAMP_COST, affordable: true });
+      placedEvents.push(...tapInteract());
+      expect(wl.built).toBe(true);
+      expect(wl.hp).toBe(wl.maxHp);
+      expect(player.salvage).toBe(beforeSalvage - WORKLAMP_COST);
+    }
+    expect(placedEvents.filter((e) => e.type === 'worklamp_placed')).toHaveLength(WORKLAMP_MAX_COUNT);
+
+    // Undefended worklamp gets bashed, damaged, and broken by zombies during wave
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 0;
+    // Move player away so zombie targets the undefended worklamp
+    player.x = map.playerSpawns[0].x;
+    player.y = map.playerSpawns[0].y;
+    spawnSpecificEnemy(state, 'swarmer', map, createRng(state.rngState), { x: firstLamp.x + 12, y: firstLamp.y });
+    const bashEvents: SimEvent[] = [];
+    for (let t = 0; t < 200 && firstLamp.built; t++) {
+      bashEvents.push(...stepSimulation(state, {}));
+    }
+    expect(bashEvents.some((e) => e.type === 'worklamp_damaged' && e.worklampId === firstLamp.id)).toBe(true);
+    expect(bashEvents.some((e) => e.type === 'worklamp_broken' && e.worklampId === firstLamp.id)).toBe(true);
+    expect(firstLamp.built).toBe(false);
+    expect(firstLamp.hp).toBe(0);
+
+    // Damaged (still built) worklamp can be repaired for WORKLAMP_REPAIR_COST
+    const secondLamp = state.worklamps[1];
+    secondLamp.hp = 25;
+    player.x = secondLamp.x;
+    player.y = secondLamp.y;
+    const repairPrompt = findBestInteractPrompt(state, player, map, secondLamp.id);
+    expect(repairPrompt).toMatchObject({ kind: 'worklamp', cost: WORKLAMP_REPAIR_COST, affordable: true });
+    const salvageBeforeRepair = player.salvage;
+    tapInteract();
+    expect(secondLamp.hp).toBe(secondLamp.maxHp);
+    expect(player.salvage).toBe(salvageBeforeRepair - WORKLAMP_REPAIR_COST);
+  });
+
+  it('kickable interior wooden doors auto-kick open without snagging, slow enemies, and reset between waves', () => {
+    for (const mapId of ['safehouse', 'precinct', 'clinic'] as const) {
+      const state = createGameState({ seed: 909, mapId, players: [{ id: 'p1', name: 'Lead' }] });
+      const map = getMapById(mapId);
+      expect(state.interiorDoors.length, mapId).toBeGreaterThanOrEqual(2);
+      const door = state.interiorDoors[0];
+      expect(door.status).toBe('closed');
+      expect(door.hp).toBe(door.maxHp);
+
+      // Player approaches closed interior door -> auto-kicks open without snagging
+      const player = state.players.p1;
+      const cx = door.x + door.w * 0.5;
+      const cy = door.y + door.h * 0.5;
+      player.x = door.orientation === 'h' ? cx : door.x - PLAYER_RADIUS - 10;
+      player.y = door.orientation === 'h' ? door.y - PLAYER_RADIUS - 10 : cy;
+      const kickEvents = stepSimulation(state, {});
+      expect(kickEvents.some((e) => e.type === 'door_kicked' && e.doorId === door.id), mapId).toBe(true);
+      expect(door.status, mapId).toBe('open');
+
+      // Re-close door for enemy bashing check
+      door.status = 'closed';
+      door.hp = door.maxHp;
+      state.phase = 'wave';
+      state.enemiesRemainingToSpawn = 0;
+      // Put player on one side and swarmer on the opposite side of the closed interior door
+      player.x = door.orientation === 'h' ? cx : door.x + door.w + 90;
+      player.y = door.orientation === 'h' ? door.y + door.h + 90 : cy;
+      const ex = door.orientation === 'h' ? cx : door.x - 28;
+      const ey = door.orientation === 'h' ? door.y - 28 : cy;
+      spawnSpecificEnemy(state, 'swarmer', map, createRng(state.rngState), { x: ex, y: ey });
+
+      const enemyEvents: SimEvent[] = [];
+      let ticksUntilBroken = 0;
+      for (let t = 0; t < 160 && door.status === 'closed'; t++) {
+        ticksUntilBroken++;
+        enemyEvents.push(...stepSimulation(state, {}));
+        assertStateHealthy(state);
+      }
+      expect(ticksUntilBroken, mapId).toBeGreaterThan(10);
+      expect(enemyEvents.some((e) => e.type === 'door_damaged' && e.doorId === door.id), mapId).toBe(true);
+      expect(enemyEvents.some((e) => e.type === 'door_broken' && e.doorId === door.id), mapId).toBe(true);
+      expect(door.status, mapId).toBe('broken');
+      expect(door.hp, mapId).toBe(0);
+
+      // Clear wave -> interior door resets cleanly to closed with full HP
+      state.enemies = [];
+      stepSimulation(state, {});
+      expect(state.phase, mapId).toBe('prep');
+      expect(door.status, mapId).toBe('closed');
+      expect(door.hp, mapId).toBe(door.maxHp);
+    }
+  });
+
+  it('upgradeable workbench pools Salvage T1 -> T2 -> T3, unlocks items/+25% barricades, and round-trips checkpoints on Clinic', () => {
+    const state = createGameState({
+      seed: 1337,
+      mapId: 'clinic',
+      players: [
+        { id: 'p1', name: 'Lead' },
+        { id: 'p2', name: 'Medic' },
+      ],
+    });
+    const map = getMapById('clinic');
+    const bench = map.supplyStations.find((s) => s.kind === 'workbench')!;
+    const armory = map.supplyStations.find((s) => s.kind === 'armory')!;
+    const ordnance = map.supplyStations.find((s) => s.kind === 'ordnance')!;
+    expect(bench).toBeDefined();
+    expect(armory).toBeDefined();
+    expect(ordnance).toBeDefined();
+
+    const tapInteract = (pid: string): SimEvent[] => {
+      const inp = createNeutralInput(state.tick + 1);
+      inp.interact = true;
+      const ev = stepSimulation(state, { [pid]: inp });
+      stepSimulation(state, {});
+      return ev;
+    };
+
+    const p1 = state.players.p1;
+    const p2 = state.players.p2;
+    p1.x = bench.x;
+    p1.y = bench.y;
+    p2.x = bench.x + 12;
+    p2.y = bench.y;
+
+    // Shared Salvage pooling for Tier 1 -> Tier 2 (60 Salvage total: p1 invests 35, p2 invests remaining 25)
+    p1.salvage = 35;
+    p2.salvage = 40;
+    tapInteract('p1');
+    expect(state.workbenchTier).toBe(1);
+    expect(state.workbenchProgress).toBe(35);
+    expect(p1.salvage).toBe(0);
+
+    const t2Events = tapInteract('p2');
+    expect(t2Events.some((e) => e.type === 'workbench_upgraded' && e.tier === 2)).toBe(true);
+    expect(state.workbenchTier).toBe(2);
+    expect(state.workbenchProgress).toBe(0);
+    expect(p2.salvage).toBe(40 - (WORKBENCH_T2_COST - 35));
+
+    // Tier 2 unlocks Frag Grenades at ordnance station
+    p1.salvage = 200;
+    p1.utility = null;
+    p1.utilityCount = 0;
+    p1.x = ordnance.x;
+    p1.y = ordnance.y;
+    const fragPrompt = findBestInteractPrompt(state, p1, map, ordnance.id);
+    expect(fragPrompt).toMatchObject({ kind: 'bench', cost: BENCH_FRAG_COST, affordable: true });
+    tapInteract('p1');
+    expect(p1.utility).toBe('frag');
+    expect(p1.utilityCount).toBe(1);
+
+    // Tier 2 unlocks M870 / MP5 / AK-47 rotation at armory station
+    p1.x = armory.x;
+    p1.y = armory.y;
+    const craftedT2: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      state.drops = [];
+      const prompt = findBestInteractPrompt(state, p1, map, armory.id);
+      expect(prompt).toMatchObject({ kind: 'bench', cost: BENCH_T2_WEAPON_COST, affordable: true });
+      tapInteract('p1');
+      if (p1.primary) craftedT2.push(p1.primary.weaponId);
+    }
+    expect(craftedT2).toEqual(['m870', 'mp5', 'ak47']);
+
+    // Build a barricade before Tier 3 so we can verify +25% bonus upgrades both existing and new barricades
+    const doorN = state.barricades.find((b) => b.id === 'door_n')!;
+    expect(doorN.maxHp).toBe(BARRICADE_MAX_HP);
+    p1.salvage = 400;
+    p1.x = doorN.x + doorN.w * 0.5;
+    p1.y = doorN.y + doorN.h + 10;
+    tapInteract('p1');
+    tapInteract('p1');
+    expect(doorN.hp).toBe(BARRICADE_MAX_HP);
+    expect(state.barricadesBuilt).toBe(2);
+
+    // Upgrade Workbench Tier 2 -> Tier 3 (110 Salvage)
+    p1.x = bench.x;
+    p1.y = bench.y;
+    const t3Events = tapInteract('p1');
+    expect(t3Events.some((e) => e.type === 'workbench_upgraded' && e.tier === 3)).toBe(true);
+    expect(state.workbenchTier).toBe(3);
+    expect(doorN.maxHp).toBe(Math.round(BARRICADE_MAX_HP * BARRICADE_T3_HP_MUL));
+    expect(doorN.hp).toBe(doorN.maxHp);
+
+    // Tier 3 unlocks Stim Packs at Workbench and M24 / M249 at Armory
+    p1.utility = null;
+    p1.utilityCount = 0;
+    const stimPrompt = findBestInteractPrompt(state, p1, map, bench.id);
+    expect(stimPrompt).toMatchObject({ kind: 'bench', cost: BENCH_STIM_COST, affordable: true });
+    tapInteract('p1');
+    expect(p1.utility).toBe('stim');
+
+    p1.x = armory.x;
+    p1.y = armory.y;
+    const craftedT3: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      state.drops = [];
+      const prompt = findBestInteractPrompt(state, p1, map, armory.id);
+      expect(prompt).toMatchObject({ kind: 'bench', cost: BENCH_T3_WEAPON_COST, affordable: true });
+      tapInteract('p1');
+      if (p1.primary) craftedT3.push(p1.primary.weaponId);
+    }
+    expect(new Set(craftedT3)).toEqual(new Set(['m24', 'm249']));
+
+    // Place a worklamp and serialize & restore checkpoint
+    const lamp0 = state.worklamps[0];
+    p1.salvage = 100;
+    p1.x = lamp0.x;
+    p1.y = lamp0.y;
+    tapInteract('p1');
+    expect(lamp0.built).toBe(true);
+
+    const checkpoint = serializeCheckpoint(state);
+    const restored = restoreCheckpoint(checkpoint);
+    expect(restored.mapId).toBe('clinic');
+    expect(restored.workbenchTier).toBe(3);
+    expect(restored.workbenchProgress).toBe(0);
+    expect(restored.barricadesBuilt).toBe(2);
+    expect(restored.barricades.find((b) => b.id === 'door_n')?.maxHp).toBe(
+      Math.round(BARRICADE_MAX_HP * BARRICADE_T3_HP_MUL)
+    );
+    expect(restored.worklamps.find((w) => w.id === lamp0.id)?.built).toBe(true);
+    expect(restored.interiorDoors.every((d) => d.status === 'closed' && d.hp === d.maxHp)).toBe(true);
+    expect(WORKBENCH_T3_COST).toBe(110);
+  });
 });

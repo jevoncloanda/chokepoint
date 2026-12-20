@@ -807,6 +807,8 @@ button.slot-chip {
 .gameover-overlay {
   position: fixed;
   inset: 0;
+  padding: calc(12px + var(--safe-t)) calc(14px + var(--safe-r)) calc(12px + var(--safe-b))
+    calc(14px + var(--safe-l));
   background: rgba(8, 9, 8, 0.88);
   display: flex;
   align-items: center;
@@ -816,28 +818,97 @@ button.slot-chip {
 }
 
 .gameover-card {
+  width: min(460px, 100%);
+  max-height: 100%;
   background: var(--grunge), var(--panel);
   border: 1px solid var(--crimson-bright);
-  border-radius: 2px;
-  padding: 22px 28px;
+  border-top: 3px solid var(--crimson-bright);
+  border-radius: 3px;
+  padding: 18px 22px;
   text-align: center;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.78);
 }
 
 .gameover-overlay.is-victory .gameover-card {
   border-color: var(--tungsten);
+  border-top-color: var(--tungsten-bright);
+}
+
+.postrun-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .gameover-card h2 {
   margin: 0;
+  font-size: 20px;
   color: #e6a8a8;
   letter-spacing: 0.16em;
 }
 
 .gameover-overlay.is-victory .gameover-card h2 {
   color: var(--tungsten-bright);
+}
+
+.new-best-badge {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  padding: 3px 8px;
+  border-radius: 2px;
+  background: rgba(184, 137, 58, 0.24);
+  border: 1px solid var(--tungsten-bright);
+  color: var(--tungsten-bright);
+}
+
+.postrun-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ash);
+  letter-spacing: 0.06em;
+}
+
+.postrun-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.postrun-stat {
+  background: var(--soot);
+  border: 1px solid var(--panel-border);
+  border-radius: 2px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stat-k {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--ash);
+}
+
+.stat-v {
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: var(--bone);
+}
+
+.postrun-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 /* ===== MOBILE TOUCH LAYER (DISTRESSED HORROR PADS) ===== */
@@ -1260,12 +1331,54 @@ button.slot-chip {
     padding: 4px 10px;
     font-size: 11px;
   }
+
+  .gameover-card {
+    padding: 12px 16px;
+    gap: 7px;
+  }
+
+  .gameover-card h2 {
+    font-size: 16px;
+  }
+
+  .postrun-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .postrun-stat {
+    padding: 5px 6px;
+  }
+
+  .stat-v {
+    font-size: 13px;
+  }
 }
 
 @media (pointer: coarse) {
   .interact-prompt {
     bottom: calc(144px + var(--safe-b));
   }
+}
+
+.map-best {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(184, 137, 58, 0.22);
+  border: 1px solid rgba(184, 137, 58, 0.55);
+  color: var(--tungsten-bright);
+  font-size: 0.85em;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+}
+
+.seg-btn.is-active .map-best {
+  background: rgba(16, 18, 16, 0.45);
+  border-color: rgba(216, 210, 197, 0.45);
+  color: var(--bone);
 }
 
 .ai-squad-select {
