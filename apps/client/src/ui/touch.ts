@@ -1,5 +1,6 @@
 import { DASH_COOLDOWN_SEC, type InteractPrompt, type PlayerState } from '@chokepoint/engine';
 import type { TouchInputState } from './input';
+import { icon, type IconName } from './icons';
 
 const STICK_MAX_RADIUS = 52;
 const AUTO_FIRE_THRESHOLD = 0.7;
@@ -24,9 +25,15 @@ export class TouchControlsView {
   private aimBase: HTMLElement;
   private aimKnob: HTMLElement;
 
+  private padsEl: HTMLElement;
   private useBtn: HTMLButtonElement;
   private dashBtn: HTMLButtonElement;
   private dashRing: HTMLElement;
+  private reloadBtn: HTMLButtonElement;
+  private utilityBtn: HTMLButtonElement;
+  private utilityCount: HTMLElement;
+  private useCost: HTMLElement;
+  private readonly heldInteractControls = new Set<HTMLButtonElement>();
 
   private movePointerId: number | null = null;
   private moveOriginX = 0;
@@ -58,15 +65,19 @@ export class TouchControlsView {
 
       <div class="touch-pads" data-testid="touch-pads">
         <div class="touch-chip-row">
-          <button type="button" class="touch-chip" data-testid="touch-reload" aria-label="Reload">RLD</button>
-          <button type="button" class="touch-chip" data-testid="touch-util">UTIL</button>
+          <button type="button" class="touch-chip" data-testid="touch-reload" aria-label="Reload" title="Reload">${icon('reload')}</button>
+          <button type="button" class="touch-chip" data-testid="touch-util" aria-label="Use utility" title="Use utility">
+            <span class="touch-util-icon">${icon('hand')}</span><span class="touch-count" hidden></span>
+          </button>
         </div>
         <div class="touch-main-row">
-          <button type="button" class="touch-pad dash-pad" data-testid="touch-dash">
+          <button type="button" class="touch-pad dash-pad" data-testid="touch-dash" aria-label="Dash" title="Dash">
             <span class="dash-cd-ring"></span>
-            <span>DASH</span>
+            ${icon('dash')}
           </button>
-          <button type="button" class="touch-pad use-pad" data-testid="touch-use">USE</button>
+          <button type="button" class="touch-pad use-pad" data-testid="touch-use" aria-label="Interact" title="Interact">
+            <span class="touch-use-icon">${icon('hand')}</span><span class="touch-cost" hidden></span>
+          </button>
         </div>
       </div>
     `;
@@ -92,9 +103,14 @@ export class TouchControlsView {
     this.moveKnob = this.moveZone.querySelector('.stick-knob') as HTMLElement;
     this.aimBase = this.aimZone.querySelector('.stick-base') as HTMLElement;
     this.aimKnob = this.aimZone.querySelector('.stick-knob') as HTMLElement;
+    this.padsEl = this.el.querySelector<HTMLElement>('.touch-pads')!;
     this.useBtn = this.el.querySelector('[data-testid="touch-use"]') as HTMLButtonElement;
     this.dashBtn = this.el.querySelector('[data-testid="touch-dash"]') as HTMLButtonElement;
-    this.dashRing = this.el.querySelector('.dash-cd-ring') as HTMLElement;
+    this.dashRing = this.el.querySelector<HTMLElement>('.dash-cd-ring')!;
+    this.reloadBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="touch-reload"]')!;
+    this.utilityBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="touch-util"]')!;
+    this.utilityCount = this.utilityBtn.querySelector<HTMLElement>('.touch-count')!;
+    this.useCost = this.useBtn.querySelector<HTMLElement>('.touch-cost')!;
 
     this.rotateGuard.querySelector('[data-testid="btn-dismiss-rotate"]')?.addEventListener('click', () => {
       this.rotateDismissed = true;
@@ -103,16 +119,10 @@ export class TouchControlsView {
 
     this.bindStick(this.moveZone, 'move');
     this.bindStick(this.aimZone, 'aim');
-    this.bindHoldButton(this.useBtn, (down) => (this.touchState.interact = down));
+    this.bindInteractControl(this.useBtn);
     this.bindHoldButton(this.dashBtn, (down) => (this.touchState.dash = down));
-    this.bindHoldButton(
-      this.el.querySelector('[data-testid="touch-reload"]') as HTMLButtonElement,
-      (down) => (this.touchState.reload = down)
-    );
-    this.bindHoldButton(
-      this.el.querySelector('[data-testid="touch-util"]') as HTMLButtonElement,
-      (down) => (this.touchState.useUtility = down)
-    );
+    this.bindHoldButton(this.reloadBtn, (down) => (this.touchState.reload = down));
+    this.bindHoldButton(this.utilityBtn, (down) => (this.touchState.useUtility = down));
 
     window.addEventListener('resize', () => this.setVisible(this.visible));
   }
@@ -127,13 +137,41 @@ export class TouchControlsView {
     this.checkOrientation();
   }
 
-  update(player: PlayerState | undefined, prompt: InteractPrompt | null): void {
+  get pads(): HTMLElement {
+    return this.padsEl;
+  }
+
+  bindInteractControl(button: HTMLButtonElement, touchOnly = false): void {
+    this.bindHoldButton(button, (down) => {
+      if (down) this.heldInteractControls.add(button);
+      else this.heldInteractControls.delete(button);
+      this.touchState.interact = this.heldInteractControls.size > 0;
+    }, touchOnly);
+  }
+
+  update(player: PlayerState | undefined, prompt: InteractPrompt | null, action: IconName): void {
+    for (const control of this.heldInteractControls) {
+      if (control.hidden || this.el.hidden) {
+        this.heldInteractControls.delete(control);
+        control.classList.remove('pressed');
+      }
+    }
+    this.touchState.interact = this.heldInteractControls.size > 0;
     if (this.el.hidden) return;
     this.useBtn.classList.toggle('has-prompt', Boolean(prompt));
-    const action = prompt?.kind === 'container' ? 'LOOT'
-      : prompt?.kind === 'barricade' ? 'BUILD'
-      : prompt?.kind === 'revive' ? 'REVIVE' : 'USE';
-    if (this.useBtn.textContent !== action) this.useBtn.textContent = action;
+    this.useBtn.classList.toggle('cant-afford', prompt?.affordable === false);
+    this.updateIcon(this.useBtn, '.touch-use-icon', action, prompt?.label ?? 'Interact');
+    this.useCost.hidden = prompt?.cost === undefined || prompt.affordable === false;
+    if (!this.useCost.hidden) this.useCost.textContent = String(prompt?.cost);
+
+    const utility = player?.utility;
+    const count = player?.utilityCount ?? 0;
+    const utilityLabel = utility === 'medkit' ? 'Medkit' : utility === 'frag' ? 'Frag grenade' : 'Stim';
+    this.updateIcon(this.utilityBtn, '.touch-util-icon', utility ?? 'hand',
+      utility && count > 0 ? `Use ${utilityLabel} (×${count})` : 'No utility equipped');
+    this.utilityCount.hidden = !utility || count === 0;
+    if (!this.utilityCount.hidden) this.utilityCount.textContent = `×${count}`;
+    this.reloadBtn.classList.toggle('is-reloading', (player?.reloadTimer ?? 0) > 0);
 
     if (player && player.dashCooldown > 0) {
       const pct = Math.min(100, Math.round((player.dashCooldown / DASH_COOLDOWN_SEC) * 100));
@@ -150,24 +188,43 @@ export class TouchControlsView {
     this.rotateGuard.hidden = !this.visible || !isPortrait || this.rotateDismissed;
   }
 
-  private bindHoldButton(btn: HTMLButtonElement, setter: (down: boolean) => void): void {
+  private updateIcon(button: HTMLButtonElement, selector: string, name: IconName, label: string): void {
+    const slot = button.querySelector<HTMLElement>(selector)!;
+    if (slot.dataset.current !== name) {
+      slot.dataset.current = name;
+      slot.innerHTML = icon(name);
+    }
+    if (button.getAttribute('aria-label') !== label) {
+      button.setAttribute('aria-label', label);
+      button.title = label;
+    }
+  }
+
+  private bindHoldButton(btn: HTMLButtonElement, setter: (down: boolean) => void, touchOnly = false): void {
+    let pointerId: number | null = null;
     btn.addEventListener('pointerdown', (e) => {
+      if (pointerId !== null || (touchOnly && e.pointerType === 'mouse')) return;
       e.preventDefault();
       this.onUserGesture();
+      pointerId = e.pointerId;
       try {
         btn.setPointerCapture(e.pointerId);
       } catch {
-        // Ignore synthetic or already-canceled pointers
+        // Ignore synthetic or already-canceled pointers.
       }
       btn.classList.add('pressed');
       setter(true);
     });
-    const release = () => {
+    const release = (event?: PointerEvent) => {
+      if (pointerId === null || (event && event.pointerId !== pointerId)) return;
+      pointerId = null;
       btn.classList.remove('pressed');
       setter(false);
     };
-    btn.addEventListener('pointerup', release);
-    btn.addEventListener('pointercancel', release);
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    btn.addEventListener('lostpointercapture', release);
+    window.addEventListener('blur', () => release());
   }
 
   private bindStick(zone: HTMLElement, side: 'move' | 'aim'): void {
@@ -206,6 +263,7 @@ export class TouchControlsView {
         this.aimBase.style.top = `${ly}px`;
         this.aimKnob.style.transform = 'translate(-50%, -50%)';
         this.touchState.aimActive = true;
+        this.touchState.aimStrength = 0;
       }
     });
 
@@ -224,6 +282,7 @@ export class TouchControlsView {
         const ratio = clamped / STICK_MAX_RADIUS;
         this.touchState.moveX = nx * ratio;
         this.touchState.moveY = ny * ratio;
+        this.touchState.moveRevision++;
         this.moveKnob.style.transform = `translate(calc(-50% + ${nx * clamped}px), calc(-50% + ${ny * clamped}px))`;
       } else if (side === 'aim' && e.pointerId === this.aimPointerId) {
         const dx = lx - this.aimOriginX;
@@ -235,8 +294,8 @@ export class TouchControlsView {
         const ratio = clamped / STICK_MAX_RADIUS;
         if (d > 8) {
           this.touchState.aimAngle = Math.atan2(dy, dx);
-          this.touchState.hasManualAim = true;
         }
+        this.touchState.aimStrength = Math.max(0, (clamped - 8) / (STICK_MAX_RADIUS - 8));
         // Outer-ring >= 70% triggers automatic fire
         this.touchState.autoFire = ratio >= AUTO_FIRE_THRESHOLD;
         this.aimBase.classList.toggle('is-firing', this.touchState.autoFire);
@@ -253,6 +312,8 @@ export class TouchControlsView {
       } else if (side === 'aim' && e.pointerId === this.aimPointerId) {
         this.aimPointerId = null;
         this.touchState.aimActive = false;
+        this.touchState.aimStrength = 0;
+        this.touchState.moveRevisionAtAimRelease = this.touchState.moveRevision;
         this.touchState.autoFire = false;
         this.aimBase.classList.remove('is-firing');
         this.aimBase.hidden = true;
@@ -261,5 +322,6 @@ export class TouchControlsView {
 
     zone.addEventListener('pointerup', reset);
     zone.addEventListener('pointercancel', reset);
+    zone.addEventListener('lostpointercapture', reset);
   }
 }

@@ -1,4 +1,4 @@
-import { DEFAULT_MAP, DT, getMapById, type GameMode, type MapId, type Snapshot } from '@chokepoint/engine';
+import { DEFAULT_MAP, DT, getMapById, type GameMode, type InteractPrompt, type MapId, type Snapshot } from '@chokepoint/engine';
 import { TacticalAudio } from './audio/synth';
 import { LocalSoloTransport } from './net/local-solo';
 import { loadCheckpointLocal, type NetTransport } from './net/transport';
@@ -10,6 +10,8 @@ import { SnapshotInterpolator } from './render/interp';
 import './style.css';
 import { HudView, type NetTelemetry } from './ui/hud';
 import { InputManager } from './ui/input';
+import { actionIcon } from './ui/icons';
+import { interactTarget } from './ui/interact-target';
 import { LobbyView } from './ui/lobby';
 import { TouchControlsView } from './ui/touch';
 
@@ -21,6 +23,7 @@ declare global {
       getSpriteStatus: () => { ready: boolean; failed: number; total: number };
       getLocalScreenPos: () => { x: number; y: number } | null;
       getAimAngle: () => number;
+      projectWorld: (x: number, y: number) => { x: number; y: number };
       getChunkCacheStats: () => ReturnType<CutawayRenderer['getChunkCacheStats']>;
       getMinimapBounds: () => ReturnType<CutawayRenderer['getMinimapBounds']>;
     };
@@ -40,6 +43,7 @@ class ChokepointApp {
   private lobby: LobbyView;
   private hud: HudView;
   private touch: TouchControlsView;
+  private readonly coarsePointer = window.matchMedia('(pointer: coarse)');
 
   private transport: NetTransport | null = null;
   private unsubs: Array<() => void> = [];
@@ -101,6 +105,8 @@ class ChokepointApp {
     });
 
     this.touch = new TouchControlsView(appEl, this.input.touch, unlockAudio);
+    this.hud.observeTouchPads(this.touch.pads);
+    this.touch.bindInteractControl(this.hud.interactButton, true);
 
     this.lobby = new LobbyView(appEl, {
       onPlaySolo: (name, mapId, gameMode, resume, bots) =>
@@ -147,6 +153,7 @@ class ChokepointApp {
         return this.renderer.worldToScreenPublic(pos.x, pos.y);
       },
       getAimAngle: () => this.lastAimAngle,
+      projectWorld: (x, y) => this.renderer.projectInteractTarget(x, y),
       getChunkCacheStats: () => this.renderer.getChunkCacheStats(),
       getMinimapBounds: () => this.renderer.getMinimapBounds(this.viewportW, this.viewportH),
     };
@@ -336,12 +343,19 @@ class ChokepointApp {
     const h = this.viewportH;
     const snap = this.interpolator.getLatestSnapshot();
     const localId = this.transport?.localPlayerId ?? '';
+    const localPlayer = snap?.players.find((p) => p.id === localId);
 
+    let prompt: InteractPrompt | null = null;
+    let target: { x: number; y: number } | undefined;
+    let touchMode = false;
+    let weaponDrop = false;
     if (snap && this.inMatch) {
-      const localPlayer = snap.players.find((p) => p.id === localId);
       // Advance interpolation + camera first so mouse->world uses this frame's exact transform.
       this.interpolator.getRenderAlpha(nowMs);
-      this.renderer.updateCamera(w, h, snap, this.interpolator, localId, this.lastAimAngle, nowMs, dtSec);
+      this.input.updateTouchAim(dtSec);
+      const lead = this.input.cameraLead(w, h);
+      this.renderer.setCameraLead(lead.x, lead.y);
+      this.renderer.updateCamera(w, h, snap, this.interpolator, localId, nowMs, dtSec);
       if (localPlayer) {
         const pos = this.interpolator.getInterpolatedPlayerPos(localPlayer, localId);
         this.lastAimAngle = this.input.getCurrentAimAngle(pos.x, pos.y, (sx, sy) =>
@@ -350,14 +364,27 @@ class ChokepointApp {
       }
       const cursor = this.input.getMouseScreenPos();
       this.renderer.setCursorScreenPos(cursor.x, cursor.y, cursor.active);
-      const indoors = !!localPlayer && getMapById(snap.mapId).zones.some((zone) =>
+      const map = getMapById(snap.mapId);
+      const indoors = !!localPlayer && map.zones.some((zone) =>
         (zone.kind === 'compound_floor' || zone.kind === 'outbuilding_floor') &&
         localPlayer.x >= zone.x && localPlayer.x < zone.x + zone.w &&
         localPlayer.y >= zone.y && localPlayer.y < zone.y + zone.h,
       );
       this.audio.tick(snap, localId, dtSec, indoors);
-      const prompt = this.hud.update(snap, localId);
-      this.touch.update(localPlayer, prompt);
+      prompt = this.hud.update(snap, localId);
+      touchMode = this.input.isTouchMode() || (!this.touch.el.hidden &&
+        (!cursor.active || this.coarsePointer.matches));
+      if (prompt) {
+        target = interactTarget(prompt, snap, map);
+        if (prompt.kind === 'revive') {
+          const teammate = snap.players.find((p) => p.id === prompt?.targetId);
+          if (teammate) target = this.interpolator.getInterpolatedPlayerPos(teammate, localId);
+        }
+        weaponDrop = prompt.kind === 'drop' && snap.drops.some((drop) =>
+          drop.id === prompt?.targetId && drop.kind === 'weapon');
+      }
+    } else {
+      this.renderer.setCameraLead(0, 0);
     }
 
     if (snap) {
@@ -375,6 +402,13 @@ class ChokepointApp {
       nowMs,
       dtSec
     );
+
+    if (snap && this.inMatch) {
+      const action = actionIcon(prompt, weaponDrop);
+      this.hud.positionInteractPrompt(prompt, target ? this.renderer.projectInteractTarget(target.x, target.y) : null,
+        touchMode, action, this.renderer.getMinimapBounds(w, h));
+      this.touch.update(localPlayer, prompt, action);
+    }
 
     requestAnimationFrame((t) => this.frame(t));
   }

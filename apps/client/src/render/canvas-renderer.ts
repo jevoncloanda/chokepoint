@@ -104,6 +104,8 @@ export class CutawayRenderer {
   private zoom = 1;
   private leadX = 0;
   private leadY = 0;
+  private targetLeadX = 0;
+  private targetLeadY = 0;
   private shake = 0;
   private shakeEnabled = true;
   private shakeX = 0;
@@ -427,15 +429,20 @@ export class CutawayRenderer {
     this.dpr = Math.max(1, dpr);
   }
 
-  /** Tactical zoom: ~1.6x on 1280x720 desktop, ~1.2x on 844x390 mobile landscape. */
+  /** Pull the framing back 17% across desktop, landscape and portrait. */
   static zoomForViewport(viewportW: number, viewportH: number): number {
-    if (viewportH < 480 || viewportW < 700) return 1.2;
-    return 1.6 * Math.max(0.9, Math.min(1.35, viewportH / 720));
+    if (viewportH < 480 || viewportW < 700) return 1.2 * 0.83;
+    return 1.6 * 0.83 * Math.max(0.9, Math.min(1.35, viewportH / 720));
+  }
+
+  setCameraLead(x: number, y: number): void {
+    this.targetLeadX = x;
+    this.targetLeadY = y;
   }
 
   /**
    * Camera follow: locked to the rendered (already 60 FPS-smooth) local player position, plus a
-   * smoothed look-ahead toward the aim vector. Only the look-ahead is smoothed, so the player
+   * smoothed look-ahead toward the current input. Only the look-ahead is smoothed, so the player
    * never drifts on screen while moving. Call once per frame before converting mouse to world.
    */
   updateCamera(
@@ -444,7 +451,6 @@ export class CutawayRenderer {
     snap: Snapshot | null,
     interpolator: SnapshotInterpolator,
     localPlayerId: string,
-    localAimAngle: number,
     nowMs: number,
     dtSec: number
   ): void {
@@ -456,20 +462,17 @@ export class CutawayRenderer {
       const local = snap.players.find((p) => p.id === localPlayerId) ?? snap.players[0];
       if (local) {
         const lp = interpolator.getInterpolatedPlayerPos(local, localPlayerId);
-        const leadDist = viewportH < 480 ? 58 : 84;
-        const tx = Math.cos(localAimAngle) * leadDist;
-        const ty = Math.sin(localAimAngle) * leadDist;
-        const k = 1 - Math.exp(-6 * dtSec);
-        this.leadX += (tx - this.leadX) * k;
-        this.leadY += (ty - this.leadY) * k;
+        const k = 1 - Math.exp(-8 * dtSec);
+        this.leadX += (this.targetLeadX - this.leadX) * k;
+        this.leadY += (this.targetLeadY - this.leadY) * k;
         this.camX = lp.x + this.leadX;
         this.camY = lp.y + this.leadY;
       }
     }
-    const halfW = (viewportW * 0.5) / this.zoom;
-    const halfH = (viewportH * 0.5) / this.zoom;
-    this.camX = Math.max(halfW * 0.4, Math.min(this.map.width - halfW * 0.4, this.camX));
-    this.camY = Math.max(halfH * 0.4, Math.min(this.map.height - halfH * 0.4, this.camY));
+    const halfW = Math.min(this.map.width / 2, viewportW / (2 * this.zoom));
+    const halfH = Math.min(this.map.height / 2, viewportH / (2 * this.zoom));
+    this.camX = Math.max(halfW, Math.min(this.map.width - halfW, this.camX));
+    this.camY = Math.max(halfH, Math.min(this.map.height - halfH, this.camY));
     // Snap the world origin to whole device pixels to avoid sub-pixel shimmer on static tiles.
     const d = this.dpr;
     this.offX = Math.round((viewportW * 0.5 - this.camX * this.zoom) * d) / d;
@@ -491,6 +494,12 @@ export class CutawayRenderer {
   /** Unshaken world→CSS-pixel transform of the current frame (debug / tests). */
   worldToScreenPublic(wx: number, wy: number): { x: number; y: number } {
     return this.worldToScreen(wx, wy);
+  }
+
+  /** Match the world paint transform, including the current combat shake. */
+  projectInteractTarget(wx: number, wy: number): { x: number; y: number } {
+    const pos = this.worldToScreen(wx, wy);
+    return { x: pos.x + this.shakeX, y: pos.y + this.shakeY };
   }
 
   private worldToScreen(
@@ -579,7 +588,7 @@ export class CutawayRenderer {
     }
 
     this.localPlayerId = localPlayerId;
-    this.updateCamera(viewportW, viewportH, snap, interpolator, localPlayerId, localAimAngle, nowMs, dtSec);
+    this.updateCamera(viewportW, viewportH, snap, interpolator, localPlayerId, nowMs, dtSec);
     const alpha = interpolator.getRenderAlpha(nowMs);
     this.actors.update(dtSec);
     this.decals.update(dtSec);
@@ -1743,9 +1752,9 @@ export class CutawayRenderer {
     nowMs: number
   ): void {
     const isDesktop = viewportW >= 960 && viewportH >= 600;
-    const padX = isDesktop ? 34 : 28;
-    const padTop = isDesktop ? 76 : viewportH < 480 ? 52 : 64;
-    const padBottom = isDesktop ? 92 : viewportH < 480 ? 64 : 76;
+    const padX = isDesktop ? 25 : 22;
+    const padTop = isDesktop ? 66 : viewportH < 480 ? 47 : 56;
+    const padBottom = isDesktop ? 82 : viewportH < 480 ? 58 : 66;
     const cx = viewportW * 0.5;
     const cy = viewportH * 0.5;
     const rx = Math.max(40, viewportW * 0.5 - padX);
