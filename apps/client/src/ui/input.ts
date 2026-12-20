@@ -4,6 +4,7 @@ export interface TouchInputState {
   moveX: number;
   moveY: number;
   aimActive: boolean;
+  hasManualAim: boolean;
   aimAngle: number;
   autoFire: boolean;
   interact: boolean;
@@ -16,6 +17,9 @@ export interface TouchInputState {
 /**
  * Unified Desktop (WASD + Mouse) & Mobile Touch input collector producing
  * fixed-sequence PlayerInput frames for NetTransport.
+ *
+ * Strictly separates real mouse pointers (`pointerType === 'mouse'`) from touch/pen pointers
+ * so Android synthetic mouse events never hijack `aimAngle` or snap the camera to bottom-left.
  */
 export class InputManager {
   private keys = new Set<string>();
@@ -24,6 +28,7 @@ export class InputManager {
   private mouseScreenX = 0;
   private mouseScreenY = 0;
   private hasMouseAim = false;
+  private lastInputMode: 'mouse' | 'touch' = 'mouse';
   private seq = 1;
   private lastAimAngle = -Math.PI / 2;
   private pendingReadyToggle = false;
@@ -33,6 +38,7 @@ export class InputManager {
     moveX: 0,
     moveY: 0,
     aimActive: false,
+    hasManualAim: false,
     aimAngle: -Math.PI / 2,
     autoFire: false,
     interact: false,
@@ -47,9 +53,9 @@ export class InputManager {
   private boundKeyDown: (e: KeyboardEvent) => void;
   private boundKeyUp: (e: KeyboardEvent) => void;
   private boundBlur: () => void;
-  private boundMouseMove: (e: MouseEvent) => void;
-  private boundMouseDown: (e: MouseEvent) => void;
-  private boundMouseUp: (e: MouseEvent) => void;
+  private boundPointerMove: (e: PointerEvent) => void;
+  private boundPointerDown: (e: PointerEvent) => void;
+  private boundPointerUp: (e: PointerEvent) => void;
   private boundContextMenu: (e: MouseEvent) => void;
   private boundWheel: (e: WheelEvent) => void;
 
@@ -83,16 +89,26 @@ export class InputManager {
       this.rightMouseDown = false;
     };
 
-    this.boundMouseMove = (e) => {
+    this.boundPointerMove = (e) => {
+      if (e.pointerType !== 'mouse') {
+        this.enterTouchMode();
+        return;
+      }
+      this.lastInputMode = 'mouse';
       const rect = this.canvas.getBoundingClientRect();
       this.mouseScreenX = e.clientX - rect.left;
       this.mouseScreenY = e.clientY - rect.top;
       this.hasMouseAim = true;
     };
 
-    this.boundMouseDown = (e) => {
+    this.boundPointerDown = (e) => {
+      if (e.pointerType !== 'mouse') {
+        this.enterTouchMode();
+        return;
+      }
       if (this.isUiControl(e.target)) return;
       this.onUserGesture();
+      this.lastInputMode = 'mouse';
       const rect = this.canvas.getBoundingClientRect();
       this.mouseScreenX = e.clientX - rect.left;
       this.mouseScreenY = e.clientY - rect.top;
@@ -101,7 +117,8 @@ export class InputManager {
       if (e.button === 2) this.rightMouseDown = true;
     };
 
-    this.boundMouseUp = (e) => {
+    this.boundPointerUp = (e) => {
+      if (e.pointerType !== 'mouse') return;
       if (e.button === 0) this.mouseDown = false;
       if (e.button === 2) this.rightMouseDown = false;
     };
@@ -117,11 +134,35 @@ export class InputManager {
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('blur', this.boundBlur);
-    window.addEventListener('mousemove', this.boundMouseMove);
-    window.addEventListener('mousedown', this.boundMouseDown);
-    window.addEventListener('mouseup', this.boundMouseUp);
+    window.addEventListener('pointermove', this.boundPointerMove);
+    window.addEventListener('pointerdown', this.boundPointerDown);
+    window.addEventListener('pointerup', this.boundPointerUp);
     canvas.addEventListener('contextmenu', this.boundContextMenu);
     canvas.addEventListener('wheel', this.boundWheel, { passive: true });
+  }
+
+  private enterTouchMode(): void {
+    this.lastInputMode = 'touch';
+    this.hasMouseAim = false;
+    this.mouseDown = false;
+    this.rightMouseDown = false;
+  }
+
+  resetForMatch(): void {
+    this.touch.moveX = 0;
+    this.touch.moveY = 0;
+    this.touch.aimActive = false;
+    this.touch.hasManualAim = false;
+    this.touch.autoFire = false;
+    this.touch.interact = false;
+    this.touch.dash = false;
+    this.touch.reload = false;
+    this.touch.swap = false;
+    this.touch.useUtility = false;
+    this.mouseDown = false;
+    this.rightMouseDown = false;
+    this.lastAimAngle = -Math.PI / 2;
+    this.touch.aimAngle = -Math.PI / 2;
   }
 
   triggerReadyToggle(): void {
@@ -134,10 +175,28 @@ export class InputManager {
     playerWorldY: number,
     screenToWorld: (sx: number, sy: number) => { x: number; y: number }
   ): number {
+    // 1. Active right-stick touch aim always wins
     if (this.touch.aimActive) {
       this.lastAimAngle = this.touch.aimAngle;
       return this.lastAimAngle;
     }
+
+    // 2. Touch mode: hold last manual right-stick direction indefinitely;
+    //    only gently follow left-stick movement if right stick has never been used yet.
+    if (this.lastInputMode === 'touch') {
+      if (this.touch.hasManualAim) {
+        this.lastAimAngle = this.touch.aimAngle;
+        return this.lastAimAngle;
+      }
+      const mv = Math.hypot(this.touch.moveX, this.touch.moveY);
+      if (mv > 0.2) {
+        this.lastAimAngle = Math.atan2(this.touch.moveY, this.touch.moveX);
+        this.touch.aimAngle = this.lastAimAngle;
+      }
+      return this.lastAimAngle;
+    }
+
+    // 3. Desktop mouse aim (strictly from real mouse pointer events)
     if (this.hasMouseAim) {
       const world = screenToWorld(this.mouseScreenX, this.mouseScreenY);
       const dx = world.x - playerWorldX;
@@ -153,7 +212,7 @@ export class InputManager {
     return {
       x: this.mouseScreenX,
       y: this.mouseScreenY,
-      active: this.hasMouseAim && !this.touch.aimActive,
+      active: this.hasMouseAim && this.lastInputMode === 'mouse' && !this.touch.aimActive,
     };
   }
 
@@ -187,7 +246,6 @@ export class InputManager {
       this.touch.swap ||
       this.pendingSwapPulse;
 
-    // F triggers Early-Ready during Prep (and Utility during Wave); RMB / 3 / C always use Utility
     const isPrep = phase === 'prep';
     inp.ready =
       (isPrep && this.keys.has('KeyF')) ||
@@ -210,9 +268,9 @@ export class InputManager {
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('blur', this.boundBlur);
-    window.removeEventListener('mousemove', this.boundMouseMove);
-    window.removeEventListener('mousedown', this.boundMouseDown);
-    window.removeEventListener('mouseup', this.boundMouseUp);
+    window.removeEventListener('pointermove', this.boundPointerMove);
+    window.removeEventListener('pointerdown', this.boundPointerDown);
+    window.removeEventListener('pointerup', this.boundPointerUp);
     this.canvas.removeEventListener('contextmenu', this.boundContextMenu);
     this.canvas.removeEventListener('wheel', this.boundWheel);
   }

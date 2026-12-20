@@ -1,5 +1,29 @@
 # CHOKEPOINT — Implementation Progress
 
+## Android Aim Lock, Survival-Horror HUD & Deeper Darkwood Exterior (`feat/mobile-aim-horror-darkwood`)
+
+### Android Touch Aim & Camera Lock (`apps/client/src/ui/input.ts`, `touch.ts`, `main.ts`)
+- **Strict Pointer Separation:** Replaced `mousemove`/`mousedown`/`mouseup` listeners with `pointermove`/`pointerdown`/`pointerup` strictly gated on `e.pointerType === 'mouse'`. Any touch/pen pointer calls `enterTouchMode()`, clearing stale mouse coordinates so Android taps on `PLAY SOLO`, the left movement stick, `DASH`, `USE`, or HUD pills can never hijack `aimAngle` or snap the camera toward the bottom-left.
+- **Persistent Touch Aim & Safe Capture:** Releasing the right aim stick holds the last manual `aimAngle` (`touch.hasManualAim`) indefinitely (and gently faces the movement vector only before the first right-stick aim of a match, reset via `resetForMatch()`). Guarded `setPointerCapture` against synthetic/canceled pointers and enabled the touch layer on narrow viewports (`<= 900px` wide or `<= 520px` tall).
+- **Narrow & Portrait Layout Fit:** Added `@media (max-width: 640px)` rules so `ROOM CODE` / `Password` lobby inputs and top HUD pills (`PREP`, `READY`, `SFX`, `FX`, `EXIT`) wrap/compact cleanly without clipping on `390×844` portrait as well as `844×390` landscape.
+
+### Survival-Horror HUD & Lobby Overhaul (`apps/client/src/style.css`, `apps/client/src/ui/hud.ts`)
+- **Darkwood Horror Theme:** Replaced bright tactical amber/blue UI accents with weathered charcoal/soot panels (`#101210` / `#171916`), aged bone/ash typography (`#d8d2c5`), muted olive-rust borders (`#3a3830`), dried crimson danger/wave/boss accents (`#9b2c2c` / `#c53030`), muted tungsten prep cues (`#b8893a`), sharp distressed borders, and a lightweight inline SVG `fractalNoise` grunge overlay (zero external requests).
+- **Atmospheric Vignette & Distressed Touch Pads:** Added a permanent non-blocking `.screen-vignette` overlay that deepens and pulses crimson when the local player is below 35% HP or Downed, plus cohesive weathered lobby buttons and high-contrast dark horror mobile `USE` / `DASH` / `RELOAD` pads.
+
+### Deeper Darkwood World Atmosphere (`apps/client/src/render/map-chunks.ts`, `canvas-renderer.ts`)
+- **Organic Forest-Mud & Perimeter Decay:** Replaced geometric grass circles with irregular 7-point forest-mud/moss patches (`#1e241a`–`#282e22`), rutted tire tracks, matted grass tufts, crooked dry twigs, dead leaves, and stones, plus non-colliding gnarled pine/thorn canopies and twisted dead trees around outer map margins (preserving all lane/doorway/cover invariants).
+- **Moodier Overcast Prep Gloom & Deep Night Siege:** Deepened Prep gloom to `~0.30` with a cool desaturated fog tint while keeping soft player halos and warm compound interior lamps glowing softly; Wave Siege transitions smoothly into deep night (`~0.68` Waves 1–3, `~0.80` Wave 4+ & Boss waves) with crisp manual-aim flashlight cones.
+
+### Verification Results (`feat/mobile-aim-horror-darkwood`)
+- `npm run typecheck`: **PASS** (`packages/engine`, `apps/client`, `apps/worker`)
+- `npm test` (Vitest `--reporter=dot`): **19 / 19 passed** (`engine.test.ts` 14 + `movement.test.ts` 5)
+- `npm run build`: **PASS** (`apps/client/dist/`: **25 files**, **420 KB** on disk including 19 Riley Gombart sprite strips; JS `193.70 kB` / `59.99 kB` gzip, CSS `16.77 kB` / `4.13 kB` gzip)
+- Purity & Renderer Audits: **`ENGINE_PURE_OK`** and **`RENDERER_CLEAN_OK`**
+- `npm run test:e2e` (Playwright Chrome): **3 / 3 passed** (`1280×720` Precinct, `844×390` Safehouse, and mobile touch-aim lock + `390×844` portrait lobby zero-overflow — zero 404s, zero `console.error`, zero `pageerror`, zero overflow)
+
+---
+
 ## Darkwood Art Direction, Gritty Props, Night-Siege Lighting & Desktop HUD Overhaul (`feat/darkwood-art-hud-overhaul`)
 
 ### Darkwood Weathered World & Props (`apps/client/src/render/map-chunks.ts`, `canvas-renderer.ts`)

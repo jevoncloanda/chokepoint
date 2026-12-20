@@ -1341,8 +1341,8 @@ export class CutawayRenderer {
 
   /**
    * Darkwood Day-Prep vs. Night-Siege Lighting (single-pass low-res offscreen buffer, zero blur):
-   * - Prep: overcast dusk edge vignette (~0.14-0.18) so outer scouting stays clear.
-   * - Wave Siege: smoothly transitions into deep night (~0.58 W1-3, ~0.76 W4+ / Boss).
+   * - Prep: moody overcast gloom (~0.30 cool desaturated fog with soft player halo & warm indoor lamps).
+   * - Wave Siege: smoothly transitions into deep night (~0.68 W1-3, ~0.80 W4+ / Boss).
    * - Punches player manual-aim flashlight cones (~390 reach, 55 deg) + personal halos (~112),
    *   3 warm tungsten compound ceiling lamps (with damage/boss flicker), muzzle flashes & blasts.
    */
@@ -1364,28 +1364,17 @@ export class CutawayRenderer {
 
     const targetDarkness =
       snap.phase === 'prep'
-        ? 0.0
+        ? 0.3
         : hasBoss || snap.wave >= 4
-          ? 0.76
-          : 0.58;
+          ? 0.8
+          : 0.68;
 
-    const blend = 1 - Math.exp(-2.4 * dtSec);
-    this.currentDarkness += (targetDarkness - this.currentDarkness) * blend;
-
-    // 1. Overcast dusk / late-afternoon atmospheric edge vignette (always active in Prep, subtle in Wave)
-    if (this.currentDarkness < 0.28) {
-      const vigStrength = 0.16 * (1 - this.currentDarkness / 0.28);
-      const cx = viewportW * 0.5;
-      const cy = viewportH * 0.5;
-      const outerR = Math.hypot(cx, cy);
-      const vig = ctx.createRadialGradient(cx, cy, outerR * 0.42, cx, cy, outerR);
-      vig.addColorStop(0, 'rgba(12, 16, 22, 0)');
-      vig.addColorStop(1, `rgba(10, 14, 18, ${vigStrength.toFixed(3)})`);
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, viewportW, viewportH);
+    if (this.currentDarkness === 0) {
+      this.currentDarkness = targetDarkness;
+    } else {
+      const blend = 1 - Math.exp(-2.2 * dtSec);
+      this.currentDarkness += (targetDarkness - this.currentDarkness) * blend;
     }
-
-    if (this.currentDarkness < 0.02) return;
 
     const scale = 0.32;
     const lw = Math.max(64, Math.round(viewportW * scale));
@@ -1397,7 +1386,11 @@ export class CutawayRenderer {
 
     lctx.globalCompositeOperation = 'source-over';
     lctx.clearRect(0, 0, lw, lh);
-    lctx.fillStyle = `rgba(7, 10, 16, ${this.currentDarkness.toFixed(3)})`;
+    // Cool desaturated forest-fog gloom in Prep, deepening into cold survival night in Waves
+    const isPrepTint = this.currentDarkness < 0.42;
+    lctx.fillStyle = isPrepTint
+      ? `rgba(14, 19, 18, ${this.currentDarkness.toFixed(3)})`
+      : `rgba(6, 9, 13, ${this.currentDarkness.toFixed(3)})`;
     lctx.fillRect(0, 0, lw, lh);
 
     lctx.globalCompositeOperation = 'destination-out';

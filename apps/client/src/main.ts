@@ -265,6 +265,7 @@ class ChokepointApp {
     this.transport?.disconnect();
     this.transport = null;
     this.inMatch = false;
+    this.input.resetForMatch();
     this.interpolator.reset();
     this.hud.hide();
     this.touch.setVisible(false);

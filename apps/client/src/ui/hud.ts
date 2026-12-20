@@ -49,6 +49,7 @@ export class HudView {
   private endOverlayEl: HTMLElement;
   private endTitleEl: HTMLElement;
   private endStatsEl: HTMLElement;
+  private vignetteEl: HTMLElement;
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.el = document.createElement('div');
@@ -57,6 +58,7 @@ export class HudView {
     this.el.hidden = true;
 
     this.el.innerHTML = `
+      <div class="screen-vignette" data-testid="screen-vignette" aria-hidden="true"></div>
       <div class="hud-top">
         <div class="squad-strip" data-testid="squad-strip"></div>
         <div class="phase-group">
@@ -97,6 +99,7 @@ export class HudView {
 
     root.appendChild(this.el);
 
+    this.vignetteEl = this.el.querySelector('[data-testid="screen-vignette"]') as HTMLElement;
     this.squadStrip = this.el.querySelector('[data-testid="squad-strip"]') as HTMLElement;
     this.phasePill = this.el.querySelector('[data-testid="phase-pill"]') as HTMLElement;
     this.readyBtn = this.el.querySelector('[data-testid="btn-ready"]') as HTMLButtonElement;
@@ -239,6 +242,14 @@ export class HudView {
     } else {
       this.bossBarWrap.hidden = true;
     }
+
+    // 4b. Atmospheric low-HP / downed crimson vignette pulse
+    const lowHp = Boolean(
+      localPlayer &&
+        (localPlayer.status === 'downed' ||
+          (localPlayer.status === 'alive' && localPlayer.hp / localPlayer.maxHp < 0.35))
+    );
+    this.vignetteEl.classList.toggle('is-low-hp', lowHp);
 
     // 5. Bottom-left 4-slot loadout + resources
     if (localPlayer) {

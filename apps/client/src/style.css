@@ -1,14 +1,19 @@
 :root {
-  --bg-dark: #13181e;
-  --panel: #1b222a;
-  --panel-border: #33404f;
-  --amber: #f59e0b;
-  --amber-bright: #fbbf24;
-  --text: #eef2f6;
-  --muted: #94a3b8;
-  --danger: #ef4444;
-  --ok: #22c55e;
-  --stim: #38bdf8;
+  --bg-dark: #0d0f0d;
+  --soot: #101210;
+  --panel: #171916;
+  --panel-elev: #1d201c;
+  --panel-border: #3a3830;
+  --panel-border-hi: #545044;
+  --bone: #d8d2c5;
+  --ash: #908b7e;
+  --crimson: #9b2c2c;
+  --crimson-bright: #c53030;
+  --tungsten: #b8893a;
+  --tungsten-bright: #cfa04e;
+  --ok: #4d7c4f;
+  --stim: #6b9cb0;
+  --grunge: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='96' height='96' filter='url(%23n)' opacity='0.06'/%3E%3C/svg%3E");
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -29,8 +34,8 @@ body,
   padding: 0;
   overflow: hidden;
   background: var(--bg-dark);
-  color: var(--text);
-  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  color: var(--bone);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
   user-select: none;
   touch-action: none;
 }
@@ -50,7 +55,42 @@ body,
   display: none !important;
 }
 
-/* ===== LOBBY SCREEN ===== */
+/* ===== ATMOSPHERIC SURVIVAL-HORROR SCREEN VIGNETTE ===== */
+.screen-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    rgba(0, 0, 0, 0) 56%,
+    rgba(6, 7, 6, 0.36) 84%,
+    rgba(3, 4, 3, 0.68) 100%
+  );
+  transition: opacity 0.25s ease;
+  z-index: 1;
+}
+
+.screen-vignette.is-low-hp {
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    rgba(0, 0, 0, 0) 42%,
+    rgba(110, 18, 18, 0.34) 76%,
+    rgba(72, 10, 10, 0.78) 100%
+  );
+  animation: bloodPulse 1.35s ease-in-out infinite;
+}
+
+@keyframes bloodPulse {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ===== LOBBY SCREEN (DARKWOOD SURVIVAL HORROR) ===== */
 .lobby-screen {
   position: fixed;
   inset: 0;
@@ -59,7 +99,9 @@ body,
   justify-content: center;
   padding: calc(10px + var(--safe-t)) calc(14px + var(--safe-r)) calc(10px + var(--safe-b))
     calc(14px + var(--safe-l));
-  background: radial-gradient(circle at 50% 25%, rgba(35, 45, 58, 0.92), rgba(15, 20, 26, 0.98));
+  background:
+    var(--grunge),
+    radial-gradient(circle at 50% 22%, rgba(36, 26, 22, 0.88), rgba(9, 10, 9, 0.99));
   z-index: 30;
 }
 
@@ -69,11 +111,12 @@ body,
   display: flex;
   flex-direction: column;
   gap: 12px;
-  background: rgba(24, 31, 39, 0.95);
+  background: var(--grunge), rgba(16, 18, 16, 0.96);
   border: 1px solid var(--panel-border);
-  border-top: 3px solid var(--amber);
-  border-radius: 10px;
+  border-top: 3px solid var(--crimson);
+  border-radius: 3px;
   padding: 16px 18px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.65), 0 14px 36px rgba(0, 0, 0, 0.75);
 }
 
 .lobby-header {
@@ -88,15 +131,19 @@ body,
   display: inline-block;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.14em;
-  color: var(--amber-bright);
+  letter-spacing: 0.2em;
+  color: var(--tungsten);
+  text-transform: uppercase;
 }
 
 .brand h1 {
-  margin: 2px 0 0;
-  font-size: 26px;
-  letter-spacing: 0.12em;
+  margin: 3px 0 0;
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 0.22em;
   line-height: 1;
+  color: var(--bone);
+  text-shadow: 0 2px 0 #070807, 0 0 14px rgba(155, 44, 44, 0.35);
 }
 
 .mission-selectors {
@@ -108,9 +155,9 @@ body,
 
 .seg-group {
   display: inline-flex;
-  background: #10151b;
+  background: var(--soot);
   border: 1px solid var(--panel-border);
-  border-radius: 6px;
+  border-radius: 2px;
   padding: 2px;
   gap: 2px;
 }
@@ -118,29 +165,31 @@ body,
 .seg-btn {
   border: none;
   background: transparent;
-  color: var(--muted);
+  color: var(--ash);
+  font-family: inherit;
   font-size: 10px;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
   padding: 6px 9px;
-  border-radius: 4px;
+  border-radius: 2px;
   cursor: pointer;
 }
 
 .seg-btn.is-active {
-  background: var(--amber);
-  color: #11161c;
+  background: var(--crimson);
+  color: var(--bone);
 }
 
 .checkpoint-banner {
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.55);
-  color: var(--amber-bright);
-  border-radius: 6px;
+  background: rgba(155, 44, 44, 0.16);
+  border: 1px solid rgba(155, 44, 44, 0.55);
+  border-left: 3px solid var(--crimson-bright);
+  color: var(--bone);
+  border-radius: 2px;
   padding: 6px 10px;
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
 }
 
 .callsign-wrap {
@@ -151,26 +200,33 @@ body,
 
 .callsign-wrap label {
   font-size: 10px;
-  letter-spacing: 0.12em;
-  color: var(--muted);
+  letter-spacing: 0.14em;
+  color: var(--ash);
   font-weight: 700;
 }
 
 input[type='text'],
 input[type='password'] {
-  background: #10151b;
+  background: #0c0e0c;
   border: 1px solid var(--panel-border);
-  border-radius: 6px;
-  color: var(--text);
+  border-radius: 2px;
+  color: var(--bone);
+  font-family: inherit;
   padding: 7px 10px;
   font-size: 13px;
   outline: none;
+  width: 100%;
   min-width: 0;
+}
+
+input[type='text']::placeholder,
+input[type='password']::placeholder {
+  color: #6b685e;
 }
 
 input[type='text']:focus,
 input[type='password']:focus {
-  border-color: var(--amber);
+  border-color: var(--crimson-bright);
 }
 
 .lobby-grid {
@@ -180,24 +236,27 @@ input[type='password']:focus {
 }
 
 .lobby-card {
-  background: var(--panel);
+  background: var(--grunge), var(--panel);
   border: 1px solid var(--panel-border);
-  border-radius: 8px;
+  border-radius: 2px;
   padding: 13px;
   display: flex;
   flex-direction: column;
   gap: 9px;
+  min-width: 0;
+  box-shadow: inset 0 1px 0 rgba(216, 210, 197, 0.04);
 }
 
 .primary-card {
-  border-color: rgba(245, 158, 11, 0.45);
+  border-color: #4f3a32;
+  border-left: 3px solid var(--crimson);
 }
 
 .card-title {
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.12em;
-  color: var(--amber-bright);
+  letter-spacing: 0.16em;
+  color: var(--tungsten-bright);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -206,25 +265,26 @@ input[type='password']:focus {
 .peer-count-badge {
   font-size: 10px;
   padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(245, 158, 11, 0.18);
-  border: 1px solid rgba(245, 158, 11, 0.5);
-  color: var(--amber-bright);
+  border-radius: 2px;
+  background: rgba(155, 44, 44, 0.22);
+  border: 1px solid rgba(155, 44, 44, 0.6);
+  color: var(--bone);
 }
 
 .card-sub,
 .controls-hint,
 .host-tip {
   margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.35;
+  font-size: 11.5px;
+  color: var(--ash);
+  line-height: 1.38;
 }
 
 .field-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
 }
 
 .btn-row {
@@ -234,18 +294,19 @@ input[type='password']:focus {
 }
 
 .btn {
-  border: 1px solid transparent;
-  border-radius: 6px;
+  border: 1px solid var(--panel-border-hi);
+  border-radius: 2px;
   padding: 8px 13px;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.12em;
   cursor: pointer;
-  color: var(--text);
-  background: #273240;
+  color: var(--bone);
+  background: #222520;
+  text-transform: uppercase;
 }
 
-/* Non-blocking sprite preload indicator (PLAY SOLO / HOST GAME) */
 .btn.is-loading {
   position: relative;
   overflow: hidden;
@@ -258,50 +319,58 @@ input[type='password']:focus {
   bottom: 0;
   height: 3px;
   width: var(--load, 0%);
-  background: rgba(17, 22, 28, 0.55);
+  background: rgba(216, 210, 197, 0.65);
   transition: width 0.15s linear;
 }
 
 .btn-steel.is-loading::after {
-  background: var(--amber);
+  background: var(--tungsten);
 }
 
 .btn-amber {
-  background: var(--amber);
-  color: #11161c;
+  background: var(--crimson);
+  border-color: #c53030;
+  color: #f3ede2;
 }
 
 .btn-amber:hover {
-  background: var(--amber-bright);
+  background: var(--crimson-bright);
 }
 
 .btn-steel {
-  background: #2a3645;
-  border-color: #415165;
+  background: #232621;
+  border-color: var(--panel-border-hi);
+  color: var(--bone);
 }
 
 .btn-steel:hover {
-  background: #354558;
+  background: #2e312a;
+  border-color: var(--tungsten);
 }
 
 .btn-ghost {
-  background: transparent;
+  background: rgba(16, 18, 16, 0.7);
   border-color: var(--panel-border);
-  color: var(--amber-bright);
+  color: var(--tungsten-bright);
+}
+
+.btn-ghost:hover {
+  border-color: var(--tungsten-bright);
 }
 
 .btn-danger {
-  background: #7f1d1d;
-  border-color: #b91c1c;
+  background: #4f1616;
+  border-color: var(--crimson);
+  color: var(--bone);
 }
 
 .lobby-waiting {
   display: flex;
   flex-direction: column;
   gap: 9px;
-  background: var(--panel);
+  background: var(--grunge), var(--panel);
   border: 1px solid var(--panel-border);
-  border-radius: 8px;
+  border-radius: 2px;
   padding: 13px;
 }
 
@@ -321,11 +390,10 @@ input[type='password']:focus {
 }
 
 .room-code-display {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 26px;
   font-weight: 900;
-  letter-spacing: 0.2em;
-  color: var(--amber-bright);
+  letter-spacing: 0.22em;
+  color: var(--bone);
 }
 
 .waiting-config-badges {
@@ -336,12 +404,12 @@ input[type='password']:focus {
 .cfg-pill {
   font-size: 10px;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
   padding: 3px 8px;
-  border-radius: 4px;
-  background: #10151b;
+  border-radius: 2px;
+  background: var(--soot);
   border: 1px solid var(--panel-border);
-  color: var(--text);
+  color: var(--bone);
 }
 
 .waiting-host-config {
@@ -358,7 +426,7 @@ input[type='password']:focus {
 
 .waiting-status {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--ash);
 }
 
 .member-chips {
@@ -371,14 +439,14 @@ input[type='password']:focus {
   font-size: 12px;
   font-weight: 700;
   padding: 4px 10px;
-  border-radius: 999px;
-  background: #273240;
+  border-radius: 2px;
+  background: #20231e;
   border: 1px solid var(--panel-border);
 }
 
 .member-chip.is-host {
-  border-color: var(--amber);
-  color: var(--amber-bright);
+  border-color: var(--tungsten);
+  color: var(--tungsten-bright);
 }
 
 .copy-toast {
@@ -386,18 +454,18 @@ input[type='password']:focus {
   bottom: calc(18px + var(--safe-b));
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(16, 21, 27, 0.96);
-  border: 1px solid var(--amber);
-  color: var(--amber-bright);
+  background: rgba(16, 18, 16, 0.96);
+  border: 1px solid var(--tungsten);
+  color: var(--bone);
   padding: 7px 14px;
-  border-radius: 999px;
+  border-radius: 2px;
   font-size: 12px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   z-index: 55;
 }
 
-/* ===== IN-GAME HUD ===== */
+/* ===== IN-GAME HUD (DARKWOOD SURVIVAL HORROR) ===== */
 .hud-layer {
   position: fixed;
   inset: 0;
@@ -411,9 +479,10 @@ input[type='password']:focus {
   left: calc(10px + var(--safe-l));
   right: calc(10px + var(--safe-r));
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 8px;
+  z-index: 2;
 }
 
 .squad-strip {
@@ -424,11 +493,12 @@ input[type='password']:focus {
 }
 
 .squad-pill {
-  background: rgba(18, 24, 31, 0.86);
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 5px;
+  background: var(--grunge), rgba(16, 18, 16, 0.9);
+  border: 1px solid var(--panel-border);
+  border-left: 2px solid var(--panel-border-hi);
+  border-radius: 2px;
   padding: 3px 6px;
-  min-width: 58px;
+  min-width: 56px;
   max-width: 92px;
   display: flex;
   flex-direction: column;
@@ -436,21 +506,22 @@ input[type='password']:focus {
 }
 
 .squad-pill.is-local {
-  border-color: var(--amber);
+  border-left-color: var(--tungsten);
 }
 
 .squad-pill.is-downed {
-  border-color: var(--danger);
-  background: rgba(127, 29, 29, 0.78);
+  border-color: var(--crimson-bright);
+  background: rgba(78, 18, 18, 0.88);
 }
 
 .squad-pill.is-dead {
-  opacity: 0.45;
+  opacity: 0.4;
 }
 
 .sq-name {
   font-size: 10px;
   font-weight: 700;
+  color: var(--bone);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -459,8 +530,8 @@ input[type='password']:focus {
 .sq-bar {
   display: block;
   height: 4px;
-  background: rgba(15, 23, 42, 0.85);
-  border-radius: 2px;
+  background: #0a0b0a;
+  border-radius: 1px;
   overflow: hidden;
 }
 
@@ -475,24 +546,25 @@ input[type='password']:focus {
   align-items: center;
   gap: 6px;
   justify-self: center;
+  min-width: 0;
 }
 
 .phase-pill {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.12em;
   padding: 5px 11px;
-  border-radius: 999px;
-  background: rgba(18, 24, 31, 0.9);
-  border: 1px solid var(--amber);
-  color: var(--amber-bright);
+  border-radius: 2px;
+  background: var(--grunge), rgba(16, 18, 16, 0.94);
+  border: 1px solid var(--tungsten);
+  color: var(--tungsten-bright);
   white-space: nowrap;
 }
 
 .phase-pill.is-wave {
-  border-color: var(--danger);
-  color: #fca5a5;
+  border-color: var(--crimson-bright);
+  color: #e6a8a8;
+  background: var(--grunge), rgba(32, 14, 14, 0.94);
 }
 
 .hud-right-tools {
@@ -502,9 +574,9 @@ input[type='password']:focus {
   justify-content: flex-end;
   gap: 5px;
   pointer-events: auto;
+  min-width: 0;
 }
 
-/* FX options popover (screen shake / tension pulse); absolutely positioned, never reflows the bar */
 .fx-panel {
   position: absolute;
   top: calc(100% + 6px);
@@ -513,8 +585,8 @@ input[type='password']:focus {
   flex-direction: column;
   gap: 4px;
   padding: 5px;
-  border-radius: 6px;
-  background: rgba(14, 19, 25, 0.94);
+  border-radius: 2px;
+  background: var(--grunge), rgba(16, 18, 16, 0.96);
   border: 1px solid var(--panel-border);
   z-index: 5;
 }
@@ -524,71 +596,76 @@ input[type='password']:focus {
 }
 
 .room-badge {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   font-weight: 800;
   padding: 4px 8px;
-  border-radius: 5px;
-  background: rgba(18, 24, 31, 0.88);
+  border-radius: 2px;
+  background: rgba(16, 18, 16, 0.9);
   border: 1px solid var(--panel-border);
-  color: var(--amber-bright);
+  color: var(--ash);
   white-space: nowrap;
 }
 
 .hud-btn {
   pointer-events: auto;
-  background: rgba(18, 24, 31, 0.88);
+  background: rgba(16, 18, 16, 0.92);
   border: 1px solid var(--panel-border);
-  color: var(--text);
-  border-radius: 5px;
+  color: var(--bone);
+  border-radius: 2px;
   padding: 5px 8px;
+  font-family: inherit;
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   cursor: pointer;
   white-space: nowrap;
 }
 
+.hud-btn:hover {
+  border-color: var(--panel-border-hi);
+}
+
 .ready-btn {
-  border-color: var(--amber);
-  color: var(--amber-bright);
+  border-color: var(--tungsten);
+  color: var(--tungsten-bright);
 }
 
 .ready-btn.is-active {
-  background: var(--amber);
-  color: #11161c;
+  background: var(--crimson);
+  border-color: var(--crimson-bright);
+  color: var(--bone);
 }
 
-/* Upper-band Boss HP Bar (below top bar, never blocking center combat) */
+/* Upper-band Boss HP Bar */
 .boss-bar-wrap {
   position: absolute;
   top: calc(44px + var(--safe-t));
   left: 50%;
   transform: translateX(-50%);
   width: min(360px, 52vw);
-  background: rgba(18, 22, 28, 0.88);
-  border: 1px solid rgba(239, 68, 68, 0.72);
-  border-radius: 6px;
+  background: var(--grunge), rgba(18, 14, 14, 0.94);
+  border: 1px solid var(--crimson-bright);
+  border-radius: 2px;
   padding: 5px 9px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  z-index: 2;
 }
 
 .boss-bar-header {
   display: flex;
   justify-content: space-between;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 10px;
   font-weight: 900;
-  letter-spacing: 0.1em;
-  color: #fca5a5;
+  letter-spacing: 0.14em;
+  color: #e6a8a8;
 }
 
 .boss-bar-track {
   height: 7px;
-  background: rgba(15, 23, 42, 0.9);
-  border-radius: 4px;
+  background: #0a0909;
+  border-radius: 1px;
   overflow: hidden;
 }
 
@@ -596,7 +673,7 @@ input[type='password']:focus {
   display: block;
   height: 100%;
   width: 100%;
-  background: linear-gradient(90deg, #b91c1c, #f59e0b);
+  background: linear-gradient(90deg, #741c1c, #c53030);
 }
 
 .interact-prompt {
@@ -607,18 +684,21 @@ input[type='password']:focus {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: rgba(18, 24, 31, 0.92);
-  border: 1px solid var(--amber);
-  border-radius: 8px;
+  background: var(--grunge), rgba(16, 18, 16, 0.95);
+  border: 1px solid var(--tungsten);
+  border-radius: 2px;
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--bone);
   white-space: nowrap;
+  z-index: 2;
 }
 
 .interact-prompt.cant-afford {
-  border-color: var(--danger);
-  color: #fca5a5;
+  border-color: var(--crimson-bright);
+  color: #e6a8a8;
 }
 
 .prompt-key {
@@ -627,9 +707,9 @@ input[type='password']:focus {
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 4px;
-  background: var(--amber);
-  color: #11161c;
+  border-radius: 2px;
+  background: var(--tungsten);
+  color: #101210;
   font-size: 11px;
   font-weight: 900;
 }
@@ -637,15 +717,15 @@ input[type='password']:focus {
 .prompt-prog {
   width: 54px;
   height: 6px;
-  background: #334155;
-  border-radius: 3px;
+  background: #242622;
+  border-radius: 1px;
   overflow: hidden;
 }
 
 .prompt-prog i {
   display: block;
   height: 100%;
-  background: var(--amber-bright);
+  background: var(--tungsten-bright);
 }
 
 .loadout-bar {
@@ -656,12 +736,13 @@ input[type='password']:focus {
   flex-wrap: wrap;
   gap: 6px;
   max-width: 62vw;
+  z-index: 2;
 }
 
 .slot-chip {
-  background: rgba(18, 24, 31, 0.88);
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  border-radius: 6px;
+  background: var(--grunge), rgba(16, 18, 16, 0.92);
+  border: 1px solid var(--panel-border);
+  border-radius: 2px;
   padding: 5px 9px;
   display: flex;
   flex-direction: column;
@@ -669,8 +750,9 @@ input[type='password']:focus {
 }
 
 .slot-chip.active {
-  border-color: var(--amber);
-  background: rgba(34, 42, 52, 0.95);
+  border-color: var(--tungsten);
+  border-bottom: 2px solid var(--crimson-bright);
+  background: var(--grunge), rgba(26, 28, 24, 0.96);
 }
 
 .slot-chip.stim-active,
@@ -685,25 +767,24 @@ input[type='password']:focus {
 .slot-key {
   font-size: 9px;
   font-weight: 800;
-  letter-spacing: 0.1em;
-  color: var(--muted);
+  letter-spacing: 0.12em;
+  color: var(--ash);
 }
 
 .slot-val {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   font-weight: 800;
-  color: var(--text);
+  color: var(--bone);
 }
 
 .slot-val small {
-  color: var(--amber-bright);
+  color: var(--tungsten-bright);
   font-size: 11px;
 }
 
 .reload-chip {
-  border-color: var(--amber-bright);
-  color: var(--amber-bright);
+  border-color: var(--tungsten);
+  color: var(--tungsten-bright);
   justify-content: center;
   font-size: 11px;
   font-weight: 800;
@@ -712,7 +793,7 @@ input[type='password']:focus {
 .gameover-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(10, 14, 19, 0.82);
+  background: rgba(8, 9, 8, 0.88);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -721,9 +802,9 @@ input[type='password']:focus {
 }
 
 .gameover-card {
-  background: var(--panel);
-  border: 1px solid var(--danger);
-  border-radius: 10px;
+  background: var(--grunge), var(--panel);
+  border: 1px solid var(--crimson-bright);
+  border-radius: 2px;
   padding: 22px 28px;
   text-align: center;
   display: flex;
@@ -732,20 +813,20 @@ input[type='password']:focus {
 }
 
 .gameover-overlay.is-victory .gameover-card {
-  border-color: var(--amber);
+  border-color: var(--tungsten);
 }
 
 .gameover-card h2 {
   margin: 0;
-  color: #fca5a5;
-  letter-spacing: 0.1em;
+  color: #e6a8a8;
+  letter-spacing: 0.16em;
 }
 
 .gameover-overlay.is-victory .gameover-card h2 {
-  color: var(--amber-bright);
+  color: var(--tungsten-bright);
 }
 
-/* ===== MOBILE TOUCH LAYER ===== */
+/* ===== MOBILE TOUCH LAYER (DISTRESSED HORROR PADS) ===== */
 .touch-layer {
   position: fixed;
   inset: 0;
@@ -777,14 +858,14 @@ input[type='password']:focus {
   margin-left: -54px;
   margin-top: -54px;
   border-radius: 50%;
-  border: 2px solid rgba(226, 232, 240, 0.4);
-  background: rgba(15, 23, 42, 0.35);
+  border: 2px solid rgba(216, 210, 197, 0.32);
+  background: rgba(16, 18, 16, 0.45);
   pointer-events: none;
 }
 
 .aim-stick-base.is-firing {
-  border-color: var(--amber-bright);
-  background: rgba(245, 158, 11, 0.22);
+  border-color: var(--crimson-bright);
+  background: rgba(155, 44, 44, 0.28);
 }
 
 .stick-knob {
@@ -794,7 +875,8 @@ input[type='password']:focus {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: rgba(248, 250, 252, 0.72);
+  background: rgba(216, 210, 197, 0.65);
+  border: 1px solid rgba(16, 18, 16, 0.8);
   transform: translate(-50%, -50%);
 }
 
@@ -816,14 +898,15 @@ input[type='password']:focus {
 }
 
 .touch-chip {
-  background: rgba(18, 24, 31, 0.86);
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  color: var(--text);
-  border-radius: 999px;
+  background: rgba(16, 18, 16, 0.9);
+  border: 1px solid var(--panel-border-hi);
+  color: var(--bone);
+  border-radius: 2px;
   padding: 6px 10px;
+  font-family: inherit;
   font-size: 10px;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
 }
 
 .touch-main-row {
@@ -837,12 +920,13 @@ input[type='password']:focus {
   width: 64px;
   height: 64px;
   border-radius: 50%;
-  border: 2px solid rgba(148, 163, 184, 0.55);
-  background: rgba(18, 24, 31, 0.84);
-  color: var(--text);
+  border: 2px solid var(--panel-border-hi);
+  background: rgba(16, 18, 16, 0.88);
+  color: var(--bone);
+  font-family: inherit;
   font-size: 11px;
   font-weight: 900;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -852,25 +936,27 @@ input[type='password']:focus {
 .use-pad {
   width: 74px;
   height: 74px;
-  border-color: var(--amber);
-  color: var(--amber-bright);
+  border-color: var(--tungsten);
+  color: var(--tungsten-bright);
 }
 
 .use-pad.has-prompt {
-  background: rgba(245, 158, 11, 0.28);
+  border-color: var(--crimson-bright);
+  background: rgba(155, 44, 44, 0.34);
+  color: var(--bone);
 }
 
 .touch-pad.pressed,
 .touch-chip.pressed {
   transform: scale(0.94);
-  background: rgba(245, 158, 11, 0.35);
+  background: rgba(155, 44, 44, 0.42);
 }
 
 .dash-cd-ring {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: conic-gradient(rgba(245, 158, 11, 0.45) var(--cd-pct, 0%), transparent 0);
+  background: conic-gradient(rgba(184, 137, 58, 0.45) var(--cd-pct, 0%), transparent 0);
   pointer-events: none;
 }
 
@@ -878,7 +964,7 @@ input[type='password']:focus {
 .rotate-guard {
   position: fixed;
   inset: 0;
-  background: rgba(12, 16, 22, 0.94);
+  background: rgba(9, 10, 9, 0.94);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -888,9 +974,9 @@ input[type='password']:focus {
 
 .rotate-card {
   max-width: 320px;
-  background: var(--panel);
-  border: 1px solid var(--amber);
-  border-radius: 10px;
+  background: var(--grunge), var(--panel);
+  border: 1px solid var(--crimson);
+  border-radius: 2px;
   padding: 18px;
   text-align: center;
   display: flex;
@@ -901,7 +987,7 @@ input[type='password']:focus {
 .rotate-card p {
   margin: 0;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--ash);
 }
 
 /* ===== RESPONSIVE DESKTOP HUD SCALING (1280x720 / 1080p / 1440p) ===== */
@@ -921,9 +1007,7 @@ input[type='password']:focus {
     padding: 6px 10px;
     min-width: 108px;
     max-width: 156px;
-    border-radius: 6px;
     gap: 4px;
-    background: rgba(14, 19, 25, 0.9);
   }
 
   .sq-name {
@@ -932,7 +1016,6 @@ input[type='password']:focus {
 
   .sq-bar {
     height: 6px;
-    border-radius: 3px;
   }
 
   .phase-group {
@@ -942,26 +1025,16 @@ input[type='password']:focus {
   .phase-pill {
     font-size: 15px;
     padding: 8px 16px;
-    letter-spacing: 0.09em;
-    background: rgba(14, 19, 25, 0.92);
   }
 
   .hud-right-tools {
     gap: 8px;
   }
 
-  .room-badge {
-    font-size: 13px;
-    padding: 7px 12px;
-    border-radius: 6px;
-    background: rgba(14, 19, 25, 0.9);
-  }
-
+  .room-badge,
   .hud-btn {
     font-size: 13px;
     padding: 7px 12px;
-    border-radius: 6px;
-    background: rgba(14, 19, 25, 0.9);
   }
 
   .fx-panel {
@@ -989,14 +1062,12 @@ input[type='password']:focus {
     padding: 9px 16px;
     font-size: 15px;
     gap: 10px;
-    border-radius: 9px;
   }
 
   .prompt-key {
     width: 26px;
     height: 26px;
     font-size: 14px;
-    border-radius: 5px;
   }
 
   .prompt-prog {
@@ -1013,14 +1084,11 @@ input[type='password']:focus {
 
   .slot-chip {
     padding: 8px 14px;
-    border-radius: 7px;
     gap: 3px;
-    background: rgba(14, 19, 25, 0.92);
   }
 
   .slot-key {
     font-size: 11px;
-    letter-spacing: 0.11em;
   }
 
   .slot-val {
@@ -1034,6 +1102,60 @@ input[type='password']:focus {
   .reload-chip,
   .stim-chip {
     font-size: 13px;
+  }
+}
+
+/* ===== NARROW / PORTRAIT FIT (390x844 — zero clipped inputs or HUD pills) ===== */
+@media (max-width: 640px) {
+  .lobby-shell {
+    padding: 12px;
+    gap: 9px;
+    overflow-y: auto;
+  }
+
+  .brand h1 {
+    font-size: 22px;
+  }
+
+  .lobby-grid {
+    grid-template-columns: 1fr;
+    gap: 9px;
+  }
+
+  .field-row {
+    grid-template-columns: 1fr;
+  }
+
+  .hud-top {
+    grid-template-columns: 1fr;
+    gap: 4px;
+    left: calc(6px + var(--safe-l));
+    right: calc(6px + var(--safe-r));
+  }
+
+  .phase-group {
+    justify-self: stretch;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .hud-right-tools {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .phase-pill,
+  .room-badge,
+  .hud-btn {
+    font-size: 10px;
+    padding: 4px 6px;
+  }
+
+  .boss-bar-wrap {
+    top: calc(88px + var(--safe-t));
+    width: min(320px, 86vw);
   }
 }
 
