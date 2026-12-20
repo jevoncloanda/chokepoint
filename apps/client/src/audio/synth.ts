@@ -48,6 +48,10 @@ const MASTER_GAIN = 0.42;
 export class TacticalAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private acoustics: BiquadFilterNode | null = null;
+  private indoors: boolean | null = null;
+  private ambience: { source: AudioBufferSourceNode; filter: BiquadFilterNode; gain: GainNode; profile: string } | null = null;
+  private heartbeatTimer = 0;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private tensionEnabled = true;
@@ -80,6 +84,11 @@ export class TacticalAudio {
     const gain = ctx.createGain();
     gain.gain.value = this.muted ? 0 : MASTER_GAIN;
 
+    const acoustics = ctx.createBiquadFilter();
+    acoustics.type = 'lowpass';
+    acoustics.frequency.value = 12000;
+    acoustics.connect(gain);
+    this.acoustics = acoustics;
     gain.connect(compressor);
     compressor.connect(ctx.destination);
 
@@ -119,7 +128,55 @@ export class TacticalAudio {
     return !this.muted && !!this.ctx && !!this.masterGain && this.ctx.state === 'running';
   }
 
-  playEvents(events: readonly SimEvent[], localPlayerId: string): void {
+  resetSession(): void {
+    if (this.ambience) {
+      this.ambience.source.stop();
+      this.ambience.source.disconnect();
+      this.ambience.filter.disconnect();
+      this.ambience.gain.disconnect();
+      this.ambience = null;
+    }
+    this.indoors = null;
+    this.heartbeatTimer = 0;
+    this.lockingMarksmen.clear();
+    this.prepWarningPlayed = false;
+    this.bomberBeepTimer = 0;
+  }
+
+  private updateEnvironment(snap: Snapshot, indoors: boolean): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain || !this.acoustics || !this.noiseBuffer) return;
+    if (indoors !== this.indoors) {
+      this.indoors = indoors;
+      this.acoustics.frequency.setTargetAtTime(indoors ? 4300 : 12000, ctx.currentTime, 0.13);
+    }
+
+    const type = snap.phase === 'wave' ? (snap.nightTwist === 'storm_rain' ? 'rain' : 'wind') : 'quiet';
+    if (!this.ambience && type !== 'quiet' && this.live) {
+      const source = ctx.createBufferSource();
+      source.buffer = this.noiseBuffer;
+      source.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      source.start();
+      this.ambience = { source, filter, gain, profile: '' };
+    }
+    const bed = this.ambience;
+    const profile = `${type}:${indoors}`;
+    if (bed && profile !== bed.profile) {
+      bed.profile = profile;
+      bed.filter.frequency.setTargetAtTime(type === 'rain' ? (indoors ? 650 : 2700) : (indoors ? 90 : 270), ctx.currentTime, 0.18);
+      const volume = type === 'quiet' ? 0 : type === 'rain' ? 0.105 : 0.17;
+      bed.gain.gain.setTargetAtTime(volume * (indoors ? 0.58 : 1), ctx.currentTime, 0.28);
+    }
+  }
+
+  playEvents(events: readonly SimEvent[], localPlayerId: string, listener?: { x: number; y: number }): void {
     if (!this.live) return;
 
     let shotsPlayed = 0;
@@ -174,11 +231,17 @@ export class TacticalAudio {
           this.playHammering(3);
           break;
         case 'barricade_damaged':
-          this.playWoodCrack(0.32);
+        case 'barricade_broken': {
+          if (hitsPlayed >= 3) break;
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 440;
+          const gain = (ev.type === 'barricade_broken' ? 0.72 : 0.47) * Math.max(0, 1 - distance / 1250) ** 2;
+          if (gain < 0.015) break;
+          this.playToneSweep(102, 46, 0.22, 'sine', gain);
+          this.playNoiseBurst(0.18, 460, gain * 0.78);
+          this.playNoiseBurst(0.065, 1720, gain * 0.32, 'bandpass', 0.025);
+          hitsPlayed += 1;
           break;
-        case 'barricade_broken':
-          this.playWoodCrack(0.75);
-          break;
+        }
         case 'container_opened':
           this.playClack(420, 0.22);
           this.playToneSweep(340, 680, 0.14, 'triangle', 0.22, 0.05);
@@ -203,6 +266,13 @@ export class TacticalAudio {
         case 'wave_start':
           if (ev.bossKind) this.playBossHorn();
           else this.playToneSweep(180, 260, 0.5, 'sawtooth', 0.26);
+          this.playToneSweep(94, 43, 0.75, 'triangle', 0.095, 0.42);
+          this.playNoiseBurst(0.35, 260, 0.13, 'bandpass', 0.59);
+          this.playNoiseBurst(0.11, 430, 0.10, 'bandpass', 0.96);
+          if (ev.nightTwist === 'power_outage') {
+            this.playClack(160, 0.42);
+            this.playToneSweep(59, 39, 0.36, 'triangle', 0.28, 0.065);
+          }
           break;
         case 'wave_clear':
           this.playToneSweep(440, 660, 0.18, 'triangle', 0.25);
@@ -225,10 +295,23 @@ export class TacticalAudio {
   /**
    * Per-frame stateful cues. Cheap: one pass over enemies, at most a few oscillators per second.
    */
-  tick(snap: Snapshot | null, localPlayerId: string, dtSec: number): void {
+  tick(snap: Snapshot | null, localPlayerId: string, dtSec: number, indoors: boolean): void {
     if (!snap) return;
     const live = this.live;
     const local = snap.players.find((p) => p.id === localPlayerId);
+    this.updateEnvironment(snap, indoors);
+    if (local && local.status !== 'dead' && this.tensionEnabled && (local.status === 'downed' || local.hp < local.maxHp * 0.35)) {
+      this.heartbeatTimer -= dtSec;
+      if (this.heartbeatTimer <= 0) {
+        this.heartbeatTimer = local.status === 'downed' ? 0.66 : 0.88;
+        if (live) {
+          this.playToneSweep(69, 37, 0.14, 'sine', 0.23);
+          this.playToneSweep(57, 29, 0.11, 'sine', 0.15, 0.15);
+        }
+      }
+    } else {
+      this.heartbeatTimer = 0;
+    }
 
     if (snap.phase !== 'prep' || snap.phaseTimer > 10) {
       this.prepWarningPlayed = false;
@@ -270,7 +353,7 @@ export class TacticalAudio {
     }
 
     // Subtle low tension pulse during waves (toggleable).
-    if (this.tensionEnabled && snap.phase === 'wave') {
+    if (this.tensionEnabled && snap.phase === 'wave' && this.heartbeatTimer === 0) {
       this.tensionTimer -= dtSec;
       if (this.tensionTimer <= 0) {
         const pressure = Math.min(1, snap.enemiesRemaining / 40);
@@ -307,7 +390,7 @@ export class TacticalAudio {
     og.gain.setValueAtTime(p.thumpGain * volScale, now);
     og.gain.exponentialRampToValueAtTime(0.001, now + p.thumpDur);
     osc.connect(og);
-    og.connect(this.masterGain);
+    og.connect(this.acoustics ?? this.masterGain);
     osc.start(now);
     osc.stop(now + p.thumpDur + 0.02);
     // 4. Room tail (low-pass noise, soft attack)
@@ -336,7 +419,7 @@ export class TacticalAudio {
     g.gain.exponentialRampToValueAtTime(0.0008, start + dur);
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.acoustics ?? this.masterGain);
     src.start(start, offset);
     src.stop(start + dur + 0.02);
   }
@@ -383,10 +466,6 @@ export class TacticalAudio {
     }
   }
 
-  private playWoodCrack(gain: number): void {
-    this.playNoiseBurst(0.11, 650, gain);
-    this.playToneSweep(160, 62, 0.12, 'sawtooth', gain * 0.45);
-  }
 
   private playExplosion(): void {
     this.playNoiseBurst(0.6, 320, 0.85);
@@ -409,7 +488,7 @@ export class TacticalAudio {
     g.gain.setValueAtTime(0.32, now + 1.0);
     g.gain.exponentialRampToValueAtTime(0.001, now + 1.7);
     filter.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.acoustics ?? this.masterGain);
     for (const f of [73.4, 74.2, 110]) {
       const osc = this.ctx.createOscillator();
       osc.type = 'sawtooth';
@@ -435,7 +514,7 @@ export class TacticalAudio {
     g.gain.exponentialRampToValueAtTime(0.12, now + dur);
     g.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.05);
     osc.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.acoustics ?? this.masterGain);
     osc.start(now);
     osc.stop(now + dur + 0.08);
   }
@@ -473,7 +552,7 @@ export class TacticalAudio {
     g.gain.setValueAtTime(gain, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     osc.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.acoustics ?? this.masterGain);
     osc.start(now);
     osc.stop(now + dur + 0.02);
   }

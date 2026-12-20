@@ -1,5 +1,6 @@
 import { getActiveWeaponSlot, WEAPONS } from './combat.js';
-import { dist, getMapById, isInsideCompound, raycastWalls } from './map.js';
+import { findBestInteractPrompt } from './fortify.js';
+import { circleIntersectsRect, dist, getMapById, isInsideCompound, raycastWalls } from './map.js';
 import { navigationWaypoint } from './navigation.js';
 import {
   BARRICADE_COST,
@@ -20,19 +21,138 @@ function moveToward(player: PlayerState, goalX: number, goalY: number, map: MapD
   return distance < 1e-4 ? { x: 0, y: 0 } : { x: dx / distance, y: dy / distance };
 }
 
+type BotInput = PlayerInput & { targetId?: string };
+
+function approach(input: BotInput, player: PlayerState, point: { x: number; y: number }, map: MapDef): void {
+  const movement = moveToward(player, point.x, point.y, map);
+  input.moveX = movement.x;
+  input.moveY = movement.y;
+}
+
+function actOnTarget(
+  input: BotInput, player: PlayerState, state: GameState, map: MapDef,
+  target: { id: string; x: number; y: number },
+): void {
+  input.targetId = target.id;
+  const prompt = findBestInteractPrompt(state, player, map, target.id);
+  if (prompt) {
+    input.interact = prompt.kind === 'container' || prompt.kind === 'revive' || !player.prevInteract;
+  } else {
+    approach(input, player, target, map);
+  }
+}
+
+const DEFENSE_IDS = ['door_n', 'door_w', 'door_e', 'door_s'];
+
+function defendDoor(player: PlayerState, state: GameState, map: MapDef, role: number) {
+  const door = DEFENSE_IDS.map((id) => map.doorways.find((entry) => entry.id === id))
+    .filter((entry) => entry !== undefined)[role];
+  const home = map.playerSpawns[player.colorIndex % map.playerSpawns.length];
+  if (!door) return { ...home, aim: player.aimAngle };
+
+  const cx = door.x + door.w / 2;
+  const cy = door.y + door.h / 2;
+  const horizontal = door.w > door.h;
+  const occupied = state.playerOrder.filter((id) => id !== player.id).map((id) => state.players[id]);
+  for (const spread of [-56, 56, -96, 96]) {
+    for (const depth of [-116, 116]) {
+      const x = cx + (horizontal ? spread : depth);
+      const y = cy + (horizontal ? depth : spread);
+      if (!isInsideCompound(x, y, map) || occupied.some((p) => p.status !== 'dead' && dist(p.x, p.y, x, y) < 62)) continue;
+      if (map.walls.some((r) => circleIntersectsRect(x, y, PLAYER_RADIUS + 8, r)) ||
+          map.lowCover.some((r) => circleIntersectsRect(x, y, PLAYER_RADIUS + 8, r))) continue;
+      return { x, y, aim: Math.atan2(cy - y, cx - x) };
+    }
+  }
+  return { ...home, aim: Math.atan2(cy - home.y, cx - home.x) };
+}
+
+function prepareSquadmate(
+  input: BotInput, player: PlayerState, state: GameState, map: MapDef, claimed: Set<string>, recall: boolean
+): void {
+  const home = map.playerSpawns[player.colorIndex % map.playerSpawns.length];
+  if (recall) {
+    if (dist(player.x, player.y, home.x, home.y) > 45 || !isInsideCompound(player.x, player.y, map)) {
+      approach(input, player, home, map);
+      input.dash = !isInsideCompound(player.x, player.y, map) && player.dashCooldown === 0 && !player.prevDash;
+    }
+    return;
+  }
+
+  const weapon = !player.primary && state.drops.find((drop) => drop.kind === 'weapon' &&
+    drop.weaponId !== 'glock17' && !claimed.has(drop.id) && dist(player.x, player.y, drop.x, drop.y) < 200);
+  if (weapon) {
+    claimed.add(weapon.id);
+    actOnTarget(input, player, state, map, weapon);
+    return;
+  }
+
+  const supplies = state.drops.find((drop) => !claimed.has(drop.id) &&
+    ((drop.kind === 'salvage' && player.salvage < BARRICADE_COST * 4) || (drop.kind === 'ammo' && player.ammo < 75)) &&
+    dist(player.x, player.y, drop.x, drop.y) < 130);
+  if (supplies) {
+    claimed.add(supplies.id);
+    approach(input, player, supplies, map);
+    return;
+  }
+
+  const doors = state.barricades.filter((door) => (DEFENSE_IDS.includes(door.id) || door.id === 'courtyard_gate') &&
+    door.hp < door.maxHp && !claimed.has(door.id));
+  const damaged = doors.filter((door) => door.hp > 0);
+  const repair = (damaged.length ? damaged : doors)
+    .sort((a, b) => dist(player.x, player.y, a.x + a.w / 2, a.y + a.h / 2) -
+      dist(player.x, player.y, b.x + b.w / 2, b.y + b.h / 2))[0];
+
+  if (state.phaseTimer > 24 && (!repair?.hp || player.salvage < BARRICADE_COST) &&
+      (!player.primary || player.salvage < BARRICADE_COST * 2)) {
+    let best = null;
+    let bestCost = Infinity;
+    for (const crate of state.containers) {
+      if (crate.opened || claimed.has(crate.id) || (crate.openerId && crate.openerId !== player.id)) continue;
+      const outward = dist(player.x, player.y, crate.x, crate.y);
+      const back = dist(crate.x, crate.y, home.x, home.y);
+      if (back > 2200 || 13 + (outward + back) / 155 > state.phaseTimer) continue;
+      const score = outward + 0.2 * back - (!player.primary && crate.kind === 'weapon_case' ? 400 : 0) -
+        (crate.openerId === player.id ? 1200 : 0);
+      if (score < bestCost) {
+        best = crate;
+        bestCost = score;
+      }
+    }
+    if (best) {
+      claimed.add(best.id);
+      actOnTarget(input, player, state, map, best);
+      return;
+    }
+  }
+
+  if (repair && player.salvage >= BARRICADE_COST) {
+    claimed.add(repair.id);
+    actOnTarget(input, player, state, map, { id: repair.id, x: repair.x + repair.w / 2, y: repair.y + repair.h / 2 });
+  } else if (dist(player.x, player.y, home.x, home.y) > 45) {
+    approach(input, player, home, map);
+  }
+}
+
 export function computeBotInputs(
   state: GameState,
-  mapArg?: MapDef
-): Record<string, PlayerInput> {
+  mapArg?: MapDef,
+  squadOnly = false,
+): Record<string, BotInput> {
   const map = mapArg ?? getMapById(state.mapId);
-  const result: Record<string, PlayerInput> = {};
+  const result: Record<string, BotInput> = {};
+  const claimed = new Set<string>();
+  const humans = state.playerOrder.map((id) => state.players[id]).filter((p) => !p.isBot && p.status === 'alive');
+  const recall = state.phaseTimer <= 10 || (humans.length > 0 && humans.every((p) => p.ready));
+  let role = 0;
 
   for (let idx = 0; idx < state.playerOrder.length; idx++) {
     const pid = state.playerOrder[idx];
     const p = state.players[pid];
-    if (!p) continue;
-
-    const input = createNeutralInput(state.tick);
+    if (!p || (squadOnly && !p.isBot)) continue;
+    const squadRole = p.isBot ? role++ : -1;
+    const input: BotInput = createNeutralInput(state.tick);
+    input.aimAngle = p.aimAngle;
 
     if (p.status === 'dead') {
       result[pid] = input;
@@ -66,6 +186,11 @@ export function computeBotInputs(
     }
 
     if (state.phase === 'prep') {
+      if (p.isBot) {
+        if (p.status === 'alive') prepareSquadmate(input, p, state, map, claimed, recall);
+        result[pid] = input;
+        continue;
+      }
       // 1. Pick up weapon drop if we have no primary
       if (!p.primary) {
         const drop = state.drops.find(
@@ -154,8 +279,9 @@ export function computeBotInputs(
       for (const otherId of state.playerOrder) {
         if (otherId === pid) continue;
         const ally = state.players[otherId];
-        if (ally && ally.status === 'downed') {
-          const d = dist(p.x, p.y, ally.x, ally.y);
+        if (ally && ally.status === 'downed' && (!p.isBot || !claimed.has(ally.id)) &&
+            (!ally.reviverId || ally.reviverId === p.id)) {
+          const d = dist(p.x, p.y, ally.x, ally.y) + (p.isBot && ally.isBot ? map.width : 0);
           if (d < bestAllyDist) {
             bestAllyDist = d;
             downedAlly = ally;
@@ -167,7 +293,16 @@ export function computeBotInputs(
           (min, e) => Math.min(min, dist(p.x, p.y, e.x, e.y)),
           Infinity
         );
-        if (closestEnemyDist > 85) {
+        const allySafe = !p.isBot || !state.enemies.some((enemy) =>
+          dist(enemy.x, enemy.y, downedAlly.x, downedAlly.y) < 140 &&
+          !raycastWalls(enemy.x, enemy.y, downedAlly.x, downedAlly.y, map).hit);
+        if (p.isBot && allySafe && closestEnemyDist > 125) {
+          claimed.add(downedAlly.id);
+          actOnTarget(input, p, state, map, downedAlly);
+          result[pid] = input;
+          continue;
+        }
+        if (!p.isBot && closestEnemyDist > 85) {
           if (bestAllyDist < 62) {
             input.interact = true;
             result[pid] = input;
@@ -195,6 +330,8 @@ export function computeBotInputs(
       }
     }
 
+    const holdPost = p.isBot && (state.enemiesRemainingToSpawn > 0 || state.enemies.length > 3);
+    const post = holdPost ? defendDoor(p, state, map, squadRole) : null;
     if (bestEnemy) {
       const d = dist(p.x, p.y, bestEnemy.x, bestEnemy.y);
       input.aimAngle = Math.atan2(bestEnemy.y - p.y, bestEnemy.x - p.x);
@@ -215,6 +352,9 @@ export function computeBotInputs(
           if (d < 68 && p.dashCooldown <= 0) {
             input.dash = state.tick % 2 === 0;
           }
+        } else if (post && (!hasLos || d > activeDef.range * 0.78 || dist(p.x, p.y, post.x, post.y) > 170)) {
+          if (dist(p.x, p.y, post.x, post.y) > 22) approach(input, p, post, map);
+          if (!hasLos) input.aimAngle = post.aim + 0.32 * Math.sin(state.tick / 18 + squadRole);
         } else if (!hasLos || d > activeDef.range * 0.78) {
           // Advance toward doorway/line of sight inside compound
           const mv = moveToward(p, bestEnemy.x, bestEnemy.y, map);
@@ -222,6 +362,9 @@ export function computeBotInputs(
           input.moveY = mv.y;
         }
       }
+    } else if (post && p.status === 'alive') {
+      if (dist(p.x, p.y, post.x, post.y) > 22) approach(input, p, post, map);
+      input.aimAngle = post.aim + 0.32 * Math.sin(state.tick / 18 + squadRole);
     } else if (p.status === 'alive' && !isInsideCompound(p.x, p.y, map)) {
       const home = map.playerSpawns[idx % map.playerSpawns.length];
       const mv = moveToward(p, home.x, home.y, map);

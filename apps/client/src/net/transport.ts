@@ -15,6 +15,7 @@ export interface LobbyUpdate {
   error?: string;
   mapId?: MapId;
   gameMode?: GameMode;
+  botCount?: number;
   pingMs?: number | null;
 }
 
@@ -25,6 +26,7 @@ export interface NetConnectOptions {
   resumeCheckpointJson?: string | null;
   mapId?: MapId;
   gameMode?: GameMode;
+  botCount?: number;
 }
 
 /**
@@ -36,7 +38,7 @@ export interface NetTransport {
   readonly isHost: boolean;
   connect(options: NetConnectOptions): Promise<void>;
   startMatch?(): void;
-  setRoomConfig?(mapId: MapId, gameMode: GameMode): void;
+  setRoomConfig?(mapId: MapId, gameMode: GameMode, botCount?: number): void;
   sendInput(input: PlayerInput): void;
   onSnapshot(cb: (snapshot: Snapshot) => void): () => void;
   onEvent(cb: (events: SimEvent[]) => void): () => void;

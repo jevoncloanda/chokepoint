@@ -94,13 +94,13 @@ class ChokepointApp {
     this.touch = new TouchControlsView(appEl, this.input.touch, unlockAudio);
 
     this.lobby = new LobbyView(appEl, {
-      onPlaySolo: (name, mapId, gameMode, resume) =>
-        void this.startSolo(name, mapId, gameMode, resume),
-      onHostGame: (name, password, mapId, gameMode, resume) =>
-        void this.startHost(name, password, mapId, gameMode, resume),
+      onPlaySolo: (name, mapId, gameMode, resume, bots) =>
+        void this.startSolo(name, mapId, gameMode, resume, bots),
+      onHostGame: (name, password, mapId, gameMode, resume, bots) =>
+        void this.startHost(name, password, mapId, gameMode, resume, bots),
       onJoinGame: (name, roomCode, password) => void this.startPeer(name, roomCode, password),
-      onRoomConfigChange: (mapId, gameMode) => {
-        this.transport?.setRoomConfig?.(mapId, gameMode);
+      onRoomConfigChange: (mapId, gameMode, botCount) => {
+        this.transport?.setRoomConfig?.(mapId, gameMode, botCount);
       },
       onStartHostedMatch: () => this.transport?.startMatch?.(),
       onCancelLobby: () => this.leaveSession(),
@@ -201,7 +201,8 @@ class ChokepointApp {
     this.unsubs.push(
       transport.onEvent((events) => {
         this.renderer.pushEvents(events);
-        this.audio.playEvents(events, transport.localPlayerId);
+        const listener = this.interpolator.getLatestSnapshot()?.players.find((p) => p.id === transport.localPlayerId);
+        this.audio.playEvents(events, transport.localPlayerId, listener);
       })
     );
 
@@ -219,7 +220,8 @@ class ChokepointApp {
     playerName: string,
     mapId: MapId,
     gameMode: GameMode,
-    resumeCheckpoint: boolean
+    resumeCheckpoint: boolean,
+    botCount: number,
   ): Promise<void> {
     this.audio.unlock();
     const transport = new LocalSoloTransport();
@@ -228,6 +230,7 @@ class ChokepointApp {
       playerName,
       mapId,
       gameMode,
+      botCount,
       resumeCheckpointJson: resumeCheckpoint ? loadCheckpointLocal() : null,
     });
   }
@@ -237,7 +240,8 @@ class ChokepointApp {
     password: string,
     mapId: MapId,
     gameMode: GameMode,
-    resumeCheckpoint: boolean
+    resumeCheckpoint: boolean,
+    botCount: number,
   ): Promise<void> {
     this.audio.unlock();
     const transport = new TrysteroHostTransport();
@@ -247,6 +251,7 @@ class ChokepointApp {
       password,
       mapId,
       gameMode,
+      botCount,
       resumeCheckpointJson: resumeCheckpoint ? loadCheckpointLocal() : null,
     });
   }
@@ -267,6 +272,7 @@ class ChokepointApp {
   }
 
   private leaveSession(): void {
+    this.audio.resetSession();
     if (this.inputTimer !== null) {
       window.clearInterval(this.inputTimer);
       this.inputTimer = null;
@@ -320,7 +326,12 @@ class ChokepointApp {
       }
       const cursor = this.input.getMouseScreenPos();
       this.renderer.setCursorScreenPos(cursor.x, cursor.y, cursor.active);
-      this.audio.tick(snap, localId, dtSec);
+      const indoors = !!localPlayer && getMapById(snap.mapId).zones.some((zone) =>
+        (zone.kind === 'compound_floor' || zone.kind === 'outbuilding_floor') &&
+        localPlayer.x >= zone.x && localPlayer.x < zone.x + zone.w &&
+        localPlayer.y >= zone.y && localPlayer.y < zone.y + zone.h,
+      );
+      this.audio.tick(snap, localId, dtSec, indoors);
       const prompt = this.hud.update(snap, localId);
       this.touch.update(localPlayer, prompt);
     }
