@@ -947,3 +947,41 @@ test('Full vertical touch aim keeps the Operator inside the 844×390 HUD-safe ba
     await context.close();
   }
 });
+
+test('Painted furniture props: every manifest PNG loads 200 and map chunks rebake with them', async ({ page }) => {
+  const { readFileSync } = await import('node:fs');
+  const manifest = [...readFileSync(new URL('../src/render/prop-sprites.ts', import.meta.url), 'utf8')
+    .matchAll(/'\.\/assets\/props\/([a-z_]+\.png)'/g)].map((m) => m[1]);
+  expect(manifest.length).toBeGreaterThanOrEqual(20);
+  const errors: string[] = [];
+  const missing: string[] = [];
+  const props = new Map<string, number>();
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('response', (response) => {
+    if (response.status() >= 400) missing.push(response.url());
+    const hit = /\/assets\/props\/([a-z_]+\.png)$/.exec(response.url());
+    if (hit) props.set(hit[1], response.status());
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/');
+
+  type PropStatus = { loaded: number; failed: number; total: number; version: number };
+  const status = (): Promise<PropStatus> => page.evaluate(() =>
+    (window as unknown as { __chokepointDebug: { getPropSpriteStatus: () => PropStatus } })
+      .__chokepointDebug.getPropSpriteStatus());
+  await expect.poll(async () => (await status()).version).toBe(1);
+  const final = await status();
+  expect(final).toMatchObject({ loaded: manifest.length, failed: 0, total: manifest.length });
+  expect([...props.keys()].sort()).toEqual([...manifest].sort());
+  expect([...props.values()].every((code) => code === 200)).toBe(true);
+
+  await page.getByTestId('map-safehouse').click();
+  await page.getByTestId('btn-solo').click();
+  await expect.poll(async () => (await getSnap(page))?.players.length ?? 0).toBe(1);
+  await expect.poll(async () => page.evaluate(() =>
+    (window as unknown as { __chokepointDebug: { getChunkCacheStats: () => { propVersion: number; bakes: number } } })
+      .__chokepointDebug.getChunkCacheStats())).toMatchObject({ propVersion: 1 });
+  expect(missing).toEqual([]);
+  expect(errors).toEqual([]);
+});

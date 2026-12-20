@@ -6,6 +6,7 @@ import { TrysteroHostTransport } from './net/trystero-host';
 import { TrysteroPeerTransport } from './net/trystero-peer';
 import { spriteBank } from './render/assets';
 import { CutawayRenderer } from './render/canvas-renderer';
+import { loadPropSprites, propSpriteStatus } from './render/prop-sprites';
 import { SnapshotInterpolator } from './render/interp';
 import './style.css';
 import { HudView, type NetTelemetry } from './ui/hud';
@@ -21,6 +22,7 @@ declare global {
       getSnapshot: () => Snapshot | null;
       getLocalPlayerId: () => string;
       getSpriteStatus: () => { ready: boolean; failed: number; total: number };
+      getPropSpriteStatus: () => ReturnType<typeof propSpriteStatus>;
       getLocalScreenPos: () => { x: number; y: number } | null;
       getAimAngle: () => number;
       projectWorld: (x: number, y: number) => { x: number; y: number };
@@ -130,6 +132,8 @@ class ChokepointApp {
     // Preload Riley Gombart sprites in the background; lobby buttons show progress but stay usable.
     spriteBank.onProgress((done, total, ready) => this.lobby.setAssetProgress(done, total, ready));
     void spriteBank.load();
+    // Painted furniture PNGs: graded once on load, then map chunks rebake with them.
+    void loadPropSprites();
 
     // Android's browser chrome can change the CSS canvas size independently of the layout viewport.
     new ResizeObserver(() => this.resizeCanvas()).observe(this.canvas);
@@ -144,6 +148,7 @@ class ChokepointApp {
         failed: spriteBank.failedCount(),
         total: spriteBank.total,
       }),
+      getPropSpriteStatus: () => propSpriteStatus(),
       getLocalScreenPos: () => {
         const snap = this.interpolator.getLatestSnapshot();
         const id = this.transport?.localPlayerId ?? '';

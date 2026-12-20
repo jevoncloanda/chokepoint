@@ -1,5 +1,26 @@
 # CHOKEPOINT — Implementation Progress
 
+## Painted Top-Down Furniture PNGs with Darkwood Grading (`feat/painted-prop-png-overhaul`)
+
+- `apps/client/public/assets/props/` holds 21 curated PNGs plus `CREDITS.txt`, 125,692 bytes in total. `scripts/optimize-props.py` crops each pick to its alpha bounds, downsamples it with Lanczos to a 112–256 px longest edge, pads it by 2 px, and saves it as an optimised 256-colour PNG. The raw `BasicFurniture/` and CraftPix folders (102 MB) were deleted and never committed.
+  - CraftPix (royalty-free): `sofa_brown`, `armchair_brown`, `armchair_slate`, `chair_wood`, `chair_wood_dark`, `chair_office`, `chair_office_grey`, `tv_crt`, `bed_double_brown`, `bed_double_slate`, `bed_single_slate`, `bed_single_black`, `table_long_dark`, `table_dark`, `table_round_dark`, `cabinet_wood`, `side_table_dark`, `shelf_long_dark`, `plant_broad`, `plant_fern`.
+  - OpenGameArt "Omnihunter" BasicFurniture: `washbasin`. The rest of that pack is sci-fi part layers (bed rails, blankets, toilet lids) with no clean whole-object match.
+- `apps/client/src/render/prop-sprites.ts` loads the manifest from relative `./assets/props/` paths. On load it bakes each sprite once into a graded canvas and a silhouette canvas. The grade removes about 24% of the saturation, applies an olive/soot multiply of about 16–26% per channel, adds 1.08 contrast, and adds up to 7% deterministic soot speckle. `propSpritesVersion()` increases once the whole set has settled.
+- `MapChunkCache` compares that version on every `get`/`has` call. When it changes, the cache drops all 32 tiles, so chunks baked earlier with procedural fallbacks are rebaked with the sprites. `getChunkCacheStats()` reports `propVersion`.
+- Drawing a prop into a chunk rotates it so its back faces a wall: the given `back`, or the nearest room wall parallel to its long axis. It is scaled uniformly to fit its footprint and centred, so it never stretches. A silhouette shadow is drawn first, offset towards the bottom-right, with no `shadowBlur`. Shelves tile along their run.
+- Mapping: `bed` uses the double beds, `bunk` uses the single beds, and `shelf` uses `shelf_long_dark`. A `desk` becomes the table whose aspect ratio fits best, with an office chair on its chair side and the existing monitor, folder and lamp drawn on top. Five low-cover counters became painted pieces: the Safehouse living-room couch, dining table and corner-mart counter, the Precinct diner counter, and the Tutorial table. Their collision rects are unchanged.
+- The new render-only `FURNITURE` list (world space) adds TV, coffee table, armchairs, dining chairs, dresser, diner booths, waiting chairs, scrub sinks and plants. Every piece was checked by script to sit inside its room and clear of walls, doorways, windows, cover, stations, loot, traps, worklamps, spawns and other dressing.
+- These stay procedural: rugs, racks, the L-counter, gurneys, curtains, grates, IV stands, the seal, vehicles, crates, steel Precinct and Clinic counters, supply stations, and loot containers. Any sprite that fails to load falls back to its previous procedural art.
+
+### Verification
+
+- `npm run typecheck` passed, and `npm test` passed 46 of 46.
+- `npm run build` passed. `apps/client/dist` contains 50 files totaling 693,022 bytes; the 22 new ones are the props folder.
+- The audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`. `apps/client/public/assets/pack/`, `package.json`, `wrangler.jsonc` and `packages/engine/` are unchanged.
+- `npm run test:e2e`: 14 of 14 passed, the 13 existing specs plus a new props spec, with no screenshots. The new spec checks that every manifest PNG returns HTTP 200 and loads with zero failures, that there are no 4xx responses, `console.error` calls or `pageerror` events, and that the Safehouse chunk cache reaches `propVersion: 1`.
+
+---
+
 ## Solid Doors, Vertical Camera Safety, and Floor Pickups
 
 - Exterior and interior leaves require a deliberate interaction. Closed doors block players, squadmates, enemies, and incoming ranged attacks. Open doors admit every actor and retain their reinforcement. A tap swings the leaf. Holding the action for 0.42 seconds builds or repairs, and 0.6 seconds upgrades. Finishing reinforcement closes the leaf once the threshold is clear.
