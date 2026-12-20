@@ -5,8 +5,11 @@ import {
   BENCH_FRAG_COST,
   BENCH_MEDKIT_COST,
   BENCH_T2_WEAPON_COST,
+  CoverRect,
   DoorwayBarricadeState,
   GameState,
+  GENERATOR_MAX_HP,
+  GeneratorState,
   INTERIOR_DOOR_MAX_HP,
   InteriorDoorState,
   MapDef,
@@ -463,6 +466,13 @@ export function distanceFromCompound(x: number, y: number, bounds: Rect): number
   return Math.hypot(x - clamp(x, bounds.x, bounds.x + bounds.w), y - clamp(y, bounds.y, bounds.y + bounds.h));
 }
 
+/** World-space top-left of each survival map's Compound Generator (64x44). */
+const GENERATOR_SITES: Partial<Record<MapId, { x: number; y: number }>> = {
+  safehouse: { x: 2484, y: 2360 },
+  precinct: { x: 2920, y: 2160 },
+  clinic: { x: 2816, y: 2396 },
+};
+
 function addOuterBuilding(
   map: MapDef, id: string, label: string, footprint: Rect, floor: MapDef['zones'][number]['floor'],
   kind: MapDef['containerSpawns'][number]['kind'],
@@ -596,6 +606,14 @@ function expandMap(map: MapDef): MapDef {
     );
     map.decals?.push({ kind: 'tactical_stripe', x: 510, y: 3800, w: 510, h: 220 });
     map.containerSpawns.push({ id: 'crate_roadblock', kind: 'patrol_trunk', x: 960, y: 3860 });
+  }
+
+  // Compound Generator: solid low cover in the main room, clear of doors, lanes, stations and spawns.
+  const site = GENERATOR_SITES[map.id];
+  if (site) {
+    const generator: CoverRect = { kind: 'generator', x: site.x, y: site.y, w: 64, h: 44 };
+    map.lowCover.push(generator);
+    map.generator = generator;
   }
 
   // Wide exterior band, excluding compounds, POIs and solids at Breacher clearance.
@@ -747,6 +765,12 @@ export function createInitialWorklamps(map: MapDef): WorklampState[] {
     built: false,
     cost: w.cost,
   }));
+}
+
+export function createInitialGenerator(map: MapDef): GeneratorState | null {
+  const g = map.generator;
+  if (!g || map.training) return null;
+  return { x: g.x, y: g.y, w: g.w, h: g.h, hp: GENERATOR_MAX_HP, maxHp: GENERATOR_MAX_HP, online: true, intact: true };
 }
 
 export function createInitialInteriorDoors(map: MapDef): InteriorDoorState[] {

@@ -116,7 +116,7 @@ export class LobbyView {
               <button type="button" class="btn btn-ghost" data-testid="btn-tutorial" title="Solo Training Yard">TUTORIAL</button>
               <button type="button" class="btn btn-ghost" data-testid="btn-resume-solo" hidden>RESUME WAVE</button>
             </div>
-            <div class="controls-hint">PC: WASD · Mouse Aim/Fire · E Use · F Ready/Util · R Reload · Space Dash · Mobile: Dual Sticks</div>
+            <div class="controls-hint">PC: WASD · Mouse Aim/Fire · E Use · F Ready · 3/4/5 + Q Util · R Reload · Space Dash · Mobile: Dual Sticks</div>
           </div>
 
           <div class="lobby-card">

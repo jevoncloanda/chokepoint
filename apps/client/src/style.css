@@ -820,6 +820,77 @@ button.slot-chip {
   font-size: 11px;
 }
 
+/* Utility pockets: three compact icon + count chips sharing one dock slot */
+.util-chips {
+  display: flex;
+  gap: 3px;
+  min-width: 0;
+}
+
+.util-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 1px 2px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--bone);
+  background: rgba(8, 9, 8, 0.72);
+  border: 1px solid #3a3d36;
+  border-radius: 2px;
+  pointer-events: auto;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.util-chip .control-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.util-chip.is-empty {
+  opacity: 0.38;
+}
+
+.util-chip.is-active {
+  border-color: var(--tungsten-bright);
+  background: rgba(30, 32, 26, 0.96);
+  box-shadow: inset 0 -2px 0 var(--crimson-bright);
+}
+
+.util-chip.is-live {
+  border-color: var(--stim);
+  color: var(--stim);
+}
+
+.twist-tag.is-gen-down {
+  color: #f2b04a;
+}
+
+.exposure-pill {
+  position: absolute;
+  left: 50%;
+  top: 22%;
+  transform: translateX(-50%);
+  padding: 3px 12px;
+  border: 1px solid var(--crimson-bright);
+  border-radius: 999px;
+  background: rgba(24, 10, 10, 0.84);
+  color: #e8c9c4;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+
 .reload-chip {
   border-color: var(--tungsten);
   color: var(--tungsten-bright);

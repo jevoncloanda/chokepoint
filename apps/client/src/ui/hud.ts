@@ -4,10 +4,13 @@ import {
   getMapById,
   isInsideCompound,
   MAX_PLAYERS,
+  EXPOSURE_WARN_SEC,
   NIGHT_TWIST_LABELS,
   TICK_RATE,
+  UTILITY_ORDER,
   WEAPONS,
   type GameState,
+  type UtilityType,
   type InteractPrompt,
   type PlayerState,
   type Snapshot,
@@ -17,10 +20,13 @@ import { recordCompletedRun } from '../storage/records';
 import { PostRunMenuView } from './menus';
 
 import { icon, type IconName } from './icons';
+
+export const UTILITY_NAMES: Record<UtilityType, string> = { medkit: 'Medkit', frag: 'Frag', stim: 'Stim' };
 import { placePopup, type Box } from './popup-position';
 
 export interface HudCallbacks {
   onSwapWeapon: () => void;
+  onSelectUtility: (type: UtilityType) => void;
   onToggleReady: () => void;
   onToggleMute: () => boolean;
   onToggleShake: () => boolean;
@@ -49,6 +55,9 @@ export class HudView {
   private cameraBand: { headerBottom: number; dockTop: number } | null = null;
   private readonly loadoutSlots: Array<{ chip: HTMLElement; name: HTMLElement; detail: HTMLElement | null }>;
   private readonly loadoutStatus: HTMLElement;
+  private readonly utilityChips: Array<{ type: UtilityType; chip: HTMLButtonElement; count: HTMLElement }>;
+  private readonly exposurePill: HTMLElement;
+  private lastActiveUtility: UtilityType | null = null;
   private squadSignature = '';
   private lastSnapshot: Snapshot | null = null;
   private lastLocalId = '';
@@ -125,6 +134,7 @@ export class HudView {
       </div>
 
       <div class="night-banner" data-testid="night-banner" role="status" hidden></div>
+      <div class="exposure-pill" data-testid="exposure-pill" role="status" hidden>EXPOSED · RETURN INSIDE</div>
       <div class="training-objective" data-testid="training-objective" role="status" hidden>
         <strong></strong><span></span>
       </div>
@@ -152,9 +162,12 @@ export class HudView {
           <span class="slot-key">SIDE</span>
           <span class="slot-val"><span>G17</span> <small></small></span>
         </button>
-        <div class="slot-chip">
+        <div class="slot-chip util-group" data-testid="util-dock">
           <span class="slot-key">UTIL</span>
-          <span class="slot-val"><span></span></span>
+          <span class="util-chips">${UTILITY_ORDER.map((type, i) => `
+            <button type="button" class="util-chip" data-util="${type}" data-testid="util-${type}"
+              aria-pressed="false" aria-label="${UTILITY_NAMES[type]} [${i + 3}]" title="${UTILITY_NAMES[type]} [${i + 3}]">${icon(type)}<b>0</b></button>`).join('')}
+          </span>
         </div>
         <div class="slot-chip resource-chip">
           <span class="slot-key">RES</span>
@@ -182,6 +195,11 @@ export class HudView {
     this.bossFillEl = this.el.querySelector('[data-testid="boss-bar-fill"]') as HTMLElement;
     this.bossHpText = this.el.querySelector('[data-testid="boss-hp-text"]') as HTMLElement;
     this.loadoutEl = this.el.querySelector('[data-testid="loadout-bar"]') as HTMLElement;
+    this.utilityChips = UTILITY_ORDER.map((type) => {
+      const chip = this.loadoutEl.querySelector<HTMLButtonElement>(`[data-util="${type}"]`)!;
+      return { type, chip, count: chip.querySelector('b')! };
+    });
+    this.exposurePill = this.el.querySelector<HTMLElement>('[data-testid="exposure-pill"]')!;
     this.loadoutSlots = [...this.loadoutEl.querySelectorAll<HTMLElement>('.slot-chip')].map((chip) => ({
       chip,
       name: chip.querySelector<HTMLElement>('.slot-val > span')!,
@@ -200,7 +218,10 @@ export class HudView {
     this.layoutObserver.observe(this.loadoutEl);
     window.addEventListener('resize', invalidateLayout);
     this.loadoutEl.addEventListener('click', (event) => {
-      if (event.target instanceof Element && event.target.closest('button[data-swap]')) callbacks.onSwapWeapon();
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest('button[data-swap]')) callbacks.onSwapWeapon();
+      const util = event.target.closest<HTMLElement>('button[data-util]')?.dataset.util;
+      if (util === 'medkit' || util === 'frag' || util === 'stim') callbacks.onSelectUtility(util);
     });
     this.interactButton = this.el.querySelector<HTMLButtonElement>('[data-testid="interact-prompt"]')!;
     this.promptText = this.interactButton.querySelector<HTMLElement>('.prompt-text')!;
@@ -225,7 +246,7 @@ export class HudView {
     });
     this.fxBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-fx"]')!;
     const fxPanel = this.el.querySelector<HTMLElement>('[data-testid="fx-panel"]')!;
-    this.promptObstacles = [fxPanel, this.bossBarWrap, this.twistBanner, this.trainingBanner];
+    this.promptObstacles = [fxPanel, this.bossBarWrap, this.twistBanner, this.trainingBanner, this.exposurePill];
     for (const obstacle of this.promptObstacles) this.layoutObserver.observe(obstacle);
     this.shakeBtn = this.el.querySelector('[data-testid="btn-shake"]') as HTMLButtonElement;
     this.tensionBtn = this.el.querySelector('[data-testid="btn-tension"]') as HTMLButtonElement;
@@ -310,6 +331,7 @@ export class HudView {
     this.runRecorded = false;
     this.twistBanner.hidden = true;
     this.trainingBanner.hidden = true;
+    this.exposurePill.hidden = true;
     this.postRunMenu.hide();
   }
 
@@ -398,11 +420,17 @@ export class HudView {
     }
   }
 
-  update(snap: Snapshot, localPlayerId: string): InteractPrompt | null {
+  /**
+   * `activeUtility` is the locally selected pocket, which can lead the snapshot by a tick so a
+   * chip tap or 3/4/5 key highlights immediately.
+   */
+  update(snap: Snapshot, localPlayerId: string, activeUtility?: UtilityType): InteractPrompt | null {
     const compact = window.innerHeight <= 460;
-    if (snap === this.lastSnapshot && localPlayerId === this.lastLocalId && compact === this.lastCompact) {
+    if (snap === this.lastSnapshot && localPlayerId === this.lastLocalId && compact === this.lastCompact &&
+        (activeUtility ?? null) === this.lastActiveUtility) {
       return this.lastPrompt;
     }
+    this.lastActiveUtility = activeUtility ?? null;
     this.minimapAnchor = null;
     this.lastSnapshot = snap;
     this.lastLocalId = localPlayerId;
@@ -428,8 +456,11 @@ export class HudView {
     }
 
     const twist = snap.phase === 'wave' && snap.nightTwist ? NIGHT_TWIST_LABELS[snap.nightTwist] : '';
-    this.twistTag.hidden = !twist;
-    this.twistTag.textContent = twist;
+    // A stalled Compound Generator outranks the night twist in the slim phase tag.
+    const tag = snap.generator && !snap.generator.online ? 'GEN DOWN' : twist;
+    this.twistTag.hidden = !tag;
+    setText(this.twistTag, tag);
+    this.twistTag.classList.toggle('is-gen-down', tag === 'GEN DOWN');
     if (twist && snap.wave !== this.lastTwistWave) {
       this.lastTwistWave = snap.wave;
       this.announceUntil = snap.tick + 3 * TICK_RATE;
@@ -515,16 +546,6 @@ export class HudView {
         ? `${localPlayer.primary.mag}/${WEAPONS[localPlayer.primary.weaponId].magSize}`
         : '--';
       const sidearmMag = `${localPlayer.sidearm.mag}/${WEAPONS.glock17.magSize}`;
-      const utilName =
-        localPlayer.utility === 'medkit'
-          ? 'MEDKIT'
-          : localPlayer.utility === 'stim'
-            ? 'STIM'
-            : localPlayer.utility === 'frag'
-              ? 'FRAG'
-              : 'NONE';
-      const utilLabel = localPlayer.utility ? `${utilName} ×${localPlayer.utilityCount}` : 'NONE';
-
       const primaryActive = localPlayer.activeSlot === 'primary' && Boolean(localPlayer.primary);
       const status = localPlayer.reloadTimer > 0
         ? `RELOADING ${activeDef.name}`
@@ -533,7 +554,6 @@ export class HudView {
       setText(primary.name, primaryName);
       setText(primary.detail!, primaryMag);
       setText(sidearm.detail!, `${sidearmMag} ∞`);
-      setText(utility.name, utilLabel);
       setText(resources.name, `AMMO ${localPlayer.ammo} · SALV ${localPlayer.salvage}`);
       setText(this.loadoutStatus, status || 'RES');
       for (const [slot, active] of [[primary, primaryActive], [sidearm, !primaryActive]] as const) {
@@ -542,7 +562,23 @@ export class HudView {
           slot.chip.setAttribute('aria-pressed', String(active));
         }
       }
-      utility.chip.classList.toggle('stim-active', localPlayer.stimTimer > 0);
+      const active = activeUtility && localPlayer.utilities[activeUtility] > 0 ? activeUtility : localPlayer.activeUtility;
+      for (const { type, chip, count } of this.utilityChips) {
+        const n = localPlayer.utilities[type];
+        setText(count, String(n));
+        const isActive = type === active;
+        chip.classList.toggle('is-active', isActive);
+        chip.classList.toggle('is-empty', n <= 0);
+        chip.classList.toggle('is-live', type === 'stim' && localPlayer.stimTimer > 0);
+        if (chip.getAttribute('aria-pressed') !== String(isActive)) chip.setAttribute('aria-pressed', String(isActive));
+      }
+      utility.chip.dataset.active = active;
+
+      // OUTSIDE IN THE DARK: slim warning once the player has lingered outside during a siege.
+      this.exposurePill.hidden = !(snap.phase === 'wave' && localPlayer.status === 'alive' &&
+        localPlayer.exposure > EXPOSURE_WARN_SEC);
+    } else {
+      this.exposurePill.hidden = true;
     }
 
     // 6. Contextual interact prompt
@@ -626,6 +662,7 @@ function snapshotToPseudoState(snap: Snapshot): GameState {
     worklamps: snap.worklamps,
     interiorDoors: snap.interiorDoors,
     windows: snap.windows,
+    generator: snap.generator,
     workbenchTier: snap.workbenchTier,
     workbenchProgress: snap.workbenchProgress,
     workbenchCraftIdx: snap.workbenchCraftIdx,

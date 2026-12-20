@@ -135,6 +135,7 @@ export class CutawayRenderer {
   // Smooth Day-Prep <-> Night-Siege lighting transition & lamp damage flicker
   private currentDarkness = 0;
   private outageSince = -1;
+  private exteriorMist = 0;
   private lampFlickerTimer = 0;
   private cursorScreenX = 0;
   private cursorScreenY = 0;
@@ -752,6 +753,7 @@ export class CutawayRenderer {
       this.drawWorklamps(ctx, snap);
       this.drawDoors(ctx, snap, dtSec);
       this.drawWorkbenchOverlay(ctx, snap);
+      this.drawGenerator(ctx, snap, nowMs);
       this.drawContainers(ctx, snap, localPlayerId, halfW, halfH);
       this.drawDrops(ctx, snap, halfW, halfH);
       this.actors.drawEnemies(ctx, snap, interpolator, dtSec, nowMs);
@@ -794,6 +796,8 @@ export class CutawayRenderer {
       this.drawTrainingMarkers(ctx, snap);
       this.drawEnemyTelegraphs(ctx, snap, interpolator, alpha, nowMs);
       this.drawBomberBeacons(ctx, snap, interpolator, alpha, nowMs);
+      this.actors.drawSpitterGlows(ctx, snap, interpolator, nowMs);
+      this.drawGeneratorBeacon(ctx, snap, nowMs);
       this.actors.drawEnemyHealthBars(ctx, snap, interpolator);
       this.actors.drawNameplates(ctx, snap);
       this.drawFloatingTexts(ctx);
@@ -1005,6 +1009,102 @@ export class CutawayRenderer {
         ctx.fillRect(wl.x - 13, wl.y - 20, Math.round(26 * ratio), 2);
       }
     }
+  }
+
+  /**
+   * Compound Generator: olive steel housing, finned motor, soot-stained exhaust and control panel.
+   * Online it idles with a faint vibration; stalled it sits dark with intermittent sparks.
+   */
+  private drawGenerator(ctx: CanvasRenderingContext2D, snap: Snapshot, nowMs: number): void {
+    const g = snap.generator;
+    if (!g) return;
+    const online = g.online;
+    const jitter = online ? Math.sin(nowMs * 0.09) * 0.45 : 0;
+    const x = g.x + jitter;
+    const y = g.y;
+    const { w, h } = g;
+
+    // Skid frame + body
+    ctx.fillStyle = '#1b1d1a';
+    ctx.fillRect(x - 2, y + h - 6, w + 4, 8);
+    ctx.fillStyle = online ? '#4a5236' : '#3b3f30';
+    ctx.fillRect(x, y, w, h - 2);
+    ctx.fillStyle = 'rgba(214, 220, 190, 0.12)';
+    ctx.fillRect(x + 2, y + 2, w - 4, 3);
+    ctx.fillStyle = 'rgba(8, 10, 8, 0.32)';
+    ctx.fillRect(x + 2, y + h - 9, w - 4, 4);
+
+    // Motor housing with cooling fins (left two thirds)
+    const mw = w * 0.58;
+    ctx.fillStyle = '#2a2e26';
+    ctx.fillRect(x + 5, y + 7, mw, h - 16);
+    ctx.fillStyle = '#5b6347';
+    for (let fx = x + 8; fx < x + 5 + mw - 2; fx += 5) ctx.fillRect(fx, y + 9, 2, h - 20);
+
+    // Exhaust pipe with soot stain
+    ctx.fillStyle = 'rgba(12, 12, 10, 0.5)';
+    ctx.beginPath();
+    ctx.ellipse(x + w - 8, y - 4, 9, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#232521';
+    ctx.fillRect(x + w - 12, y - 6, 8, 14);
+    ctx.fillStyle = '#0c0d0c';
+    ctx.fillRect(x + w - 11, y - 6, 6, 3);
+
+    // Control panel, fuel cap and the power LED
+    const px = x + mw + 9;
+    ctx.fillStyle = '#1d201c';
+    ctx.fillRect(px, y + 9, w - mw - 15, h - 20);
+    ctx.fillStyle = '#8a7b45';
+    ctx.beginPath();
+    ctx.arc(px + 5, y + h - 15, 3, 0, Math.PI * 2);
+    ctx.fill();
+    const pulse = 0.55 + 0.45 * Math.sin(nowMs * 0.006);
+    ctx.fillStyle = online ? (pulse > 0.5 ? '#fbbf24' : '#b7791f') : (Math.floor(nowMs / 260) % 2 ? '#ef4444' : '#3f1212');
+    ctx.fillRect(px + 3, y + 12, 5, 4);
+
+    ctx.strokeStyle = '#0e100e';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 4);
+
+    // Stalled: occasional sparks off the motor
+    if (!online && Math.floor(nowMs / 90) % 9 === 0) {
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      const sx = x + 10 + ((nowMs * 0.37) % (mw - 8));
+      ctx.moveTo(sx, y + 6);
+      ctx.lineTo(sx + 5, y - 3);
+      ctx.moveTo(sx + 2, y + 6);
+      ctx.lineTo(sx - 4, y - 1);
+      ctx.stroke();
+    }
+
+    // Damage bar when hurt
+    if (g.hp < g.maxHp) {
+      const pct = Math.max(0, g.hp / g.maxHp);
+      ctx.fillStyle = 'rgba(10, 12, 14, 0.88)';
+      ctx.fillRect(x - 1, y - 14, w + 2, 5);
+      ctx.fillStyle = pct > 0.35 ? '#fbbf24' : '#ef4444';
+      ctx.fillRect(x, y - 13, w * pct, 3);
+    }
+  }
+
+  /** The generator's LED drawn above the darkness so the house's power state reads at night. */
+  private drawGeneratorBeacon(ctx: CanvasRenderingContext2D, snap: Snapshot, nowMs: number): void {
+    const g = snap.generator;
+    if (!g || snap.phase !== 'wave') return;
+    const lx = g.x + g.w * 0.58 + 14.5;
+    const ly = g.y + 14;
+    const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.006);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = g.online ? 0.22 + 0.2 * pulse : (Math.floor(nowMs / 260) % 2 ? 0.45 : 0.06);
+    ctx.fillStyle = g.online ? '#f59e0b' : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(lx, ly, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawTrainingMarkers(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
@@ -1704,7 +1804,10 @@ export class CutawayRenderer {
     const lctx = this.lightCtx;
     if (!lctx) return;
 
-    const outage = snap.phase === 'wave' && snap.nightTwist === 'power_outage';
+    const twistOutage = snap.phase === 'wave' && snap.nightTwist === 'power_outage';
+    // A stalled Compound Generator cuts the ceiling lamps in any phase until someone repairs it.
+    const generatorDown = !!snap.generator && !snap.generator.online;
+    const outage = twistOutage || generatorDown;
     if (!outage) this.outageSince = -1;
     else if (this.outageSince < 0) this.outageSince = nowMs;
     const outageAge = nowMs - this.outageSince;
@@ -1713,11 +1816,12 @@ export class CutawayRenderer {
       : 1;
 
     const targetDarkness =
-      outage ? 0.86 : snap.phase === 'prep'
+      twistOutage ? 0.86 : snap.phase === 'prep'
         ? 0.3
-        : hasBoss || snap.wave >= 4
-          ? 0.8
-          : 0.68;
+        : generatorDown ? 0.84
+          : hasBoss || snap.wave >= 4
+            ? 0.8
+            : 0.68;
 
     if (this.currentDarkness === 0) {
       this.currentDarkness = targetDarkness;
@@ -1808,7 +1912,8 @@ export class CutawayRenderer {
       const pos = interpolator.getInterpolatedPlayerPos(p, localPlayerId, alpha);
       const aim = p.id === localPlayerId ? localAimAngle : interpolator.getInterpolatedPlayerAim(p);
 
-      if (!outage) cutoutCircle(pos.x, pos.y, 112, 0.92);
+      // OUTSIDE IN THE DARK: the exterior night mist squeezes the personal halo during a siege.
+      if (!twistOutage) cutoutCircle(pos.x, pos.y, p.exposure > 0 ? 82 : 112, p.exposure > 0 ? 0.82 : 0.92);
 
       const sp = this.worldToScreen(pos.x, pos.y, viewportW, viewportH);
       const sx = sp.x + this.shakeX;
@@ -1863,6 +1968,17 @@ export class CutawayRenderer {
         ctx.arc(x, y, sr, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    // Thick exterior night mist over the whole view while the local player is exposed outside.
+    const local = snap.players.find((p) => p.id === localPlayerId);
+    const mistTarget = local && local.status === 'alive' && local.exposure > 0 ? Math.min(1, local.exposure / 2.5) : 0;
+    this.exteriorMist += (mistTarget - this.exteriorMist) * (1 - Math.exp(-3 * dtSec));
+    if (this.exteriorMist > 0.01) {
+      ctx.globalAlpha = 0.16 * this.exteriorMist;
+      ctx.fillStyle = '#56615d';
+      ctx.fillRect(0, 0, viewportW, viewportH);
+      ctx.globalAlpha = 1;
     }
 
     // Warm steady halogen tint for deployed Worklamps (persists through POWER OUTAGE)

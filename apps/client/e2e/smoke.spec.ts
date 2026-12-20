@@ -985,3 +985,78 @@ test('Painted furniture props: every manifest PNG loads 200 and map chunks rebak
   expect(missing).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+test('Utility pockets: three chips in the centered dock switch the active pocket on desktop and touch', async ({ browser, baseURL }) => {
+  const { createGameState, serializeCheckpoint } = await import('../../../packages/engine/dist/index.js');
+  const state = createGameState({ seed: 23, players: [{ id: 'lead', name: 'Lead' }] });
+  state.players.lead.utilities = { medkit: 2, frag: 3, stim: 1 };
+  state.players.lead.activeUtility = 'medkit';
+  const checkpoint = serializeCheckpoint(state);
+
+  for (const [width, height] of [[1280, 720], [844, 390], [390, 844]]) {
+    const touch = width < 1000;
+    const context = await browser.newContext({ baseURL, viewport: { width, height }, hasTouch: touch });
+    try {
+      const page = await context.newPage();
+      const errors: string[] = [];
+      const missing: string[] = [];
+      page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('response', (response) => { if (response.status() >= 400) missing.push(response.url()); });
+      await page.goto('/');
+      await page.evaluate((saved) => localStorage.setItem('chokepoint_wave_checkpoint_v1', saved), checkpoint);
+      await page.reload();
+      const resume = page.getByTestId('btn-resume-solo');
+      if (touch) await resume.tap();
+      else await resume.click();
+      await expect(page.getByTestId('hud-layer')).toBeVisible();
+      if (height > width) await page.getByTestId('btn-dismiss-rotate').tap();
+
+      const dock = page.getByTestId('util-dock');
+      const loadout = page.getByTestId('loadout-bar');
+      await expect(dock).toBeVisible();
+      const bar = (await loadout.boundingBox())!;
+      expect(Math.abs(bar.x + bar.width / 2 - width / 2)).toBeLessThan(1);
+      const chip = (type: string) => page.getByTestId(`util-${type}`);
+      for (const [type, count] of [['medkit', '2'], ['frag', '3'], ['stim', '1']] as const) {
+        await expect(chip(type)).toBeVisible();
+        await expect(chip(type)).toHaveText(count);
+        await expect(chip(type).locator(`svg[data-icon="${type}"]`)).toBeVisible();
+        const box = (await chip(type).boundingBox())!;
+        expect(box.x >= bar.x && box.x + box.width <= bar.x + bar.width + 0.5, `${type} inside the dock`).toBe(true);
+        expect(box.y >= bar.y && box.y + box.height <= bar.y + bar.height + 0.5, `${type} inside the dock`).toBe(true);
+      }
+      await expect(chip('medkit')).toHaveClass(/is-active/);
+      await assertHudNoOverlap(page);
+      await assertNoOverflow(page);
+
+      const activeInSnapshot = async () => (await page.evaluate(() =>
+        (window as unknown as { __chokepointDebug: { getSnapshot: () => { players: Array<{ activeUtility: string }> } } })
+          .__chokepointDebug.getSnapshot().players[0].activeUtility));
+      if (touch) {
+        await chip('frag').tap();
+        await expect(chip('frag')).toHaveClass(/is-active/);
+        await expect(chip('medkit')).not.toHaveClass(/is-active/);
+        await expect(page.getByTestId('touch-util').locator('svg[data-icon="frag"]')).toBeVisible();
+        await expect(page.getByTestId('touch-util')).toContainText('×3');
+        await expect.poll(activeInSnapshot).toBe('frag');
+        expect(await page.evaluate(() =>
+          document.elementFromPoint(48, window.innerHeight - 35)?.getAttribute('data-testid'),
+        )).toBe('touch-move-zone');
+      } else {
+        await page.keyboard.press('Digit4');
+        await expect(chip('frag')).toHaveClass(/is-active/);
+        await expect.poll(activeInSnapshot).toBe('frag');
+        await chip('stim').click();
+        await expect(chip('stim')).toHaveClass(/is-active/);
+        await expect(chip('frag')).not.toHaveClass(/is-active/);
+        await expect.poll(activeInSnapshot).toBe('stim');
+      }
+      await assertHudNoOverlap(page);
+      expect(missing).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});

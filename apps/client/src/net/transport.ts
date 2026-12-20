@@ -1,6 +1,6 @@
 import { parseMapId, type GameMode, type MapId, type PlayerInput, type SimEvent, type Snapshot } from '@chokepoint/engine';
 
-export const COOP_APP_ID = 'chokepoint-coop-v06';
+export const COOP_APP_ID = 'chokepoint-coop-v07';
 
 export interface LobbyMember {
   id: string;
@@ -143,6 +143,7 @@ export type WireSnapshot = Omit<
   | 'worklamps'
   | 'interiorDoors'
   | 'windows'
+  | 'generator'
   | 'workbenchTier'
   | 'workbenchProgress'
   | 'workbenchCraftIdx'
@@ -156,6 +157,8 @@ export type WireSnapshot = Omit<
   worklamps?: Snapshot['worklamps'];
   interiorDoors?: Snapshot['interiorDoors'];
   windows?: Snapshot['windows'];
+  /** Sent with every fortification frame; `null` on maps without a generator. */
+  generator?: Snapshot['generator'];
   workbenchTier?: Snapshot['workbenchTier'];
   workbenchProgress?: Snapshot['workbenchProgress'];
   workbenchCraftIdx?: Snapshot['workbenchCraftIdx'];
@@ -174,6 +177,12 @@ function lootChanged(snap: Snapshot, prev: Snapshot | null): boolean {
 
 function fortChanged(snap: Snapshot, prev: Snapshot | null): boolean {
   if (!prev) return true;
+  const gen = snap.generator;
+  const oldGen = prev.generator;
+  if ((gen === null) !== (oldGen === null) ||
+      (gen && oldGen && (gen.hp !== oldGen.hp || gen.online !== oldGen.online || gen.intact !== oldGen.intact))) {
+    return true;
+  }
   if (
     snap.workbenchTier !== prev.workbenchTier ||
     snap.workbenchProgress !== prev.workbenchProgress ||
@@ -220,6 +229,7 @@ export function snapshotForWire(
     worklamps,
     interiorDoors,
     windows,
+    generator,
     workbenchTier,
     workbenchProgress,
     workbenchCraftIdx,
@@ -233,7 +243,7 @@ export function snapshotForWire(
     fortTick: sendFort ? snap.tick : fortTick,
     ...(sendLoot ? { containers, drops } : {}),
     ...(sendFort
-      ? { barricades, traps, worklamps, interiorDoors, windows, workbenchTier, workbenchProgress, workbenchCraftIdx }
+      ? { barricades, traps, worklamps, interiorDoors, windows, generator, workbenchTier, workbenchProgress, workbenchCraftIdx }
       : {}),
   };
 }

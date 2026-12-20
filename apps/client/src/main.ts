@@ -83,6 +83,7 @@ class ChokepointApp {
 
     this.hud = new HudView(appEl, {
       onSwapWeapon: () => this.input.triggerWeaponSwap(),
+      onSelectUtility: (type) => this.input.chooseUtility(type),
       onToggleReady: () => this.input.triggerReadyToggle(),
       onToggleMute: () => {
         const next = !this.audio.isMuted();
@@ -375,7 +376,8 @@ class ChokepointApp {
         localPlayer.y >= zone.y && localPlayer.y < zone.y + zone.h,
       );
       this.audio.tick(snap, localId, dtSec, indoors);
-      prompt = this.hud.update(snap, localId);
+      this.input.syncUtility(localPlayer);
+      prompt = this.hud.update(snap, localId, this.input.displayedUtility(localPlayer));
       touchMode = this.input.isTouchMode() || (!this.touch.el.hidden &&
         (!cursor.active || this.coarsePointer.matches));
       if (prompt) {
@@ -413,7 +415,7 @@ class ChokepointApp {
       this.hud.updateTrainingObjective(snap.phase === 'gameover' ? undefined : snap.tutorialStep, touchMode, minimap);
       this.hud.positionInteractPrompt(prompt, target ? this.renderer.projectInteractTarget(target.x, target.y) : null,
         touchMode, action, minimap);
-      this.touch.update(localPlayer, prompt, action);
+      this.touch.update(localPlayer, prompt, action, this.input.displayedUtility(localPlayer));
     }
 
     requestAnimationFrame((t) => this.frame(t));

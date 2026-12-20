@@ -1,4 +1,4 @@
-import { DASH_COOLDOWN_SEC, type InteractPrompt, type PlayerState } from '@chokepoint/engine';
+import { DASH_COOLDOWN_SEC, type InteractPrompt, type PlayerState, type UtilityType } from '@chokepoint/engine';
 import type { TouchInputState } from './input';
 import { icon, type IconName } from './icons';
 
@@ -149,7 +149,9 @@ export class TouchControlsView {
     }, touchOnly);
   }
 
-  update(player: PlayerState | undefined, prompt: InteractPrompt | null, action: IconName): void {
+  update(
+    player: PlayerState | undefined, prompt: InteractPrompt | null, action: IconName, activeUtility?: UtilityType,
+  ): void {
     for (const control of this.heldInteractControls) {
       if (control.hidden || this.el.hidden) {
         this.heldInteractControls.delete(control);
@@ -164,13 +166,15 @@ export class TouchControlsView {
     this.useCost.hidden = prompt?.cost === undefined || prompt.affordable === false;
     if (!this.useCost.hidden) this.useCost.textContent = String(prompt?.cost);
 
-    const utility = player?.utility;
-    const count = player?.utilityCount ?? 0;
+    // The UTIL pad fires the active pocket; its icon and count follow a chip tap immediately.
+    const utility = activeUtility ?? player?.activeUtility;
+    const count = utility && player ? player.utilities[utility] : 0;
     const utilityLabel = utility === 'medkit' ? 'Medkit' : utility === 'frag' ? 'Frag grenade' : 'Stim';
-    this.updateIcon(this.utilityBtn, '.touch-util-icon', utility ?? 'hand',
+    this.updateIcon(this.utilityBtn, '.touch-util-icon', utility && count > 0 ? utility : 'hand',
       utility && count > 0 ? `Use ${utilityLabel} (×${count})` : 'No utility equipped');
     this.utilityCount.hidden = !utility || count === 0;
-    if (!this.utilityCount.hidden) this.utilityCount.textContent = `×${count}`;
+    const countText = `×${count}`;
+    if (!this.utilityCount.hidden && this.utilityCount.textContent !== countText) this.utilityCount.textContent = countText;
     this.reloadBtn.classList.toggle('is-reloading', (player?.reloadTimer ?? 0) > 0);
 
     if (player && player.dashCooldown > 0) {

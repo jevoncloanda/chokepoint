@@ -106,6 +106,7 @@ export class TrysteroPeerTransport implements NetTransport {
         const workbenchTier = frame.workbenchTier ?? previous?.workbenchTier;
         const workbenchProgress = frame.workbenchProgress ?? previous?.workbenchProgress;
         const workbenchCraftIdx = frame.workbenchCraftIdx ?? previous?.workbenchCraftIdx;
+        const generator = frame.generator !== undefined ? frame.generator : previous?.generator ?? null;
         if (
           !containers || !drops || !barricades || !traps || !worklamps || !interiorDoors || !windows ||
           workbenchTier === undefined || workbenchProgress === undefined || workbenchCraftIdx === undefined
@@ -120,6 +121,7 @@ export class TrysteroPeerTransport implements NetTransport {
           worklamps,
           interiorDoors,
           windows,
+          generator,
           workbenchTier,
           workbenchProgress,
           workbenchCraftIdx,

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPlayerToState,
+  AMBUSH_MAX_PER_PLAYER,
+  AMBUSH_MAX_TOTAL,
+  EXPOSURE_AMBUSH_SEC,
+  GENERATOR_MAX_HP,
+  GENERATOR_REPAIR_COST,
+  GENERATOR_REPAIR_SEC,
+  GENERATOR_WAVE_BONUS,
+  isPowerOut,
+  OUTDOOR_DASH_RECOVERY,
+  UTILITY_CAP,
   applyDamageToPlayer,
   BARRICADE_BUILD_HOLD_SEC,
   BARRICADE_COST,
@@ -506,8 +516,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(p.primary.mag).toBe(WEAPONS.m249.magSize - 1);
 
     // 3. Stim boosts movement speed and reload haste
-    p.utility = 'stim';
-    p.utilityCount = 1;
+    p.utilities.stim = 1;
+    p.activeUtility = 'stim';
     const stimInp = createNeutralInput(3);
     stimInp.useUtility = true;
     const stimEvs = stepSimulation(state, { p1: stimInp });
@@ -1164,8 +1174,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
     state.wave = 7;
     state.totalKills = 94;
     state.players.p1.primary = { weaponId: 'm24', mag: 8 };
-    state.players.p1.utility = 'stim';
-    state.players.p1.utilityCount = 2;
+    state.players.p1.utilities = { medkit: 1, frag: 3, stim: 2 };
+    state.players.p1.activeUtility = 'stim';
     state.barricades[0].hp = 90;
 
     const restored = restoreCheckpoint(serializeCheckpoint(state));
@@ -1174,7 +1184,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(restored.targetWaves).toBe(MARATHON_MAX_WAVE);
     expect(restored.wave).toBe(7);
     expect(restored.players.p1.primary?.weaponId).toBe('m24');
-    expect(restored.players.p1.utility).toBe('stim');
+    expect(restored.players.p1.utilities).toEqual({ medkit: 1, frag: 3, stim: 2 });
+    expect(restored.players.p1.activeUtility).toBe('stim');
     expect(restored.barricades[0].hp).toBe(90);
     assertStateHealthy(restored);
   });
@@ -1187,8 +1198,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     const p = state.players.p1;
     p.salvage = 40;
     p.ammo = 10;
-    p.utility = null;
-    p.utilityCount = 0;
+    p.utilities = { medkit: 0, frag: 0, stim: 0 };
 
     const ammoBench = DEFAULT_MAP.supplyStations.find((s) => s.kind === 'ammo')!;
     p.x = ammoBench.x;
@@ -1205,8 +1215,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
     const buyMed = createNeutralInput(3);
     buyMed.interact = true;
     stepSimulation(state, { p1: buyMed });
-    expect(p.utility).toBe('medkit');
-    expect(p.utilityCount).toBe(1);
+    expect(p.utilities.medkit).toBe(1);
+    expect(p.activeUtility).toBe('medkit');
   });
 
   it('breaches the Precinct outer gate before the inner sally port from the south', () => {
@@ -1564,15 +1574,14 @@ describe('CHOKEPOINT pure co-op engine', () => {
 
     // Tier 2 unlocks Frag Grenades at ordnance station
     p1.salvage = 200;
-    p1.utility = null;
-    p1.utilityCount = 0;
+    p1.utilities = { medkit: 0, frag: 0, stim: 0 };
     p1.x = ordnance.x;
     p1.y = ordnance.y;
     const fragPrompt = findBestInteractPrompt(state, p1, map, ordnance.id);
     expect(fragPrompt).toMatchObject({ kind: 'bench', cost: BENCH_FRAG_COST, affordable: true });
     tapInteract('p1');
-    expect(p1.utility).toBe('frag');
-    expect(p1.utilityCount).toBe(1);
+    expect(p1.utilities.frag).toBe(1);
+    expect(p1.activeUtility).toBe('frag');
 
     // Tier 2 unlocks M870 / MP5 / AK-47 rotation at armory station
     p1.x = armory.x;
@@ -1612,12 +1621,12 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(doorN.hp).toBe(doorN.maxHp);
 
     // Tier 3 unlocks Stim Packs at Workbench and M24 / M249 at Armory
-    p1.utility = null;
-    p1.utilityCount = 0;
+    p1.utilities.stim = 0;
     const stimPrompt = findBestInteractPrompt(state, p1, map, bench.id);
     expect(stimPrompt).toMatchObject({ kind: 'bench', cost: BENCH_STIM_COST, affordable: true });
     tapInteract('p1');
-    expect(p1.utility).toBe('stim');
+    expect(p1.utilities.stim).toBe(1);
+    expect(p1.utilities.frag).toBe(1);
 
     p1.x = armory.x;
     p1.y = armory.y;
@@ -1871,5 +1880,215 @@ describe('CHOKEPOINT pure co-op engine', () => {
       if (crawler.animState === 'crawl') sawCrawl = true;
     }
     expect(sawCrawl).toBe(true);
+  });
+});
+
+describe('Defend the house: utility pockets, Compound Generator and night exposure', () => {
+  const outdoorSpot = (map: MapDef) => {
+    const b = map.compoundBounds;
+    const solids = [...map.walls, ...map.lowCover, ...map.windows];
+    for (let d = 320; d < 900; d += 40) {
+      for (const [x, y] of [[b.x - d, b.y + b.h / 2], [b.x + b.w + d, b.y + b.h / 2], [b.x + b.w / 2, b.y - d], [b.x + b.w / 2, b.y + b.h + d]]) {
+        if (x < 80 || y < 80 || x > map.width - 80 || y > map.height - 80) continue;
+        if (solids.some((r) => circleIntersectsRect(x, y, PLAYER_RADIUS + 6, r))) continue;
+        if (map.zones.some((z) => (z.kind === 'compound_floor' || z.kind === 'outbuilding_floor') &&
+            circleIntersectsRect(x, y, PLAYER_RADIUS + 6, z))) continue;
+        return { x, y };
+      }
+    }
+    throw new Error(`no outdoor spot on ${map.id}`);
+  };
+
+  it('carries Medkit, Frag and Stim pockets at once, switches and auto-falls back, and round-trips checkpoints', () => {
+    const state = createGameState({ seed: 77, players: [{ id: 'p1', name: 'Packer' }] });
+    const p = state.players.p1;
+    expect(p.utilities).toEqual({ medkit: 1, frag: 0, stim: 0 });
+    expect(p.activeUtility).toBe('medkit');
+
+    const events: SimEvent[] = [];
+    const offer = (type: 'medkit' | 'frag' | 'stim', i: number) => {
+      const id = `pocket_${type}_${i}`;
+      state.drops.push({ id, kind: 'utility', x: p.x, y: p.y, amount: 1, utilityType: type });
+      return pickupInteractiveDrop(state, p, id, events);
+    };
+    // Frags and Stims never displace the Medkit (and vice versa); each pocket caps at 3.
+    expect([0, 1, 2, 3].map((i) => offer('frag', i))).toEqual([true, true, true, false]);
+    expect([0, 1, 2, 3].map((i) => offer('stim', i))).toEqual([true, true, true, false]);
+    expect([0, 1, 2].map((i) => offer('medkit', i))).toEqual([true, true, false]);
+    expect(p.utilities).toEqual({ medkit: UTILITY_CAP, frag: UTILITY_CAP, stim: UTILITY_CAP });
+    expect(state.drops.filter((d) => d.kind === 'utility')).toHaveLength(3);
+    state.drops = [];
+
+    const select = createNeutralInput(1);
+    select.selectUtility = 'frag';
+    stepSimulation(state, { p1: select });
+    expect(p.activeUtility).toBe('frag');
+
+    for (let i = 0; i < 3; i++) {
+      const throwFrag = createNeutralInput(state.tick + 1);
+      throwFrag.useUtility = true;
+      stepSimulation(state, { p1: throwFrag });
+      stepSimulation(state, { p1: createNeutralInput(state.tick + 1) });
+    }
+    expect(p.utilities).toEqual({ medkit: 3, frag: 0, stim: 3 });
+    expect(p.activeUtility).toBe('medkit');
+
+    // An empty pocket cannot be selected; the active one stays put.
+    const empty = createNeutralInput(state.tick + 1);
+    empty.selectUtility = 'frag';
+    stepSimulation(state, { p1: empty });
+    expect(p.activeUtility).toBe('medkit');
+
+    p.activeUtility = 'stim';
+    const restored = restoreCheckpoint(serializeCheckpoint(state));
+    expect(restored.players.p1.utilities).toEqual({ medkit: 3, frag: 0, stim: 3 });
+    expect(restored.players.p1.activeUtility).toBe('stim');
+
+    // Checkpoints written before the pockets still restore their single slot.
+    const legacy = JSON.parse(serializeCheckpoint(state));
+    delete legacy.players[0].utilities;
+    delete legacy.players[0].activeUtility;
+    legacy.players[0].utility = 'frag';
+    legacy.players[0].utilityCount = 2;
+    const fromLegacy = restoreCheckpoint(JSON.stringify(legacy));
+    expect(fromLegacy.players.p1.utilities).toEqual({ medkit: 0, frag: 2, stim: 0 });
+    expect(fromLegacy.players.p1.activeUtility).toBe('frag');
+  });
+
+  it('places a solid 220 HP Compound Generator in each survival compound and none in the Training Yard', () => {
+    for (const mapId of ['safehouse', 'precinct', 'clinic'] as const) {
+      const map = getMapById(mapId);
+      const state = createGameState({ seed: 3, mapId, players: [{ id: 'p1', name: 'Tech' }] });
+      expect(state.generator).toMatchObject({ hp: GENERATOR_MAX_HP, maxHp: GENERATOR_MAX_HP, online: true });
+      expect(map.generator && map.lowCover.includes(map.generator)).toBe(true);
+      const g = map.generator!;
+      expect(isInsideCompound(g.x + g.w / 2, g.y + g.h / 2, map)).toBe(true);
+      for (const door of map.doorways) {
+        const dx = Math.max(0, door.x - g.x - g.w, g.x - door.x - door.w);
+        const dy = Math.max(0, door.y - g.y - g.h, g.y - door.y - door.h);
+        expect(Math.hypot(dx, dy), `${mapId} ${door.label}`).toBeGreaterThanOrEqual(80);
+      }
+      for (const spot of [...map.playerSpawns, ...map.supplyStations, ...map.containerSpawns]) {
+        expect(circleIntersectsRect(spot.x, spot.y, 40, g), `${mapId} at (${spot.x}, ${spot.y})`).toBe(false);
+      }
+      assertMapInvariants(map);
+    }
+    expect(createGameState({ mapId: 'tutorial', players: [{ id: 'p1', name: 'Rookie' }] }).generator).toBeNull();
+  });
+
+  it('raiders bash the Generator once the house is empty, stall it into a Power Outage, and a 25 Salvage hold repairs it', () => {
+    const map = getMapById('safehouse');
+    const state = createGameState({ seed: 21, mapId: 'safehouse', players: [{ id: 'p1', name: 'Runner' }] });
+    const p = state.players.p1;
+    Object.assign(p, outdoorSpot(map));
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 0;
+    const gen = state.generator!;
+    const rng = createRng(9);
+    for (let i = 0; i < 9; i++) {
+      spawnSpecificEnemy(state, 'swarmer', map, rng, { x: gen.x - 70 - (i % 3) * 34, y: gen.y + 120 + Math.floor(i / 3) * 34 });
+    }
+    gen.hp = 40;
+    const seen: SimEvent['type'][] = [];
+    for (let t = 0; t < 400 && gen.online; t++) {
+      p.hp = PLAYER_MAX_HP;
+      for (const ev of stepSimulation(state, {})) seen.push(ev.type);
+    }
+    expect(seen).toContain('generator_damaged');
+    expect(seen).toContain('generator_down');
+    expect(gen).toMatchObject({ hp: 0, online: false, intact: false });
+    expect(isPowerOut(state)).toBe(true);
+    assertStateHealthy(state);
+
+    // Workbench crafting is disabled during the outage.
+    state.phase = 'prep';
+    state.enemies = [];
+    const bench = map.supplyStations.find((s) => s.kind === 'workbench')!;
+    Object.assign(p, { x: bench.x, y: bench.y + 30 });
+    expect(findBestInteractPrompt(state, p, map, bench.id)).toMatchObject({ label: 'Workbench · Power Out', affordable: false });
+
+    // Hold the action at the generator: 25 Salvage restores full HP and the lights.
+    Object.assign(p, { x: gen.x + gen.w / 2, y: gen.y + gen.h + PLAYER_RADIUS + 8, salvage: GENERATOR_REPAIR_COST + 5 });
+    expect(findBestInteractPrompt(state, p, map)).toMatchObject({ kind: 'generator', cost: GENERATOR_REPAIR_COST, affordable: true });
+    const repaired: SimEvent['type'][] = [];
+    for (let t = 0; t < Math.ceil(GENERATOR_REPAIR_SEC / DT) + 2; t++) {
+      const hold = createNeutralInput(state.tick + 1);
+      hold.interact = true;
+      for (const ev of stepSimulation(state, { p1: hold })) repaired.push(ev.type);
+    }
+    expect(repaired).toContain('generator_repaired');
+    expect(gen).toMatchObject({ hp: GENERATOR_MAX_HP, online: true });
+    expect(p.salvage).toBe(5);
+    expect(isPowerOut(state)).toBe(false);
+  });
+
+  it('awards +20 Salvage to each squadmate only when the Generator stays online for the whole wave', () => {
+    for (const intact of [true, false]) {
+      const state = createGameState({ seed: 8, mapId: 'precinct', players: [{ id: 'p1', name: 'A' }, { id: 'p2', name: 'B' }] });
+      const ready = createNeutralInput(1);
+      ready.ready = true;
+      stepSimulation(state, { p1: ready, p2: ready });
+      expect(state.phase).toBe('wave');
+      state.enemies = [];
+      state.enemiesRemainingToSpawn = 0;
+      state.pendingBoss = undefined;
+      if (!intact) state.generator!.intact = false;
+      const before = [state.players.p1.salvage, state.players.p2.salvage];
+      const events = stepSimulation(state, {});
+      expect(state.phase).toBe('prep');
+      const bonus = intact ? GENERATOR_WAVE_BONUS : 0;
+      expect([state.players.p1.salvage, state.players.p2.salvage]).toEqual(before.map((s) => s + 15 + bonus));
+      expect(events.some((e) => e.type === 'generator_bonus')).toBe(intact);
+    }
+  });
+
+  it('exposes players outside only during a siege: slower dash recovery, a warning timer and bounded treeline ambushes', () => {
+    const map = getMapById('clinic');
+    const state = createGameState({ seed: 31, mapId: 'clinic', players: [{ id: 'p1', name: 'Scout' }, { id: 'p2', name: 'Anchor' }] });
+    const scout = state.players.p1;
+    const anchor = state.players.p2;
+    Object.assign(scout, outdoorSpot(map));
+
+    // Prep scavenging is 100% safe.
+    scout.dashCooldown = 1;
+    for (let t = 0; t < 20; t++) stepSimulation(state, {});
+    expect(scout.exposure).toBe(0);
+    expect(scout.dashCooldown).toBe(0);
+    expect(state.enemies).toHaveLength(0);
+
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 40;
+    state.spawnTimer = 9999;
+    scout.dashCooldown = 1;
+    anchor.dashCooldown = 1;
+    for (let t = 0; t < 20; t++) stepSimulation(state, {});
+    expect(scout.exposure).toBeCloseTo(1, 5);
+    expect(scout.dashCooldown).toBeCloseTo(1 - OUTDOOR_DASH_RECOVERY, 5);
+    expect(anchor.exposure).toBe(0);
+    expect(anchor.dashCooldown).toBe(0);
+    expect(state.enemies).toHaveLength(0);
+
+    let ambushes = 0;
+    for (let t = 0; t < 600; t++) {
+      scout.hp = PLAYER_MAX_HP;
+      Object.assign(scout, { status: 'alive' });
+      const events = stepSimulation(state, {});
+      ambushes += events.filter((e) => e.type === 'ambush').length;
+      const stalkers = state.enemies.filter((e) => e.ambush);
+      expect(stalkers.length).toBeLessThanOrEqual(AMBUSH_MAX_TOTAL);
+      expect(stalkers.filter((e) => Math.hypot(e.x - scout.x, e.y - scout.y) < 1000).length)
+        .toBeLessThanOrEqual(AMBUSH_MAX_PER_PLAYER);
+    }
+    expect(scout.exposure).toBeGreaterThan(EXPOSURE_AMBUSH_SEC);
+    expect(ambushes).toBeGreaterThanOrEqual(1);
+    expect(state.enemiesRemainingToSpawn).toBe(40);
+    assertStateHealthy(state);
+
+    // The Training Yard never exposes the trainee.
+    const training = createGameState({ mapId: 'tutorial', players: [{ id: 'p1', name: 'Rookie' }] });
+    training.phase = 'wave';
+    Object.assign(training.players.p1, { x: 1000, y: 300 });
+    for (let t = 0; t < 10; t++) stepSimulation(training, {});
+    expect(training.players.p1.exposure).toBe(0);
   });
 });

@@ -1,5 +1,45 @@
 # CHOKEPOINT — Implementation Progress
 
+## Defend the House: Compound Generator, Night Exposure, Utility Pockets and Spitter Fix (`feat/defend-house-multi-util-spitter-fix`)
+
+### Spitter visual fix (`render/actors.ts`, `render/assets.ts`, `canvas-renderer.ts`)
+- The opaque 55%-radius acid disc drawn over the Spitter's head is gone. Spitters now draw only the Riley Gombart zombie sprite with an acidic-olive tint (`#6b7a1f` at 30%). They switch to `zombie_attack.png` while spitting, with the frame driven by the spit animation phase.
+- Readability comes from a small swelling bile sac on the throat and a `#bef264` jaw seam. A pulsing `#84cc16`/`#bef264` jaw glow is drawn above the night darkness with additive blending. There is no `shadowBlur` and no per-frame string allocation.
+
+### Compound Generator (`engine/map.ts`, `ai.ts`, `fortify.ts`, `sim.ts`)
+- Each survival map's main room has a 64×44 Generator with 220 HP. It sits in the Safehouse living room, the Precinct lobby and the Clinic triage atrium. The Training Yard has none. A script placed each one at least 92 from walls, 80 from doorways, 60 from windows and 70 from cover, and clear of stations, loot, traps, worklamps, spawns and dressing. The Generator is also low cover, so it collides and blocks navigation, and every geometry and reachability invariant still passes.
+- Roughly one in three ordinary melee zombies is a raider (swarmer, brute or shielder, chosen by a fixed hash of the enemy id). During a siege a raider walks to the Generator and bashes it, once no living player is inside the compound or once the raider itself has breached. A player within 150 units still takes priority.
+- At 0 HP the Generator stalls and starts a Power Outage. The ceiling lamps cut out, the view darkens to 0.84, the Workbench and Weapon Rack show `Power Out` and refuse crafting, and the phase tag reads `GEN DOWN`. Holding the action at the Generator for 1.0 s costs 25 Salvage and restores full HP and power.
+- A wave cleared with the Generator online the whole time gives every squadmate +20 Salvage, with a pickup label and a soft chime.
+- The art is procedural: olive housing, finned motor, a soot-stained exhaust, a control panel, an amber power LED (red and blinking when stalled), sparks while stalled, and an HP bar when damaged. A 64×44 plinth and cable are baked into the chunk. A low two-voice hum plays near a running Generator.
+
+### Night Siege outdoor danger (`OUTSIDE IN THE DARK`)
+- This applies only during a wave and never in Prep or the Training Yard. Outside the compound, `exposure` counts up, dash cooldown recovers at 0.65×, the personal light halo shrinks from 112 to 82, and a grey-green mist fades in.
+- After 3.5 s outside, the slim `EXPOSED · RETURN INSIDE` pill appears. After 5 s, a Darkwood Stalker spawns every 6 s: a fast swarmer (1.3× speed, 80% HP) placed 640–780 units out on the far side of the player, away from the compound and off-screen.
+- Stalkers are capped at 2 near one player and 6 overall. They do not count toward the wave's spawn total and stop once the regular wave is dead, so exposure can never stall a wave.
+
+### Utility pockets (`types.ts`, `combat.ts`, `loot.ts`, `fortify.ts`, `bot.ts`, `ui/*`)
+- `utilities: { medkit, frag, stim }` (each capped at 3) and `activeUtility` replace the single slot. Pickups and bench purchases fill only their own pocket and never drop another type. Using the last charge falls back to the next pocket that has charges, and empty pockets cannot be selected.
+- `PlayerInput.selectUtility` carries selection to the host. Squad bots select a Medkit or Stim before using it.
+- The dock's `UTIL` slot now holds three inline-SVG chips with counts. Empty chips are dimmed and the active chip has a highlighted border.
+- **PC controls:** `3`/`4`/`5` select Medkit, Frag or Stim, and pressing the key of the already-active pocket uses it. `Q`, `RMB`, `C` and `F` during a wave use the active pocket. Clicking a chip selects it. Weapon swap stays on `1`, `2` and the mouse wheel. The lobby hint is updated.
+- **Touch controls:** tapping a chip selects that pocket and immediately updates the right-side `UTIL` pad's icon and count. Tapping the pad fires the active pocket.
+- Checkpoints store the pockets and still restore older single-slot saves. The co-op app id is now `chokepoint-coop-v07`. Generator state goes out with every fortification frame and is part of the `fortTick` change check. Checkpoints save Generator HP.
+
+### Verification
+- `npm run typecheck` passed, and `npm test` passed 51 of 51. The 5 new engine tests cover:
+  - holding three charges of each pocket at once, switching pockets, automatic fallback, and checkpoint round-trips, including legacy saves;
+  - Generator placement and invariants on all three maps, and no Generator in the Training Yard;
+  - raider bashing, Power Outage and the bench lockout, and the 25 Salvage repair;
+  - the +20 bonus with the Generator intact versus damaged;
+  - siege-only exposure, 0.65× dash recovery, and capped ambushes that leave the wave count untouched.
+- The 1-, 4- and 6-bot wave-one sims on every map still clear with no trapped bodies.
+- `npm run build` passed. `apps/client/dist` contains 50 files totaling 706,153 bytes.
+- The audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- `npm run test:e2e`: 15 of 15 passed, the 14 existing specs plus a new utility-pocket spec, with no screenshots. The new spec runs at 1280×720, 844×390 and 390×844. It checks that all three chips sit inside the centred dock with no HUD overlap or overflow, and that `4` and a chip click (desktop) or a chip tap (touch) switch the active pocket in both the HUD and the snapshot. On touch it also checks that the `UTIL` pad shows the Frag icon and `×3`, and that the move-stick zone stays clear.
+
+---
+
 ## Painted Top-Down Furniture PNGs with Darkwood Grading (`feat/painted-prop-png-overhaul`)
 
 - `apps/client/public/assets/props/` holds 21 curated PNGs plus `CREDITS.txt`, 125,692 bytes in total. `scripts/optimize-props.py` crops each pick to its alpha bounds, downsamples it with Lanczos to a 112–256 px longest edge, pads it by 2 px, and saves it as an optimised 256-colour PNG. The raw `BasicFurniture/` and CraftPix folders (102 MB) were deleted and never committed.

@@ -52,6 +52,24 @@ export const BENCH_T3_WEAPON_COST = 70;
 export const WORKBENCH_T2_COST = 60;
 export const WORKBENCH_T3_COST = 110;
 
+/** Every utility type has its own pocket, each capped at this many charges. */
+export const UTILITY_CAP = 3;
+/** Order of the utility pockets in the loadout dock and the 3/4/5 hotkeys. */
+export const UTILITY_ORDER = ['medkit', 'frag', 'stim'] as const;
+
+export const GENERATOR_MAX_HP = 220;
+export const GENERATOR_REPAIR_COST = 25;
+export const GENERATOR_REPAIR_SEC = 1.0;
+export const GENERATOR_WAVE_BONUS = 20;
+/** Seconds outside the compound during a siege before the HUD warns, and before ambushes start. */
+export const EXPOSURE_WARN_SEC = 3.5;
+export const EXPOSURE_AMBUSH_SEC = 5;
+export const AMBUSH_INTERVAL_SEC = 6;
+export const AMBUSH_MAX_PER_PLAYER = 2;
+export const AMBUSH_MAX_TOTAL = 6;
+/** Dash cooldown recovers at this rate while outside the compound during a siege. */
+export const OUTDOOR_DASH_RECOVERY = 0.65;
+
 export const PLAYER_RADIUS = 16;
 export const PLAYER_SPEED = 240;
 export const PLAYER_DOWNED_SPEED = 62;
@@ -74,6 +92,7 @@ export type InteriorDoorStatus = 'closed' | 'open' | 'broken';
 export type GameMode = 'standard' | 'marathon';
 export type WeaponId = 'glock17' | 'm870' | 'mp5' | 'ak47' | 'm24' | 'm249';
 export type UtilityType = 'medkit' | 'frag' | 'stim';
+export type UtilityCounts = Record<UtilityType, number>;
 export type EnemyKind =
   | 'swarmer'
   | 'brute'
@@ -128,6 +147,8 @@ export interface PlayerInput {
   swap: boolean;
   useUtility: boolean;
   ready: boolean;
+  /** Makes this utility pocket active (applied before `useUtility` on the same tick). */
+  selectUtility?: UtilityType;
 }
 
 export function createNeutralInput(seq = 0): PlayerInput {
@@ -165,10 +186,15 @@ export interface PlayerState {
   activeSlot: 'primary' | 'sidearm';
   primary: WeaponSlotState | null;
   sidearm: WeaponSlotState;
-  utility: UtilityType | null;
-  utilityCount: number;
+  /** Independent pocket counts, each 0..UTILITY_CAP. */
+  utilities: UtilityCounts;
+  activeUtility: UtilityType;
   ammo: number;
   salvage: number;
+  /** Continuous seconds spent outside the compound during a siege (0 indoors or in prep). */
+  exposure: number;
+  /** Countdown to the next treeline ambush while exposed. */
+  ambushTimer: number;
   fireCooldown: number;
   reloadTimer: number;
   stimTimer: number;
@@ -178,7 +204,7 @@ export interface PlayerState {
   dashDirY: number;
   interactProgress: number;
   interactTargetId: string | null;
-  interactTargetKind: 'container' | 'revive' | 'barricade' | 'window' | null;
+  interactTargetKind: 'container' | 'revive' | 'barricade' | 'window' | 'generator' | null;
   ready: boolean;
   lastProcessedSeq: number;
   kills: number;
@@ -228,6 +254,8 @@ export interface EnemyState {
   chargeCooldown?: number;
   chargeDirX?: number;
   chargeDirY?: number;
+  /** Treeline ambusher spawned against a player lingering outside during a siege. */
+  ambush?: true;
   /** Juggernaut burst state. */
   burstRemaining?: number;
   burstCooldown?: number;
@@ -305,6 +333,14 @@ export interface WorklampState {
   cost: number;
 }
 
+export interface GeneratorState extends Rect {
+  hp: number;
+  maxHp: number;
+  online: boolean;
+  /** Stayed online for the whole current wave (earns the defense bonus). */
+  intact: boolean;
+}
+
 export interface InteriorDoorState {
   id: string;
   label: string;
@@ -372,7 +408,7 @@ export interface MapWall extends Rect {
 }
 
 export interface CoverRect extends Rect {
-  kind: 'car' | 'counter' | 'crate' | 'cruiser' | 'van';
+  kind: 'car' | 'counter' | 'crate' | 'cruiser' | 'van' | 'generator';
   color?: string;
   angle?: number;
 }
@@ -394,6 +430,8 @@ export interface MapDef {
   zones: ZoneRect[];
   walls: MapWall[];
   lowCover: CoverRect[];
+  /** Compound Generator footprint (also listed in lowCover so it collides). */
+  generator?: CoverRect;
   decals?: MapDecal[];
   doorways: Array<{
     id: string;
@@ -494,6 +532,11 @@ export type SimEvent =
   | { type: 'door_broken'; doorId: string; x: number; y: number }
   | { type: 'workbench_upgraded'; tier: WorkbenchTier; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number }
+  | { type: 'generator_damaged'; x: number; y: number; hp: number }
+  | { type: 'generator_down'; x: number; y: number }
+  | { type: 'generator_repaired'; playerId: string; x: number; y: number }
+  | { type: 'generator_bonus'; wave: number; amount: number }
+  | { type: 'ambush'; playerId: string; x: number; y: number }
   | { type: 'wave_start'; wave: number; totalEnemies: number; bossKind?: EnemyKind; nightTwist?: NightTwist }
   | { type: 'wave_clear'; wave: number }
   | { type: 'victory'; wave: number; mode: GameMode }
@@ -526,6 +569,7 @@ export interface GameState {
   traps: TrapSlotState[];
   worklamps: WorklampState[];
   interiorDoors: InteriorDoorState[];
+  generator: GeneratorState | null;
   workbenchTier: WorkbenchTier;
   workbenchProgress: number;
   workbenchCraftIdx: number;
@@ -561,6 +605,7 @@ export interface Snapshot {
   traps: TrapSlotState[];
   worklamps: WorklampState[];
   interiorDoors: InteriorDoorState[];
+  generator: GeneratorState | null;
   containers: LootContainerState[];
   drops: FloorDropState[];
 }
@@ -587,8 +632,11 @@ export interface CheckpointData {
     colorIndex: number;
     primary: WeaponSlotState | null;
     sidearm: WeaponSlotState;
-    utility: UtilityType | null;
-    utilityCount: number;
+    utilities?: UtilityCounts;
+    activeUtility?: UtilityType;
+    /** Pre-pockets checkpoints stored a single utility slot. */
+    utility?: UtilityType | null;
+    utilityCount?: number;
     ammo: number;
     salvage: number;
     kills: number;
@@ -598,6 +646,7 @@ export interface CheckpointData {
   traps: Array<{ id: string; built: boolean; hp: number; sprung?: true; ownerId?: string }>;
   worklamps?: Array<{ id: string; built: boolean; hp: number }>;
   interiorDoors?: Array<{ id: string; status: InteriorDoorStatus; hp: number }>;
+  generator?: { hp: number };
 }
 
 export interface InteractPrompt {
@@ -606,7 +655,7 @@ export interface InteractPrompt {
   touchLabel?: string;
   cost?: number;
   affordable?: boolean;
-  kind: 'revive' | 'container' | 'drop' | 'barricade' | 'window' | 'trap' | 'worklamp' | 'bench' | 'interior_door';
+  kind: 'revive' | 'container' | 'drop' | 'barricade' | 'window' | 'trap' | 'worklamp' | 'bench' | 'interior_door' | 'generator';
   targetId: string;
   progress?: number;
   upgradeTier?: 2 | 3;
