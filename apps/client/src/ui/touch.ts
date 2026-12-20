@@ -124,7 +124,9 @@ export class TouchControlsView {
 
   setVisible(visible: boolean): void {
     const isCompactOrTouch =
-      window.matchMedia('(pointer: coarse)').matches || window.innerHeight <= 480;
+      window.matchMedia('(pointer: coarse)').matches ||
+      window.innerHeight <= 520 ||
+      window.innerWidth <= 900;
     this.el.hidden = !(visible && isCompactOrTouch);
     this.checkOrientation();
   }
@@ -158,7 +160,11 @@ export class TouchControlsView {
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       this.onUserGesture();
-      btn.setPointerCapture(e.pointerId);
+      try {
+        btn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic or already-canceled pointers
+      }
       btn.classList.add('pressed');
       setter(true);
     });
@@ -180,7 +186,11 @@ export class TouchControlsView {
       if (side === 'move' && this.movePointerId !== null) return;
       if (side === 'aim' && this.aimPointerId !== null) return;
 
-      zone.setPointerCapture(e.pointerId);
+      try {
+        zone.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic or already-canceled pointers
+      }
       const rect = zone.getBoundingClientRect();
       const lx = e.clientX - rect.left;
       const ly = e.clientY - rect.top;
@@ -231,6 +241,7 @@ export class TouchControlsView {
         const ratio = clamped / STICK_MAX_RADIUS;
         if (d > 8) {
           this.touchState.aimAngle = Math.atan2(dy, dx);
+          this.touchState.hasManualAim = true;
         }
         // Outer-ring >= 70% triggers automatic fire
         this.touchState.autoFire = ratio >= AUTO_FIRE_THRESHOLD;

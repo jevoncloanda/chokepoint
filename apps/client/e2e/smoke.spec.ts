@@ -212,3 +212,136 @@ test('Mobile landscape 844x390 Safehouse solo smoke flow: boot, move, shoot, bar
 }) => {
   await runSoloSmokeFlow(page, { width: 844, height: 390 }, 'safehouse');
 });
+
+test('Mobile touch aim lock: left-stick touch never snaps aimAngle to bottom-left and release preserves last aim', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+  // Also verify narrow portrait lobby fits without horizontal clipping
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.getByTestId('lobby-screen')).toBeVisible();
+  const portraitLobbyOverflow = await page.evaluate(() => ({
+    sw: document.documentElement.scrollWidth,
+    iw: window.innerWidth,
+  }));
+  expect(portraitLobbyOverflow.sw).toBeLessThanOrEqual(portraitLobbyOverflow.iw + 1);
+
+  // Switch to mobile landscape for dual-stick play
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.getByTestId('btn-solo').click();
+  await expect(page.getByTestId('hud-layer')).toBeVisible();
+  await expect(page.getByTestId('touch-layer')).toBeVisible();
+  await expect(page.getByTestId('screen-vignette')).toBeVisible();
+  await expect.poll(async () => (await getSnap(page))?.players.length ?? 0).toBe(1);
+
+  const getAim = () =>
+    page.evaluate(
+      () => (window as unknown as { __chokepointDebug: { getAimAngle: () => number } }).__chokepointDebug.getAimAngle()
+    );
+
+  // Simulate a stale mouse move to bottom-left first (mimicking Android tap/hover)
+  await page.mouse.move(40, 350);
+  await page.waitForTimeout(80);
+
+  // Aim straight right (~0 rad) with right touch stick, then release
+  await page.evaluate(() => {
+    const aimZone = document.querySelector('[data-testid="touch-aim-zone"]') as HTMLElement;
+    const r = aimZone.getBoundingClientRect();
+    const ox = r.left + r.width * 0.5;
+    const oy = r.top + r.height * 0.5;
+    aimZone.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 11,
+        pointerType: 'touch',
+        clientX: ox,
+        clientY: oy,
+        bubbles: true,
+      })
+    );
+    aimZone.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 11,
+        pointerType: 'touch',
+        clientX: ox + 45,
+        clientY: oy,
+        bubbles: true,
+      })
+    );
+  });
+  await page.waitForTimeout(120);
+  expect(Math.abs(await getAim())).toBeLessThan(0.12);
+
+  // Release right aim stick: aimAngle must hold ~0 (never snap to bottom-left)
+  await page.evaluate(() => {
+    const aimZone = document.querySelector('[data-testid="touch-aim-zone"]') as HTMLElement;
+    const r = aimZone.getBoundingClientRect();
+    aimZone.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 11,
+        pointerType: 'touch',
+        clientX: r.left + r.width * 0.5 + 45,
+        clientY: r.top + r.height * 0.5,
+        bubbles: true,
+      })
+    );
+  });
+  await page.waitForTimeout(120);
+  expect(Math.abs(await getAim())).toBeLessThan(0.12);
+
+  // Touch and drag left move stick toward bottom-left: aimAngle must STILL remain ~0
+  await page.evaluate(() => {
+    const moveZone = document.querySelector('[data-testid="touch-move-zone"]') as HTMLElement;
+    const r = moveZone.getBoundingClientRect();
+    const ox = r.left + r.width * 0.4;
+    const oy = r.top + r.height * 0.6;
+    moveZone.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: ox,
+        clientY: oy,
+        bubbles: true,
+      })
+    );
+    moveZone.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: ox - 36,
+        clientY: oy + 36,
+        bubbles: true,
+      })
+    );
+  });
+  await page.waitForTimeout(150);
+  expect(Math.abs(await getAim())).toBeLessThan(0.12);
+
+  // Release left move stick: aimAngle still preserved
+  await page.evaluate(() => {
+    const moveZone = document.querySelector('[data-testid="touch-move-zone"]') as HTMLElement;
+    const r = moveZone.getBoundingClientRect();
+    moveZone.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: r.left + r.width * 0.4 - 36,
+        clientY: r.top + r.height * 0.6 + 36,
+        bubbles: true,
+      })
+    );
+  });
+  await page.waitForTimeout(120);
+  expect(Math.abs(await getAim())).toBeLessThan(0.12);
+
+  await assertNoOverflow(page);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+

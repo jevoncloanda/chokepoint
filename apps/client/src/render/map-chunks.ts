@@ -98,77 +98,113 @@ function clipRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number
 // ------------------------------------------------------------------ Ground surfaces (Darkwood palette)
 
 function drawGrass(ctx: CanvasRenderingContext2D, z: View, v: View, precinct: boolean): void {
-  // Deep muted forest-olive / damp earth base (#2b3426 - #343c2c)
-  ctx.fillStyle = precinct ? '#2b3326' : '#2f3828';
+  // Deep Darkwood forest-mud / dead matted grass base (#1e241a - #282e22)
+  ctx.fillStyle = precinct ? '#1f251b' : '#23291e';
   ctx.fillRect(z.x, z.y, z.w, z.h);
   ctx.save();
   clipRect(ctx, z.x, z.y, z.w, z.h);
 
-  // Organic damp moss, muddy earth, and dead scrub patches
-  const tones = precinct
+  // Organic layered mud, moss, and dead-grass streaks (irregular multi-point polygons — zero geometric circles)
+  const patchTones = precinct
     ? [
-        'rgba(36, 44, 30, 0.65)',
-        'rgba(52, 58, 42, 0.45)',
-        'rgba(48, 40, 30, 0.48)', // muddy earth
-        'rgba(24, 30, 22, 0.52)',
+        'rgba(24, 30, 20, 0.72)',
+        'rgba(38, 43, 31, 0.56)',
+        'rgba(40, 32, 23, 0.54)', // dark forest mud
+        'rgba(18, 22, 16, 0.62)',
       ]
     : [
-        'rgba(40, 49, 34, 0.62)',
-        'rgba(58, 64, 46, 0.44)',
-        'rgba(56, 46, 33, 0.46)', // muddy earth
-        'rgba(28, 34, 24, 0.5)',
+        'rgba(27, 33, 22, 0.7)',
+        'rgba(42, 47, 34, 0.54)',
+        'rgba(44, 35, 25, 0.55)', // damp mud
+        'rgba(20, 24, 17, 0.6)',
       ];
-  forCells(z.x, z.y, z.w, z.h, v, 96, 120, (cx, cy) => {
+  forCells(z.x, z.y, z.w, z.h, v, 64, 80, (cx, cy) => {
     const h = hash2(cx, cy, 11);
-    if (h > 0.68) return;
-    const r = 38 + hash2(cx, cy, 12) * 74;
-    ctx.fillStyle = tones[Math.floor(hash2(cx, cy, 13) * tones.length)];
+    if (h > 0.72) return;
+    const px = cx + hash2(cx, cy, 14) * 64;
+    const py = cy + hash2(cx, cy, 15) * 64;
+    const rx = 24 + hash2(cx, cy, 12) * 44;
+    const ry = 10 + hash2(cx, cy, 16) * 22;
+    const rot = hash2(cx, cy, 17) * Math.PI;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    ctx.fillStyle = patchTones[Math.floor(hash2(cx, cy, 13) * patchTones.length)];
     ctx.beginPath();
-    ctx.ellipse(
-      cx + hash2(cx, cy, 14) * 96,
-      cy + hash2(cx, cy, 15) * 96,
-      r,
-      r * (0.58 + h * 0.55),
-      h * 6,
-      0,
-      Math.PI * 2
-    );
+    const pts = 7;
+    for (let i = 0; i < pts; i++) {
+      const a = (i / pts) * Math.PI * 2;
+      const jitter = 0.62 + hash2(cx + i * 7, cy + i * 11, 18) * 0.68;
+      const lx = Math.cos(a) * rx * jitter;
+      const ly = Math.sin(a) * ry * jitter;
+      const wx = px + lx * cos - ly * sin;
+      const wy = py + lx * sin + ly * cos;
+      if (i === 0) ctx.moveTo(wx, wy);
+      else ctx.lineTo(wx, wy);
+    }
+    ctx.closePath();
     ctx.fill();
   });
 
-  // Shadowed grass tufts & dry scrub blades (batched per tone)
-  const bladeTones = ['rgba(18, 24, 15, 0.62)', 'rgba(86, 92, 62, 0.34)', 'rgba(34, 44, 28, 0.52)'];
+  // Rutted muddy tire tracks & matted earth grooves along outer turf margins
+  ctx.strokeStyle = 'rgba(22, 18, 13, 0.36)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  forCells(z.x, z.y, z.w, z.h, v, 140, 40, (cx, cy) => {
+    const h = hash2(cx, cy, 19);
+    if (h > 0.38) return;
+    const px = cx + hash2(cx, cy, 20) * 80;
+    const py = cy + hash2(cx, cy, 24) * 80;
+    const len = 36 + h * 54;
+    const a = (h - 0.19) * 1.4;
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + Math.cos(a) * len, py + Math.sin(a) * len);
+    ctx.moveTo(px - Math.sin(a) * 10, py + Math.cos(a) * 10);
+    ctx.lineTo(px - Math.sin(a) * 10 + Math.cos(a) * len, py + Math.cos(a) * 10 + Math.sin(a) * len);
+  });
+  ctx.stroke();
+
+  // Dense matted grass blades & dark moss tufts (batched per tone)
+  const bladeTones = ['rgba(12, 16, 10, 0.72)', 'rgba(68, 72, 48, 0.36)', 'rgba(30, 38, 24, 0.58)'];
   ctx.lineWidth = 1.2;
   for (let tone = 0; tone < bladeTones.length; tone++) {
     ctx.strokeStyle = bladeTones[tone];
     ctx.beginPath();
-    forCells(z.x, z.y, z.w, z.h, v, 15, 10, (cx, cy) => {
+    forCells(z.x, z.y, z.w, z.h, v, 13, 10, (cx, cy) => {
       const h = hash2(cx, cy, 21);
-      if (h > 0.36 || Math.min(2, Math.floor(h / 0.12)) !== tone) return;
-      const px = cx + hash2(cx, cy, 22) * 15;
-      const py = cy + hash2(cx, cy, 23) * 15;
+      if (h > 0.44 || Math.min(2, Math.floor(h / 0.15)) !== tone) return;
+      const px = cx + hash2(cx, cy, 22) * 13;
+      const py = cy + hash2(cx, cy, 23) * 13;
       ctx.moveTo(px, py);
-      ctx.lineTo(px - 1.5 + h * 6, py - 4 - h * 5.5);
-      ctx.moveTo(px + 2, py);
-      ctx.lineTo(px + 3 + h * 4, py - 3 - h * 4.5);
+      ctx.lineTo(px - 2 + h * 6, py - 3.5 - h * 5);
+      ctx.moveTo(px + 2, py + 0.5);
+      ctx.lineTo(px + 3.5 + h * 4, py - 2.5 - h * 4);
     });
     ctx.stroke();
   }
 
-  // Scattered pebbles and fallen dead leaves
-  forCells(z.x, z.y, z.w, z.h, v, 24, 4, (cx, cy) => {
+  // Scattered dry twigs, dead leaves, and damp stones
+  forCells(z.x, z.y, z.w, z.h, v, 24, 6, (cx, cy) => {
     const h = hash2(cx, cy, 31);
-    if (h > 0.14) return;
+    if (h > 0.2) return;
     const px = cx + hash2(cx, cy, 32) * 24;
     const py = cy + hash2(cx, cy, 33) * 24;
     if (h < 0.06) {
-      // Dead brown/ochre leaf
-      ctx.fillStyle = h < 0.03 ? 'rgba(98, 68, 38, 0.55)' : 'rgba(116, 84, 44, 0.45)';
-      ctx.fillRect(px, py, 3.2, 2);
+      // Dry crooked twig
+      ctx.strokeStyle = 'rgba(66, 50, 34, 0.65)';
+      ctx.lineWidth = 1.3;
+      const a = hash2(cx, cy, 34) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + Math.cos(a) * 8, py + Math.sin(a) * 8);
+      ctx.stroke();
+    } else if (h < 0.13) {
+      // Fallen dead leaf
+      ctx.fillStyle = h < 0.095 ? 'rgba(84, 58, 32, 0.56)' : 'rgba(98, 70, 36, 0.45)';
+      ctx.fillRect(px, py, 3, 2);
     } else {
-      // Damp pebble / grit
-      ctx.fillStyle = 'rgba(115, 112, 98, 0.34)';
-      ctx.fillRect(px, py, 2.2, 2);
+      // Weathered stone / gravel
+      ctx.fillStyle = 'rgba(92, 90, 80, 0.42)';
+      ctx.fillRect(px, py, 2.5, 2);
     }
   });
   ctx.restore();
@@ -1180,5 +1216,113 @@ function renderStaticWorldToContext(
     ctx.strokeStyle = '#0d1014';
     ctx.lineWidth = 2.2;
     ctx.strokeRect(w.x + 1, w.y + 1, w.w - 2, w.h - 2);
+  }
+
+  // 8. Overgrown Darkwood perimeter: gnarled dead/twisted trees & tangled brush outside lanes
+  drawPerimeterFoliage(ctx, map, v);
+}
+
+/**
+ * Non-colliding gnarled trees and tangled brush clusters placed around outer map margins
+ * and street corners (strictly clear of roads, buildings, and doorways).
+ */
+function drawPerimeterFoliage(ctx: CanvasRenderingContext2D, map: MapDef, v: View): void {
+  const spots: Array<{ x: number; y: number; r: number; dead: boolean }> = [
+    // North outer forest edge
+    { x: 760, y: 120, r: 44, dead: false },
+    { x: 940, y: 210, r: 36, dead: true },
+    { x: 1180, y: 150, r: 48, dead: false },
+    { x: 1320, y: 310, r: 34, dead: false },
+    { x: 1860, y: 160, r: 46, dead: false },
+    { x: 2040, y: 290, r: 38, dead: true },
+    { x: 2260, y: 140, r: 44, dead: false },
+    { x: 2440, y: 260, r: 36, dead: false },
+    // South outer forest edge
+    { x: 780, y: 2640, r: 46, dead: false },
+    { x: 1010, y: 2540, r: 36, dead: true },
+    { x: 1240, y: 2660, r: 44, dead: false },
+    { x: 1920, y: 2650, r: 48, dead: false },
+    { x: 2150, y: 2530, r: 35, dead: true },
+    { x: 2420, y: 2640, r: 44, dead: false },
+    // West & East overgrown alleys / margins
+    { x: 120, y: 680, r: 42, dead: false },
+    { x: 260, y: 740, r: 34, dead: true },
+    { x: 130, y: 1020, r: 44, dead: false },
+    { x: 130, y: 1740, r: 42, dead: false },
+    { x: 240, y: 2040, r: 36, dead: true },
+    { x: 3060, y: 690, r: 44, dead: false },
+    { x: 2940, y: 760, r: 34, dead: true },
+    { x: 3070, y: 1040, r: 42, dead: false },
+    { x: 3070, y: 1760, r: 44, dead: false },
+    { x: 2940, y: 2050, r: 36, dead: false },
+  ];
+
+  for (const s of spots) {
+    if (s.x < 40 || s.x > map.width - 40 || s.y < 40 || s.y > map.height - 40) continue;
+    if (!overlaps(s.x - s.r - 20, s.y - s.r - 20, s.r * 2 + 40, s.r * 2 + 40, v)) continue;
+
+    // Grounded dark tree cast shadow
+    ctx.fillStyle = 'rgba(6, 8, 6, 0.44)';
+    ctx.beginPath();
+    ctx.arc(s.x + 12, s.y + 14, s.r * 0.92, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (s.dead) {
+      // Twisted dead tree: dark bark trunk + jagged leafless branches
+      ctx.strokeStyle = '#181410';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let b = 0; b < 6; b++) {
+        const a = (b / 6) * Math.PI * 2 + hash2(s.x, s.y, b) * 0.5;
+        const len = s.r * (0.75 + hash2(s.x + b, s.y, 7) * 0.35);
+        const mx = s.x + Math.cos(a) * len * 0.55;
+        const my = s.y + Math.sin(a) * len * 0.55;
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(mx, my);
+        ctx.lineTo(s.x + Math.cos(a + 0.25) * len, s.y + Math.sin(a + 0.25) * len);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = '#3a2f24';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.lineCap = 'butt';
+
+      ctx.fillStyle = '#2b221a';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0e0c0a';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else {
+      // Dense gnarled Darkwood pine/thorn canopy (irregular jagged clusters, not a flat circle)
+      const layers = [
+        { scale: 1.0, fill: '#151c13', stroke: '#0a0e09' },
+        { scale: 0.78, fill: '#1f291c', stroke: '#10150e' },
+        { scale: 0.52, fill: '#2a3524', stroke: '#171f14' },
+      ];
+      for (let li = 0; li < layers.length; li++) {
+        const layer = layers[li];
+        const pts = 10;
+        ctx.fillStyle = layer.fill;
+        ctx.strokeStyle = layer.stroke;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        for (let i = 0; i < pts; i++) {
+          const a = (i / pts) * Math.PI * 2 + li * 0.35;
+          const jag = 0.76 + hash2(s.x + i * 5, s.y + li * 13, 88) * 0.42;
+          const rr = s.r * layer.scale * jag;
+          const px = s.x - li * 2 + Math.cos(a) * rr;
+          const py = s.y - li * 2 + Math.sin(a) * rr;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
   }
 }
