@@ -12,6 +12,8 @@ import {
   type PlayerState,
   type Snapshot,
 } from '@chokepoint/engine';
+import { recordCompletedRun } from '../storage/records';
+import { PostRunMenuView } from './menus';
 
 export interface HudCallbacks {
   onSwapWeapon: () => void;
@@ -19,6 +21,7 @@ export interface HudCallbacks {
   onToggleMute: () => boolean;
   onToggleShake: () => boolean;
   onToggleTension: () => boolean;
+  onPlayAgain: () => void;
   onExitToLobby: () => void;
 }
 
@@ -32,7 +35,7 @@ export interface NetTelemetry {
 /**
  * Single-row top phase pill, 6-player squad status strip, Ping/Peers badge,
  * Early-Ready X/Y button, upper-band Boss HP bar, bottom-left 4-slot loadout,
- * contextual world interact prompt, and Victory / Game Over overlay.
+ * contextual world interact prompt, and Survival-Horror Post-Run Summary Card.
  */
 export class HudView {
   readonly el: HTMLElement;
@@ -64,9 +67,9 @@ export class HudView {
   private bossHpText: HTMLElement;
   private loadoutEl: HTMLElement;
   private promptEl: HTMLElement;
-  private endOverlayEl: HTMLElement;
-  private endTitleEl: HTMLElement;
-  private endStatsEl: HTMLElement;
+  private postRunMenu: PostRunMenuView;
+  private runRecorded = false;
+  private canPlayAgain = true;
   private vignetteEl: HTMLElement;
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
@@ -112,14 +115,6 @@ export class HudView {
         <span class="prompt-prog" hidden><i></i></span>
       </div>
       <div class="loadout-bar" data-testid="loadout-bar"></div>
-
-      <div class="gameover-overlay" data-testid="gameover-overlay" hidden>
-        <div class="gameover-card">
-          <h2 data-testid="end-title">SQUAD ELIMINATED</h2>
-          <p data-testid="gameover-stats">Reached Wave 1</p>
-          <button type="button" class="btn btn-amber" data-testid="btn-gameover-lobby">RETURN TO LOBBY</button>
-        </div>
-      </div>
     `;
 
     root.appendChild(this.el);
@@ -150,9 +145,10 @@ export class HudView {
     this.promptEl = this.el.querySelector('[data-testid="interact-prompt"]') as HTMLElement;
     this.promptText = this.promptEl.querySelector<HTMLElement>('.prompt-text')!;
     this.promptProgress = this.promptEl.querySelector<HTMLElement>('.prompt-prog')!;
-    this.endOverlayEl = this.el.querySelector('[data-testid="gameover-overlay"]') as HTMLElement;
-    this.endTitleEl = this.el.querySelector('[data-testid="end-title"]') as HTMLElement;
-    this.endStatsEl = this.el.querySelector('[data-testid="gameover-stats"]') as HTMLElement;
+    this.postRunMenu = new PostRunMenuView(this.el, {
+      onPlayAgain: () => callbacks.onPlayAgain(),
+      onExitToLobby: () => callbacks.onExitToLobby(),
+    });
 
     this.readyBtn.addEventListener('click', () => callbacks.onToggleReady());
     this.muteBtn.addEventListener('click', () => {
@@ -176,9 +172,6 @@ export class HudView {
     this.el.querySelector('[data-testid="btn-exit"]')?.addEventListener('click', () => {
       callbacks.onExitToLobby();
     });
-    this.el.querySelector('[data-testid="btn-gameover-lobby"]')?.addEventListener('click', () => {
-      callbacks.onExitToLobby();
-    });
   }
 
   /** Reflect screen-shake / tension-pulse settings (null leaves that toggle unchanged). */
@@ -199,12 +192,15 @@ export class HudView {
 
   show(telemetry: NetTelemetry): void {
     this.el.hidden = false;
-    this.endOverlayEl.hidden = true;
+    this.runRecorded = false;
+    this.canPlayAgain = telemetry.mode !== 'peer';
+    this.postRunMenu.hide();
     this.updateTelemetry(telemetry);
   }
 
   updateTelemetry(telemetry: NetTelemetry): void {
     this.minimapAnchor = null;
+    this.canPlayAgain = telemetry.mode !== 'peer';
     if (telemetry.mode === 'solo') {
       this.netBadge.textContent = 'SOLO';
     } else if (telemetry.mode === 'host') {
@@ -219,7 +215,9 @@ export class HudView {
     this.el.hidden = true;
     this.lastSnapshot = null;
     this.lastTwistWave = 0;
+    this.runRecorded = false;
     this.twistBanner.hidden = true;
+    this.postRunMenu.hide();
   }
 
   update(snap: Snapshot, localPlayerId: string): InteractPrompt | null {
@@ -390,19 +388,24 @@ export class HudView {
       (this.promptProgress.firstElementChild as HTMLElement).style.width = `${pct}%`;
     }
 
-    // 7. Victory / Game Over screen
+    // 7. Survival-Horror Post-Run Summary Card + Local Best Wave Records
     if (snap.phase === 'gameover' || snap.phase === 'victory') {
-      this.endOverlayEl.hidden = false;
-      const isVictory = snap.phase === 'victory';
-      this.endOverlayEl.classList.toggle('is-victory', isVictory);
-      this.endTitleEl.textContent = isVictory ? 'SECTOR SECURED' : 'SQUAD ELIMINATED';
-      const modeName = snap.mode === 'marathon' ? 'Marathon 15W' : 'Standard 10W';
-      const mapName = snap.mapId === 'precinct' ? 'Precinct' : 'Safehouse';
-      this.endStatsEl.textContent = isVictory
-        ? `${mapName} · ${modeName} Cleared! Squad Kills: ${snap.totalKills}`
-        : `${mapName} · Reached Wave ${snap.wave}/${snap.targetWaves} · Squad Kills: ${snap.totalKills}`;
+      if (!this.runRecorded) {
+        this.runRecorded = true;
+        const outcome = recordCompletedRun({
+          mapId: snap.mapId,
+          mode: snap.mode,
+          waveReached: snap.wave,
+          targetWaves: snap.targetWaves,
+          victory: snap.phase === 'victory',
+          kills: snap.totalKills,
+          revives: snap.revives,
+        });
+        this.postRunMenu.show(snap, outcome.isNewBest, this.canPlayAgain);
+      }
     } else {
-      this.endOverlayEl.hidden = true;
+      this.runRecorded = false;
+      this.postRunMenu.hide();
     }
 
     return prompt;
@@ -438,8 +441,15 @@ function snapshotToPseudoState(snap: Snapshot): GameState {
     projectiles: snap.projectiles,
     barricades: snap.barricades,
     traps: snap.traps,
+    worklamps: snap.worklamps,
+    interiorDoors: snap.interiorDoors,
+    workbenchTier: snap.workbenchTier,
+    workbenchProgress: snap.workbenchProgress,
+    workbenchCraftIdx: snap.workbenchCraftIdx,
     containers: snap.containers,
     drops: snap.drops,
     totalKills: snap.totalKills,
+    barricadesBuilt: snap.barricadesBuilt,
+    revives: snap.revives,
   };
 }

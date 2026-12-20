@@ -1,5 +1,35 @@
 # CHOKEPOINT — Implementation Progress
 
+## Abandoned Clinic, Fortification Depth, Horror PWA Icon & Post-Run Stats
+
+- **Third `5600 × 4800` Asymmetric Map (`clinic` / `CLINIC`):**
+  - Cross-wing Field Hospital compound featuring a central **Reception & Triage Atrium** branching into three wings: **North Exam & Operating Corridor** (tight sightlines, exam curtains, weathered gurneys), **East Pharmacy & Supply Vault** (narrow defensible choke), and **West Morgue & Ambulance Bay** (260-wide vehicle double-door breach point).
+  - Static chunk visuals bake institutional mint-grey tiles (`#576560`), mortuary concrete (`#4a5250`), rusted drainage grates, weathered gurneys, privacy curtains, tipped IV stands, and mixed cold-white/warm-tungsten ceiling lamps.
+  - Eight asymmetrically scattered outer POIs across overgrown quarantine roads: **Ambulance Quarantine Tent**, **Biohazard Containment Trailer**, **Pharmacy Delivery Van Wreck**, **Parking Garage Deck**, **Morgue Overflow Shed**, **Security Guardhouse**, **Blood Bank Annex**, and **Perimeter Roadblock**, stocked across all 5 loot container types (`weapon_case`, `med_cabinet`, `patrol_trunk`, `tool_cache`, `supply_crate`).
+  - Added `CLINIC` to both main and hosted lobby selectors cleanly across `1280×720`, `844×390`, and `390×844` with zero overflow.
+- **Fortification Depth (contextual `E` / `USE`):**
+  - **Placeable Tactical Worklamps (`20 Salvage`, cap 4 per compound, unlocked at Workbench Tier 2):** Tripod floodlights positioned at compound doorway sightlines that cast a steady warm directional light cone and remain **ON** during `POWER OUTAGE` waves. Undefended worklamps can be bashed/destroyed by zombies and repaired (`10 Salvage`) or redeployed (`20 Salvage`).
+  - **Breakable / Kickable Interior Wooden Doors:** Placed on interior compound wing dividers across all 3 maps (distinct from heavy barricaded exterior doorways). Players and AI squadmates auto-kick them open smoothly without snagging; enemies must briefly bash them open (emitting wood-splinter debris and thud cues). All interior doors reset cleanly to closed with full HP between waves.
+  - **Upgradeable Compound Workbench (`T1 → T2: 60 Salvage`, `T2 → T3: 110 Salvage`):** Squadmates can pool shared or personal Salvage into the compound Workbench:
+    - **Tier 1:** Basic Ammo refill & Medkit benches.
+    - **Tier 2:** Unlocks **Worklamps**, **Frag Grenades** (`25 Salvage`), and Tier 2 primary weapon crafting (`M870`, `MP5`, `AK-47`, `45 Salvage`).
+    - **Tier 3:** Unlocks high-tier primary weapon crafting (`M24 DMR`, `M249 LMG`, `70 Salvage`), **Stim Packs** (`30 Salvage`), and **+25% stronger Door Barricades** (`120 → 150 HP`, upgrading existing and new barricades).
+  - All fortification, interior door, worklamp, and workbench state syncs strictly on state-change deltas (`fortTick` in `trystero-host.ts` / `trystero-peer.ts`, room protocol `chokepoint-coop-v03`) and round-trips through `serializeCheckpoint` / `restoreCheckpoint`.
+- **Horror PWA App Icon & Post-Run Stats / Local Records:**
+  - Created *Darkwood*-styled `apps/client/public/icon.svg` (`512×512` maskable badge on `#101210` charcoal with rusted bolted doorway, tungsten flashlight cone, and `#b91c1c` crimson crosshair) and rasterized `icon-192.png`, `icon-512.png`, and `apple-touch-icon.png` (`180×180`), wired via relative `./` paths in `manifest.webmanifest` and `index.html` (`theme-color: #101210`).
+  - Added safe `localStorage` persistence (`chokepoint_records_v1` in `apps/client/src/storage/records.ts`) tracking Best Wave cleared per map (`Safehouse`, `Precinct`, `Clinic`) and mode (`Standard`, `Marathon`), total kills, total revives, and total victories, surfaced as compact Best Wave badges on Lobby map buttons.
+  - Added a zero-scroll **Survival-Horror Post-Run Summary Card** (`apps/client/src/ui/menus.ts`) on Victory and Defeat showing Wave Reached, Squad Kills, Barricades Built, Revives, a `NEW BEST WAVE` badge, and Play Again / Return to Lobby buttons.
+
+### Verification
+
+- `npm run typecheck` passed across `packages/engine`, `apps/client`, and `apps/worker`.
+- `npm test` passed all **34 engine tests** across 2 files (`movement.test.ts`: 5, `engine.test.ts`: 29), verifying `Clinic` `5600×4800` geometry & reachability invariants, deterministic 1-, 4-, and 6-player bot sims and mixed human+AI Wave 1–3 clears on all 3 maps, Worklamp deployment/damage/repair, kickable interior door auto-kick/bashing/reset, and Workbench T1→T2→T3 shared Salvage upgrades + checkpoint round-trips.
+- `npm run build` succeeded: `apps/client/dist` contains **28 files totaling 493,342 bytes** (556 KiB on disk).
+- Purity and renderer audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- `npm run test:e2e` passed all **10 Playwright specs** with zero screenshots, verifying `Clinic` on `1280×720` and `844×390` (including interior door auto-kick), `manifest.webmanifest` and all PWA icons returning HTTP `200`, Best Wave lobby badges, DPR 1/2/3 painted-frame checks, and HUD/lobby non-overlap across `1280×720`, `844×390`, and `390×844`.
+
+---
+
 ## Optional AI Squadmates, Night Twists, and Horror Audio
 
 - Solo and hosted lobbies offer 0–3 optional AI squadmates. Voss, Keller, and Marek use ordinary player slots and distinct squad colors. The host drives their inputs through the same fixed-step simulation as human input, and peers receive the bot state in normal snapshots. Late human arrivals take priority over AI slots at the six-player cap. Version 1 checkpoints keep the chosen count, current Night Twist, and bot loadouts. Resuming with a different human roster rebinds saved human equipment without claiming bot seats.

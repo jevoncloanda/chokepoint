@@ -2,8 +2,10 @@ import {
   CONTAINER_PROMPTS,
   DEFAULT_MAP,
   getMapById,
+  getWorkbenchUpgradeCost,
   MARKSMAN_LOCK_SEC,
   WEAPONS,
+  WORKLAMP_LIGHT_RADIUS,
   type EnemyKind,
   type LootContainerKind,
   type MapDef,
@@ -364,6 +366,44 @@ export class CutawayRenderer {
       } else if (ev.type === 'barricade_broken') {
         this.spawnParticles(ev.x, ev.y, 'wood', 12, 0);
         this.lampFlickerTimer = Math.max(this.lampFlickerTimer, 1.4);
+      } else if (ev.type === 'worklamp_placed') {
+        this.spawnParticles(ev.x, ev.y, 'metal', 6, -Math.PI / 2);
+        this.texts.push({
+          x: ev.x,
+          y: ev.y - 16,
+          text: 'WORKLAMP ON',
+          color: '#fde047',
+          age: 0,
+          maxAge: 0.85,
+        });
+      } else if (ev.type === 'worklamp_damaged') {
+        this.spawnParticles(ev.x, ev.y, 'metal', 5, 0);
+      } else if (ev.type === 'worklamp_broken') {
+        this.spawnParticles(ev.x, ev.y, 'metal', 12, 0);
+        this.texts.push({
+          x: ev.x,
+          y: ev.y - 16,
+          text: 'LAMP OUT',
+          color: '#f87171',
+          age: 0,
+          maxAge: 0.9,
+        });
+      } else if (ev.type === 'door_kicked') {
+        this.spawnParticles(ev.x, ev.y, 'wood', 4, 0);
+      } else if (ev.type === 'door_damaged') {
+        this.spawnParticles(ev.x, ev.y, 'wood', 6, 0);
+      } else if (ev.type === 'door_broken') {
+        this.spawnParticles(ev.x, ev.y, 'wood', 11, 0);
+      } else if (ev.type === 'workbench_upgraded') {
+        this.spawnParticles(ev.x, ev.y, 'metal', 10, -Math.PI / 2);
+        this.texts.push({
+          x: ev.x,
+          y: ev.y - 20,
+          text: `BENCH TIER ${ev.tier}`,
+          color: '#fbbf24',
+          age: 0,
+          maxAge: 1.2,
+        });
       } else if (ev.type === 'player_revived') {
         this.texts.push({
           x: ev.x,
@@ -583,7 +623,10 @@ export class CutawayRenderer {
       this.trackAcidSplats(snap);
       this.decals.draw(ctx, left, top, right, bottom);
       this.drawTraps(ctx, snap);
+      this.drawWorklamps(ctx, snap);
       this.drawBarricades(ctx, snap);
+      this.drawInteriorDoors(ctx, snap);
+      this.drawWorkbenchOverlay(ctx, snap);
       this.drawContainers(ctx, snap, localPlayerId, halfW, halfH);
       this.drawDrops(ctx, snap);
       this.actors.drawEnemies(ctx, snap, interpolator, dtSec, nowMs);
@@ -820,6 +863,177 @@ export class CutawayRenderer {
         ctx.restore();
       }
     }
+  }
+
+  private drawWorklamps(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
+    for (const wl of snap.worklamps) {
+      if (!wl.built) {
+        ctx.save();
+        ctx.strokeStyle =
+          snap.workbenchTier >= 2 ? 'rgba(250, 204, 21, 0.36)' : 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(wl.x, wl.y, 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      ctx.save();
+      ctx.translate(wl.x, wl.y);
+      // Ground shadow
+      ctx.fillStyle = 'rgba(6, 8, 12, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(4, 5, 13, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Three tripod steel legs
+      ctx.strokeStyle = '#1f2428';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      for (let k = 0; k < 3; k++) {
+        const a = wl.angle + Math.PI + (k - 1) * 1.1;
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * 14, Math.sin(a) * 14);
+      }
+      ctx.stroke();
+
+      // Industrial floodlight housing rotated toward aim lane
+      ctx.rotate(wl.angle);
+      ctx.fillStyle = '#ca8a04';
+      ctx.fillRect(-7, -9, 12, 18);
+      ctx.strokeStyle = '#14171a';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(-7, -9, 12, 18);
+      // Bright halogen emitter lens face
+      ctx.fillStyle = '#fef9c3';
+      ctx.fillRect(3, -7, 4, 14);
+      ctx.restore();
+
+      if (wl.hp < wl.maxHp) {
+        const ratio = Math.max(0, wl.hp / wl.maxHp);
+        ctx.fillStyle = 'rgba(12, 14, 16, 0.8)';
+        ctx.fillRect(wl.x - 14, wl.y - 21, 28, 4);
+        ctx.fillStyle = ratio > 0.4 ? '#facc15' : '#ef4444';
+        ctx.fillRect(wl.x - 13, wl.y - 20, Math.round(26 * ratio), 2);
+      }
+    }
+  }
+
+  private drawInteriorDoors(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
+    for (const door of snap.interiorDoors) {
+      const horiz = door.orientation === 'h';
+      const span = horiz ? door.w : door.h;
+      const thick = 10;
+
+      ctx.save();
+      if (door.status === 'closed') {
+        const damaged = door.hp < door.maxHp;
+        ctx.fillStyle = 'rgba(8, 10, 12, 0.36)';
+        if (horiz) ctx.fillRect(door.x + 3, door.y + 8, door.w - 4, thick + 2);
+        else ctx.fillRect(door.x + 8, door.y + 3, thick + 2, door.h - 4);
+
+        ctx.fillStyle = '#6f5032';
+        ctx.strokeStyle = '#1b120a';
+        ctx.lineWidth = 1.6;
+        if (horiz) {
+          const ly = door.y + (door.h - thick) * 0.5;
+          ctx.fillRect(door.x + 4, ly, door.w - 8, thick);
+          ctx.strokeRect(door.x + 4, ly, door.w - 8, thick);
+          // Wood trim & brass handle
+          ctx.fillStyle = 'rgba(22, 12, 6, 0.38)';
+          ctx.fillRect(door.x + 12, ly + 3, door.w - 24, 2);
+          ctx.fillStyle = '#d4a64a';
+          ctx.fillRect(door.x + door.w - 22, ly + thick * 0.5 - 2, 6, 4);
+          if (damaged) {
+            ctx.strokeStyle = '#1a0f08';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(door.x + door.w * 0.45, ly);
+            ctx.lineTo(door.x + door.w * 0.52, ly + thick);
+            ctx.stroke();
+          }
+        } else {
+          const lx = door.x + (door.w - thick) * 0.5;
+          ctx.fillRect(lx, door.y + 4, thick, door.h - 8);
+          ctx.strokeRect(lx, door.y + 4, thick, door.h - 8);
+          ctx.fillStyle = 'rgba(22, 12, 6, 0.38)';
+          ctx.fillRect(lx + 3, door.y + 12, 2, door.h - 24);
+          ctx.fillStyle = '#d4a64a';
+          ctx.fillRect(lx + thick * 0.5 - 2, door.y + door.h - 22, 4, 6);
+          if (damaged) {
+            ctx.strokeStyle = '#1a0f08';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(lx, door.y + door.h * 0.45);
+            ctx.lineTo(lx + thick, door.y + door.h * 0.52);
+            ctx.stroke();
+          }
+        }
+      } else if (door.status === 'open') {
+        // Swung open ~82 degrees from the first jamb so passage is clearly open
+        const leafLen = Math.min(span * 0.52, 92);
+        const hingeX = horiz ? door.x + 6 : door.x + door.w * 0.5;
+        const hingeY = horiz ? door.y + door.h * 0.5 : door.y + 6;
+        ctx.translate(hingeX, hingeY);
+        const baseAngle = horiz ? 0 : Math.PI / 2;
+        ctx.rotate(baseAngle + door.swingDir * 1.42);
+        ctx.fillStyle = 'rgba(8, 10, 12, 0.3)';
+        ctx.fillRect(2, -thick * 0.5 + 3, leafLen, thick);
+        ctx.fillStyle = '#65472b';
+        ctx.fillRect(0, -thick * 0.5, leafLen, thick);
+        ctx.strokeStyle = '#1b120a';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(0, -thick * 0.5, leafLen, thick);
+      } else {
+        // Broken: jagged wooden hinge stubs on both jambs
+        ctx.fillStyle = '#5a3d23';
+        ctx.strokeStyle = '#1b120a';
+        ctx.lineWidth = 1.4;
+        if (horiz) {
+          const ly = door.y + (door.h - thick) * 0.5;
+          ctx.fillRect(door.x + 4, ly, 16, thick);
+          ctx.strokeRect(door.x + 4, ly, 16, thick);
+          ctx.fillRect(door.x + door.w - 20, ly, 16, thick);
+          ctx.strokeRect(door.x + door.w - 20, ly, 16, thick);
+        } else {
+          const lx = door.x + (door.w - thick) * 0.5;
+          ctx.fillRect(lx, door.y + 4, thick, 16);
+          ctx.strokeRect(lx, door.y + 4, thick, 16);
+          ctx.fillRect(lx, door.y + door.h - 20, thick, 16);
+          ctx.strokeRect(lx, door.y + door.h - 20, thick, 16);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawWorkbenchOverlay(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
+    const bench = this.map.supplyStations.find((s) => s.kind === 'workbench');
+    if (!bench) return;
+    ctx.save();
+    ctx.font = '800 9px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tag = `T${snap.workbenchTier}`;
+    ctx.fillStyle = 'rgba(16, 18, 16, 0.9)';
+    ctx.fillRect(bench.x - 14, bench.y - 31, 28, 12);
+    ctx.strokeStyle = snap.workbenchTier === 3 ? '#facc15' : snap.workbenchTier === 2 ? '#b8893a' : '#545044';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(bench.x - 14, bench.y - 31, 28, 12);
+    ctx.fillStyle = snap.workbenchTier === 3 ? '#fde047' : '#d8d2c5';
+    ctx.fillText(tag, bench.x, bench.y - 25);
+
+    const nextCost = getWorkbenchUpgradeCost(snap.workbenchTier);
+    if (nextCost && snap.workbenchProgress > 0) {
+      const frac = Math.min(1, snap.workbenchProgress / nextCost);
+      ctx.fillStyle = 'rgba(12, 14, 16, 0.85)';
+      ctx.fillRect(bench.x - 24, bench.y - 17, 48, 4);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(bench.x - 23, bench.y - 16, Math.round(46 * frac), 2);
+    }
+    ctx.restore();
   }
 
   private drawContainers(
@@ -1405,6 +1619,28 @@ export class CutawayRenderer {
       cutoutCircle(lamp.x, lamp.y, lamp.r * f, 0.82 * f * lampPower);
     }
 
+    // Deployed Tactical Worklamps: steady directional floodlights that stay ON even during POWER OUTAGE!
+    const worklampHalfCone = 0.62; // ~71 deg wide floodlight beam
+    for (const wl of snap.worklamps) {
+      if (!wl.built || wl.hp <= 0) continue;
+      cutoutCircle(wl.x, wl.y, 96, 0.9);
+      const sp = this.worldToScreen(wl.x, wl.y, viewportW, viewportH);
+      const sx = sp.x + this.shakeX;
+      const sy = sp.y + this.shakeY;
+      const coneLen = WORKLAMP_LIGHT_RADIUS * this.zoom;
+      const coneGrad = lctx.createRadialGradient(sx, sy, 4, sx, sy, coneLen);
+      coneGrad.addColorStop(0, 'rgba(0,0,0,0.96)');
+      coneGrad.addColorStop(0.6, 'rgba(0,0,0,0.82)');
+      coneGrad.addColorStop(0.88, 'rgba(0,0,0,0.34)');
+      coneGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      lctx.fillStyle = coneGrad;
+      lctx.beginPath();
+      lctx.moveTo(sx, sy);
+      lctx.arc(sx, sy, coneLen, wl.angle - worklampHalfCone, wl.angle + worklampHalfCone);
+      lctx.closePath();
+      lctx.fill();
+    }
+
     // Living players: tight personal ambient halo (~112) + manual-aim flashlight cone (~390 reach, 55 deg)
     const halfConeRad = 0.48; // ~55 deg total spread
     for (const p of snap.players) {
@@ -1450,7 +1686,7 @@ export class CutawayRenderer {
     ctx.globalAlpha = 1;
     ctx.drawImage(this.lightCanvas, 0, 0, viewportW, viewportH);
 
-    // Subtle warm tungsten amber tint over compound lamp pools
+    // Subtle warm tungsten / cold fluorescent tint over compound lamp pools
     const tintStrength = Math.min(0.11, this.currentDarkness * 0.14) * flickerWave * lampPower;
     if (tintStrength > 0.01) {
       for (const lamp of lamps) {
@@ -1459,13 +1695,33 @@ export class CutawayRenderer {
         const x = sp.x + this.shakeX;
         const y = sp.y + this.shakeY;
         const warm = ctx.createRadialGradient(x, y, sr * 0.08, x, y, sr);
-        warm.addColorStop(0, `rgba(255, 192, 102, ${tintStrength.toFixed(3)})`);
-        warm.addColorStop(1, 'rgba(255, 192, 102, 0)');
+        const rgb = lamp.tint === 'cold' ? '196, 232, 224' : '255, 192, 102';
+        warm.addColorStop(0, `rgba(${rgb}, ${tintStrength.toFixed(3)})`);
+        warm.addColorStop(1, `rgba(${rgb}, 0)`);
         ctx.fillStyle = warm;
         ctx.beginPath();
         ctx.arc(x, y, sr, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    // Warm steady halogen tint for deployed Worklamps (persists through POWER OUTAGE)
+    const wlTint = Math.min(0.14, Math.max(0.05, this.currentDarkness * 0.16));
+    for (const wl of snap.worklamps) {
+      if (!wl.built || wl.hp <= 0) continue;
+      const sp = this.worldToScreen(wl.x, wl.y, viewportW, viewportH);
+      const sx = sp.x + this.shakeX;
+      const sy = sp.y + this.shakeY;
+      const sr = WORKLAMP_LIGHT_RADIUS * 0.9 * this.zoom;
+      const g = ctx.createRadialGradient(sx, sy, sr * 0.06, sx, sy, sr);
+      g.addColorStop(0, `rgba(255, 214, 128, ${wlTint.toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 214, 128, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.arc(sx, sy, sr, wl.angle - worklampHalfCone, wl.angle + worklampHalfCone);
+      ctx.closePath();
+      ctx.fill();
     }
     ctx.restore();
   }

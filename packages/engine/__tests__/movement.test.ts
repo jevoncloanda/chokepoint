@@ -88,7 +88,7 @@ describe('smooth locomotion & wall sliding', () => {
     expect(b.y).toBeGreaterThan(1060 + COMPOUND_OFFSET.y);
   });
 
-  it('never traps, tunnels or NaNs while dashing into geometry on both maps', () => {
+  it('never traps, tunnels or NaNs while dashing into geometry on all three maps', () => {
     const dirs = [
       [1, 0],
       [-1, 0],
@@ -99,7 +99,7 @@ describe('smooth locomotion & wall sliding', () => {
       [1, -1],
       [-1, -1],
     ];
-    for (const id of ['safehouse', 'precinct'] as MapId[]) {
+    for (const id of ['safehouse', 'precinct', 'clinic'] as MapId[]) {
       const map = MAPS[id];
       for (const sp of map.playerSpawns) {
         for (const [dx, dy] of dirs) {

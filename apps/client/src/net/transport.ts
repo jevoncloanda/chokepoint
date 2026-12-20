@@ -1,4 +1,4 @@
-import type { GameMode, MapId, PlayerInput, SimEvent, Snapshot } from '@chokepoint/engine';
+import { parseMapId, type GameMode, type MapId, type PlayerInput, type SimEvent, type Snapshot } from '@chokepoint/engine';
 
 export interface LobbyMember {
   id: string;
@@ -91,7 +91,7 @@ export function getSavedCheckpointSummary(): CheckpointSummary | null {
       return {
         wave: parsed.wave,
         players: parsed.players.length,
-        mapId: parsed.mapId === 'precinct' ? 'precinct' : 'safehouse',
+        mapId: parseMapId(parsed.mapId),
         gameMode: parsed.mode === 'marathon' ? 'marathon' : 'standard',
       };
     }
@@ -128,23 +128,95 @@ export async function fetchIceServers(): Promise<RTCIceServer[]> {
   }
 }
 
-/** Full loot frames carry their revision so a peer can reject deltas that arrive before their loot. */
-export type WireSnapshot = Omit<Snapshot, 'containers' | 'drops'> & {
+/**
+ * Full loot and fortification frames carry their revision ticks so peers reject deltas that
+ * arrive out of order and avoid per-tick serialization bloat for static world defenses.
+ */
+export type WireSnapshot = Omit<
+  Snapshot,
+  | 'containers'
+  | 'drops'
+  | 'barricades'
+  | 'traps'
+  | 'worklamps'
+  | 'interiorDoors'
+  | 'workbenchTier'
+  | 'workbenchProgress'
+  | 'workbenchCraftIdx'
+> & {
   lootTick: number;
+  fortTick: number;
   containers?: Snapshot['containers'];
   drops?: Snapshot['drops'];
+  barricades?: Snapshot['barricades'];
+  traps?: Snapshot['traps'];
+  worklamps?: Snapshot['worklamps'];
+  interiorDoors?: Snapshot['interiorDoors'];
+  workbenchTier?: Snapshot['workbenchTier'];
+  workbenchProgress?: Snapshot['workbenchProgress'];
+  workbenchCraftIdx?: Snapshot['workbenchCraftIdx'];
 };
 
-export function snapshotForWire(snap: Snapshot, previous: Snapshot | null, lootTick: number): WireSnapshot {
-  const { containers, drops, ...frame } = snap;
-  if (!previous || snap.wave !== previous.wave || containers.length !== previous.containers.length ||
-      drops.length !== previous.drops.length ||
-      containers.some((item, i) => {
-        const old = previous.containers[i];
-        return item.id !== old.id || item.opened !== old.opened ||
-          item.openProgress !== old.openProgress || item.openerId !== old.openerId;
-      }) || drops.some((item, i) => item.id !== previous.drops[i].id)) {
-    return { ...snap, lootTick: snap.tick };
-  }
-  return { ...frame, lootTick };
+function lootChanged(snap: Snapshot, prev: Snapshot | null): boolean {
+  if (!prev || snap.wave !== prev.wave) return true;
+  if (snap.containers.length !== prev.containers.length || snap.drops.length !== prev.drops.length) return true;
+  if (snap.containers.some((item, i) => {
+    const old = prev.containers[i];
+    return item.id !== old.id || item.opened !== old.opened ||
+      item.openProgress !== old.openProgress || item.openerId !== old.openerId;
+  })) return true;
+  return snap.drops.some((item, i) => item.id !== prev.drops[i].id);
+}
+
+function fortChanged(snap: Snapshot, prev: Snapshot | null): boolean {
+  if (!prev || snap.wave !== prev.wave) return true;
+  if (
+    snap.workbenchTier !== prev.workbenchTier ||
+    snap.workbenchProgress !== prev.workbenchProgress ||
+    snap.workbenchCraftIdx !== prev.workbenchCraftIdx
+  ) return true;
+  if (
+    snap.barricades.length !== prev.barricades.length ||
+    snap.traps.length !== prev.traps.length ||
+    snap.worklamps.length !== prev.worklamps.length ||
+    snap.interiorDoors.length !== prev.interiorDoors.length
+  ) return true;
+  if (snap.barricades.some((b, i) => b.hp !== prev.barricades[i].hp || b.maxHp !== prev.barricades[i].maxHp)) return true;
+  if (snap.traps.some((t, i) => t.built !== prev.traps[i].built || t.hp !== prev.traps[i].hp)) return true;
+  if (snap.worklamps.some((w, i) => w.built !== prev.worklamps[i].built || w.hp !== prev.worklamps[i].hp)) return true;
+  return snap.interiorDoors.some((d, i) => {
+    const old = prev.interiorDoors[i];
+    return d.status !== old.status || d.hp !== old.hp || d.swingDir !== old.swingDir;
+  });
+}
+
+export function snapshotForWire(
+  snap: Snapshot,
+  previous: Snapshot | null,
+  lootTick: number,
+  fortTick: number,
+): WireSnapshot {
+  const {
+    containers,
+    drops,
+    barricades,
+    traps,
+    worklamps,
+    interiorDoors,
+    workbenchTier,
+    workbenchProgress,
+    workbenchCraftIdx,
+    ...base
+  } = snap;
+  const sendLoot = lootChanged(snap, previous);
+  const sendFort = fortChanged(snap, previous);
+  return {
+    ...base,
+    lootTick: sendLoot ? snap.tick : lootTick,
+    fortTick: sendFort ? snap.tick : fortTick,
+    ...(sendLoot ? { containers, drops } : {}),
+    ...(sendFort
+      ? { barricades, traps, worklamps, interiorDoors, workbenchTier, workbenchProgress, workbenchCraftIdx }
+      : {}),
+  };
 }

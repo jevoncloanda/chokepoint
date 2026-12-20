@@ -17,16 +17,24 @@ import {
   usePlayerUtility,
 } from './combat.js';
 import { computeBotInputs } from './bot.js';
-import { processPlayerInteract, updateBarbedWire } from './fortify.js';
+import {
+  applyWorkbenchBarricadeBonus,
+  autoKickInteriorDoors,
+  processPlayerInteract,
+  updateBarbedWire,
+} from './fortify.js';
 import { applyPlayerLocomotion, playerMoveSpeed } from './movement.js';
 import { processAutoPickups, spawnContainersForPrep } from './loot.js';
 import {
   clamp,
   createInitialBarricades,
+  createInitialInteriorDoors,
   createInitialTraps,
+  createInitialWorklamps,
   distSq,
   getMapById,
   isInsideCompound,
+  parseMapId,
   raycastWalls,
 } from './map.js';
 import { createRng, Rng } from './rng.js';
@@ -36,6 +44,7 @@ import {
   DT,
   GameMode,
   GameState,
+  InteriorDoorStatus,
   MapDef,
   MapId,
   MARATHON_MAX_WAVE,
@@ -51,6 +60,7 @@ import {
   SimEvent,
   Snapshot,
   STANDARD_MAX_WAVE,
+  WorkbenchTier,
 } from './types.js';
 
 export interface CreateGameOptions {
@@ -153,9 +163,16 @@ export function createGameState(options: CreateGameOptions): GameState {
     projectiles: [],
     barricades: createInitialBarricades(map),
     traps: createInitialTraps(map),
+    worklamps: createInitialWorklamps(map),
+    interiorDoors: createInitialInteriorDoors(map),
+    workbenchTier: 1,
+    workbenchProgress: 0,
+    workbenchCraftIdx: 0,
     containers: [],
     drops: [],
     totalKills: 0,
+    barricadesBuilt: 0,
+    revives: 0,
   };
 
   spawnContainersForPrep(state, map);
@@ -330,6 +347,11 @@ function transitionToNextPrep(
 
   spawnContainersForPrep(state, map);
   setSquadBots(state, state.botCount, map);
+  for (const door of state.interiorDoors) {
+    door.status = 'closed';
+    door.hp = door.maxHp;
+    door.swingDir = 1;
+  }
 
   for (let i = 0; i < state.playerOrder.length; i++) {
     const p = state.players[state.playerOrder[i]];
@@ -466,6 +488,7 @@ export function stepSimulation(
     ) {
       events.push({ type: 'dash', playerId: p.id, x: startX, y: startY });
     }
+    autoKickInteriorDoors(state, p, events);
 
     processAutoPickups(state, p, events);
     processPlayerInteract(state, p, interact, justInteract, resolvedMap, DT, rng, events, botInput?.targetId);
@@ -561,6 +584,11 @@ export function createSnapshot(state: GameState): Snapshot {
     phaseTimer: Math.round(state.phaseTimer * 10) / 10,
     enemiesRemaining: state.enemies.length + state.enemiesRemainingToSpawn + (state.pendingBoss ? 1 : 0),
     totalKills: state.totalKills,
+    barricadesBuilt: state.barricadesBuilt,
+    revives: state.revives,
+    workbenchTier: state.workbenchTier,
+    workbenchProgress: state.workbenchProgress,
+    workbenchCraftIdx: state.workbenchCraftIdx,
     players: state.playerOrder
       .map((id) => state.players[id])
       .filter((p): p is PlayerState => Boolean(p))
@@ -573,6 +601,8 @@ export function createSnapshot(state: GameState): Snapshot {
     projectiles: state.projectiles.map((pr) => ({ ...pr })),
     barricades: state.barricades.map((b) => ({ ...b })),
     traps: state.traps.map((t) => ({ ...t })),
+    worklamps: state.worklamps.map((w) => ({ ...w })),
+    interiorDoors: state.interiorDoors.map((d) => ({ ...d })),
     containers: state.containers.map((c) => ({ ...c })),
     drops: state.drops.map((d) => ({ ...d })),
   };
@@ -589,6 +619,11 @@ export function serializeCheckpoint(state: GameState): string {
     mode: state.mode,
     wave: state.wave,
     totalKills: state.totalKills,
+    barricadesBuilt: state.barricadesBuilt,
+    revives: state.revives,
+    workbenchTier: state.workbenchTier,
+    workbenchProgress: state.workbenchProgress,
+    workbenchCraftIdx: state.workbenchCraftIdx,
     players: state.playerOrder
       .map((id) => state.players[id])
       .filter((p): p is PlayerState => Boolean(p))
@@ -607,9 +642,13 @@ export function serializeCheckpoint(state: GameState): string {
       })),
     barricades: state.barricades.map((b) => ({ id: b.id, hp: b.hp })),
     traps: state.traps.map((t) => ({ id: t.id, built: t.built, hp: t.hp })),
+    worklamps: state.worklamps.map((w) => ({ id: w.id, built: w.built, hp: w.hp })),
+    interiorDoors: state.interiorDoors.map((d) => ({ id: d.id, status: d.status, hp: d.hp })),
   };
   return JSON.stringify(data);
 }
+
+const VALID_DOOR_STATUSES: readonly InteriorDoorStatus[] = ['closed', 'open', 'broken'];
 
 export function restoreCheckpoint(
   raw: string | CheckpointData,
@@ -621,7 +660,7 @@ export function restoreCheckpoint(
     throw new Error('Invalid checkpoint payload');
   }
 
-  const mapId: MapId = data.mapId === 'precinct' ? 'precinct' : 'safehouse';
+  const mapId: MapId = parseMapId(data.mapId);
   const mode: GameMode = data.mode === 'marathon' ? 'marathon' : 'standard';
   const resolvedMap = map ?? getMapById(mapId);
 
@@ -642,6 +681,13 @@ export function restoreCheckpoint(
   state.nightTwist = savedTwist === null || (savedTwist && NIGHT_TWISTS.includes(savedTwist))
     ? savedTwist : rollNightTwist(state.seed, state.wave);
   state.totalKills = Math.max(0, Math.floor(data.totalKills));
+  state.barricadesBuilt = Math.max(0, Math.floor(data.barricadesBuilt ?? 0));
+  state.revives = Math.max(0, Math.floor(data.revives ?? 0));
+  const tier = data.workbenchTier;
+  state.workbenchTier = tier === 2 || tier === 3 ? (tier as WorkbenchTier) : 1;
+  state.workbenchProgress = Math.max(0, Math.floor(data.workbenchProgress ?? 0));
+  state.workbenchCraftIdx = Math.max(0, Math.floor(data.workbenchCraftIdx ?? 0));
+  applyWorkbenchBarricadeBonus(state);
   state.phase = 'prep';
   state.phaseTimer = PREP_DURATION_SEC;
 
@@ -686,6 +732,20 @@ export function restoreCheckpoint(
     if (t) {
       t.built = Boolean(st.built);
       t.hp = clamp(st.hp, 0, t.maxHp);
+    }
+  }
+  for (const sw of data.worklamps ?? []) {
+    const wl = state.worklamps.find((it) => it.id === sw.id);
+    if (wl) {
+      wl.built = Boolean(sw.built);
+      wl.hp = clamp(sw.hp, 0, wl.maxHp);
+    }
+  }
+  for (const sd of data.interiorDoors ?? []) {
+    const door = state.interiorDoors.find((it) => it.id === sd.id);
+    if (door) {
+      door.status = VALID_DOOR_STATUSES.includes(sd.status) ? sd.status : 'closed';
+      door.hp = clamp(sd.hp, 0, door.maxHp);
     }
   }
 

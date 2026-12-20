@@ -231,17 +231,47 @@ export class TacticalAudio {
           this.playHammering(3);
           break;
         case 'barricade_damaged':
-        case 'barricade_broken': {
+        case 'barricade_broken':
+        case 'door_damaged':
+        case 'door_broken': {
           if (hitsPlayed >= 3) break;
           const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 440;
-          const gain = (ev.type === 'barricade_broken' ? 0.72 : 0.47) * Math.max(0, 1 - distance / 1250) ** 2;
+          const broken = ev.type === 'barricade_broken' || ev.type === 'door_broken';
+          const gain = (broken ? 0.68 : 0.44) * Math.max(0, 1 - distance / 1250) ** 2;
           if (gain < 0.015) break;
-          this.playToneSweep(102, 46, 0.22, 'sine', gain);
-          this.playNoiseBurst(0.18, 460, gain * 0.78);
+          this.playToneSweep(102, 46, 0.2, 'sine', gain);
+          this.playNoiseBurst(0.16, 460, gain * 0.78);
           this.playNoiseBurst(0.065, 1720, gain * 0.32, 'bandpass', 0.025);
           hitsPlayed += 1;
           break;
         }
+        case 'door_kicked': {
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 200;
+          const gain = 0.28 * Math.max(0, 1 - distance / 900);
+          if (gain > 0.02) {
+            this.playToneSweep(140, 68, 0.1, 'triangle', gain);
+            this.playNoiseBurst(0.06, 920, gain * 0.6, 'bandpass');
+          }
+          break;
+        }
+        case 'worklamp_placed':
+          this.playClack(620, 0.24);
+          this.playToneSweep(340, 560, 0.12, 'sine', 0.16, 0.04);
+          break;
+        case 'worklamp_damaged':
+        case 'worklamp_broken': {
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 320;
+          const gain = (ev.type === 'worklamp_broken' ? 0.42 : 0.24) * Math.max(0, 1 - distance / 1100);
+          if (gain > 0.015) {
+            this.playToneSweep(1200, 420, 0.12, 'triangle', gain);
+            this.playNoiseBurst(0.09, 2400, gain * 0.7, 'highpass');
+          }
+          break;
+        }
+        case 'workbench_upgraded':
+          this.playHammering(2);
+          this.playToneSweep(380, 760, 0.22, 'triangle', 0.24, 0.14);
+          break;
         case 'container_opened':
           this.playClack(420, 0.22);
           this.playToneSweep(340, 680, 0.14, 'triangle', 0.22, 0.05);

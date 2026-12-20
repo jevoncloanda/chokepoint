@@ -1,5 +1,7 @@
 import { MAX_PLAYERS, MAX_SQUAD_BOTS, type GameMode, type MapId } from '@chokepoint/engine';
 import { getSavedCheckpointSummary, type LobbyUpdate } from '../net/transport';
+import { loadRunRecords } from '../storage/records';
+import { formatMapName } from './menus';
 
 export interface LobbyCallbacks {
   onPlaySolo: (name: string, mapId: MapId, gameMode: GameMode, resumeCheckpoint: boolean, botCount: number) => void;
@@ -37,9 +39,9 @@ function squadSelector(testId: string): string {
 }
 
 /**
- * Zero-scroll gunmetal + amber tactical Lobby UI for both 1280x720 and 844x390.
- * Features Map (Safehouse/Precinct) & Mode (Standard 10W / Marathon 15W) selectors,
- * one-click Copy Invite Link toast, peer count, and Wave Checkpoint restore badge.
+ * Zero-scroll Darkwood survival-horror Lobby UI for 1280x720, 844x390, and 390x844.
+ * Features Map (Safehouse/Precinct/Clinic with Best Wave badges) & Mode (Standard 10W / Marathon 15W)
+ * selectors, one-click Copy Invite Link toast, peer count, and Wave Checkpoint restore badge.
  */
 export class LobbyView {
   readonly el: HTMLElement;
@@ -87,8 +89,9 @@ export class LobbyView {
           </div>
           <div class="mission-selectors">
             <div class="seg-group" role="group" aria-label="Compound Map">
-              <button type="button" class="seg-btn is-active" data-testid="map-safehouse" data-map="safehouse">SAFEHOUSE</button>
-              <button type="button" class="seg-btn" data-testid="map-precinct" data-map="precinct">PRECINCT</button>
+              <button type="button" class="seg-btn is-active" data-testid="map-safehouse" data-map="safehouse">SAFEHOUSE<span class="map-best" data-best-map="safehouse" hidden></span></button>
+              <button type="button" class="seg-btn" data-testid="map-precinct" data-map="precinct">PRECINCT<span class="map-best" data-best-map="precinct" hidden></span></button>
+              <button type="button" class="seg-btn" data-testid="map-clinic" data-map="clinic">CLINIC<span class="map-best" data-best-map="clinic" hidden></span></button>
             </div>
             <div class="seg-group" role="group" aria-label="Wave Mode">
               <button type="button" class="seg-btn is-active" data-testid="mode-standard" data-mode="standard">STANDARD 10W</button>
@@ -149,6 +152,7 @@ export class LobbyView {
             <div class="seg-group">
               <button type="button" class="seg-btn is-active" data-host-map="safehouse">SAFEHOUSE</button>
               <button type="button" class="seg-btn" data-host-map="precinct">PRECINCT</button>
+              <button type="button" class="seg-btn" data-host-map="clinic">CLINIC</button>
             </div>
             <div class="seg-group">
               <button type="button" class="seg-btn is-active" data-host-mode="standard">STANDARD 10W</button>
@@ -259,6 +263,7 @@ export class LobbyView {
     });
 
     this.refreshCheckpointButtons();
+    this.refreshBestBadges();
   }
 
   /**
@@ -302,6 +307,22 @@ export class LobbyView {
     this.el.querySelectorAll<HTMLButtonElement>('[data-host-mode]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.hostMode === gameMode);
     });
+    this.refreshBestBadges();
+  }
+
+  refreshBestBadges(): void {
+    const records = loadRunRecords();
+    this.el.querySelectorAll<HTMLElement>('[data-best-map]').forEach((badge) => {
+      const mapId = badge.dataset.bestMap as MapId;
+      const best = records.bestWave[mapId]?.[this.selectedMode] ?? 0;
+      if (best > 0) {
+        badge.textContent = `W${best}`;
+        badge.hidden = false;
+      } else {
+        badge.textContent = '';
+        badge.hidden = true;
+      }
+    });
   }
 
   private showToast(msg: string): void {
@@ -316,7 +337,7 @@ export class LobbyView {
   refreshCheckpointButtons(): void {
     const summary = getSavedCheckpointSummary();
     if (summary) {
-      const mapLabel = summary.mapId === 'precinct' ? 'Precinct' : 'Safehouse';
+      const mapLabel = formatMapName(summary.mapId);
       const modeLabel = summary.gameMode === 'marathon' ? 'Marathon 15W' : 'Standard 10W';
       this.checkpointBanner.hidden = false;
       this.checkpointBanner.textContent = `SAVED CHECKPOINT · Wave ${summary.wave} · ${mapLabel} (${modeLabel}) · ${summary.players} Op`;
@@ -336,6 +357,7 @@ export class LobbyView {
     this.mainGrid.hidden = false;
     this.waitingPanel.hidden = true;
     this.refreshCheckpointButtons();
+    this.refreshBestBadges();
   }
 
   showWaiting(update: LobbyUpdate): void {
@@ -353,7 +375,7 @@ export class LobbyView {
     const activeMode = update.gameMode ?? this.selectedMode;
     this.setSelection(activeMap, activeMode);
 
-    const mapLabel = activeMap === 'precinct' ? 'PRECINCT' : 'SAFEHOUSE';
+    const mapLabel = formatMapName(activeMap).toUpperCase();
     const modeLabel = activeMode === 'marathon' ? 'MARATHON 15W' : 'STANDARD 10W';
     this.waitingConfigBadges.innerHTML = `<span class="cfg-pill">${mapLabel}</span><span class="cfg-pill">${modeLabel}</span>`;
     if (update.mode === 'host' && update.botCount !== undefined) this.hostBotSelect.value = String(update.botCount);

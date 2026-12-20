@@ -6,6 +6,7 @@ import {
   getMapById,
   MAX_PLAYERS,
   MAX_SQUAD_BOTS,
+  parseMapId,
   removePlayerFromState,
   restoreCheckpoint,
   serializeCheckpoint,
@@ -30,7 +31,7 @@ import {
   type NetTransport,
 } from './transport';
 
-const APP_ID = 'chokepoint-coop-v02';
+const APP_ID = 'chokepoint-coop-v03';
 
 /**
  * Host-as-Server NetTransport over Trystero (Nostr signaling + Cloudflare TURN).
@@ -49,6 +50,7 @@ export class TrysteroHostTransport implements NetTransport {
   private state: GameState | null = null;
   private lastBroadcast: Snapshot | null = null;
   private lootTick = 0;
+  private fortTick = 0;
   private started = false;
   private resumeCheckpointJson: string | null = null;
   private inputsByPlayer: Record<string, PlayerInput | undefined> = {};
@@ -73,7 +75,7 @@ export class TrysteroHostTransport implements NetTransport {
     if (this.resumeCheckpointJson) {
       try {
         const parsed = JSON.parse(this.resumeCheckpointJson) as { mapId?: MapId; mode?: GameMode; botCount?: number };
-        if (parsed.mapId === 'precinct' || parsed.mapId === 'safehouse') this.mapId = parsed.mapId;
+        if (parsed.mapId) this.mapId = parseMapId(parsed.mapId);
         if (parsed.mode === 'marathon' || parsed.mode === 'standard') this.gameMode = parsed.mode;
         this.botCount = Number.isInteger(parsed.botCount) ? Math.max(0, Math.min(MAX_SQUAD_BOTS, parsed.botCount!)) : 0;
       } catch {
@@ -128,7 +130,10 @@ export class TrysteroHostTransport implements NetTransport {
       if (this.state) {
         addPlayerToState(this.state, peerId, name, getMapById(this.state.mapId));
         const snap = createSnapshot(this.state);
-        void this.sendSnapAction?.(JSON.stringify({ ...snap, lootTick: this.lootTick }), peerId);
+        void this.sendSnapAction?.(
+          JSON.stringify({ ...snap, lootTick: this.lootTick, fortTick: this.fortTick }),
+          peerId
+        );
       }
       this.broadcastLobby(`Room ${this.roomCode} · ${this.members.size}/${MAX_PLAYERS} squad ready`);
     });
@@ -209,8 +214,9 @@ export class TrysteroHostTransport implements NetTransport {
 
     const snap = createSnapshot(this.state);
     this.emitSnapshot(snap);
-    const frame = snapshotForWire(snap, this.lastBroadcast, this.lootTick);
+    const frame = snapshotForWire(snap, this.lastBroadcast, this.lootTick, this.fortTick);
     this.lootTick = frame.lootTick;
+    this.fortTick = frame.fortTick;
     this.lastBroadcast = snap;
     void this.sendSnapAction?.(JSON.stringify(frame));
 
@@ -246,6 +252,7 @@ export class TrysteroHostTransport implements NetTransport {
     this.state = null;
     this.lastBroadcast = null;
     this.lootTick = 0;
+    this.fortTick = 0;
     this.started = false;
     this.inputsByPlayer = {};
     this.members.clear();
@@ -267,8 +274,9 @@ export class TrysteroHostTransport implements NetTransport {
 
     const snap = createSnapshot(this.state);
     this.emitSnapshot(snap);
-    const frame = snapshotForWire(snap, this.lastBroadcast, this.lootTick);
+    const frame = snapshotForWire(snap, this.lastBroadcast, this.lootTick, this.fortTick);
     this.lootTick = frame.lootTick;
+    this.fortTick = frame.fortTick;
     this.lastBroadcast = snap;
     void this.sendSnapAction?.(JSON.stringify(frame));
   }
