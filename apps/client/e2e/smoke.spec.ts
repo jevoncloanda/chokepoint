@@ -37,19 +37,46 @@ async function assertNoOverflow(page: Page): Promise<void> {
   expect(overflow.sh).toBeLessThanOrEqual(overflow.ih + 1);
 }
 
+async function assertHudNoOverlap(page: Page): Promise<void> {
+  await expect.poll(async () => page.evaluate(() => {
+    const debug = (window as unknown as { __chokepointDebug: {
+      getMinimapBounds: () => { x: number; y: number; width: number; height: number };
+    } }).__chokepointDebug;
+    const minimap = debug.getMinimapBounds();
+    const header = document.querySelector('[data-testid="hud-top"]')!.getBoundingClientRect();
+    const selectors = [
+      '.squad-pill', '[data-testid="phase-pill"]', '[data-testid="btn-ready"]',
+      '[data-testid="hud-net-badge"]', '[data-testid="btn-mute"]', '[data-testid="btn-fx"]',
+      '[data-testid="btn-exit"]', '[data-testid="interact-prompt"]', '[data-testid="loadout-bar"]',
+      '[data-testid="touch-pads"]',
+    ];
+    const parts = selectors.flatMap((selector) => [...document.querySelectorAll(selector)].flatMap((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return width && height ? [{ label: selector, x, y, width, height }] : [];
+    }));
+    parts.push({ label: 'minimap', ...minimap });
+    const overlaps: string[] = [];
+    if (minimap.y - header.bottom < 8) overlaps.push('minimap lacks clearance below the header');
+    for (let i = 0; i < parts.length; i++) {
+      const a = parts[i];
+      for (const b of parts.slice(i + 1)) {
+        if (a.x < b.x + b.width && b.x < a.x + a.width &&
+            a.y < b.y + b.height && b.y < a.y + a.height) {
+          overlaps.push(`${a.label} overlaps ${b.label}`);
+        }
+      }
+    }
+    return overlaps;
+  })).toEqual([]);
+}
+
 async function assertBottomHudSpacing(page: Page, touch: boolean): Promise<void> {
   const prompt = page.getByTestId('interact-prompt');
   const loadout = page.getByTestId('loadout-bar');
   const touchPads = page.getByTestId('touch-pads');
   await expect(prompt).toBeVisible();
   await expect(loadout).toBeVisible();
-  const topBar = (await page.getByTestId('hud-top').boundingBox())!;
-  await expect.poll(async () => page.evaluate(() => {
-    const debug = (window as unknown as { __chokepointDebug: {
-      getMinimapBounds: () => { y: number };
-    } }).__chokepointDebug;
-    return debug.getMinimapBounds().y;
-  })).toBeGreaterThanOrEqual(topBar.y + topBar.height + 8);
+  await assertHudNoOverlap(page);
   const promptBox = (await prompt.boundingBox())!;
   const loadoutBox = (await loadout.boundingBox())!;
   expect(promptBox.y + promptBox.height + 12).toBeLessThanOrEqual(loadoutBox.y);
@@ -187,6 +214,8 @@ async function runSoloSmokeFlow(
   await assertNoOverflow(page);
   await page.getByTestId('btn-fx').click();
   await expect(page.getByTestId('fx-panel')).toBeHidden();
+
+  if (viewport.width === 1280) await assertPaintedFrame(page, 1);
 
   // 3. Aim & shoot with mouse click
   await page.mouse.move(viewport.width * 0.65, viewport.height * 0.4);
@@ -388,3 +417,144 @@ test('Mobile touch aim lock: left-stick touch never snaps aimAngle to bottom-lef
   expect(pageErrors).toEqual([]);
 });
 
+
+async function assertPaintedFrame(page: Page, dpr: number, night = false): Promise<void> {
+  const frame = await page.evaluate(async () => {
+    const canvas = document.querySelector<HTMLCanvasElement>('#game-canvas')!;
+    const ctx = canvas.getContext('2d')!;
+    const samples = [[0.12, 0.12], [0.88, 0.12], [0.12, 0.88], [0.88, 0.88]];
+    const samplePixels = () => samples.map(([x, y]) =>
+      Array.from(ctx.getImageData(Math.floor(x * canvas.width), Math.floor(y * canvas.height), 1, 1).data)
+    );
+
+    // Simulate losing the context state between frames while previous pixels are still on screen.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ff00ff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalAlpha = 0.27;
+    ctx.globalCompositeOperation = 'destination-out';
+
+    let baselineClear = false;
+    let worldScale = false;
+    let terrainAtAllSamples = false;
+    let lightAtAllSamples = false;
+    let lightBufferRestored = false;
+    let operatorPixelsChanged = false;
+    let opaqueMask = 0;
+    let operatorPatch: { x: number; y: number } | null = null;
+    let stackDepth = 0;
+    let extraRestore = false;
+    const { fillRect, drawImage, save, restore } = ctx;
+    ctx.save = () => { stackDepth++; save.call(ctx); };
+    ctx.restore = () => { stackDepth--; extraRestore ||= stackDepth < 0; restore.call(ctx); };
+    ctx.fillRect = (x, y, w, h) => {
+      baselineClear ||= x === 0 && y === 0 && w === canvas.width && h === canvas.height &&
+        ctx.getTransform().isIdentity && ctx.globalCompositeOperation === 'source-over' && ctx.globalAlpha === 1;
+      fillRect.call(ctx, x, y, w, h);
+    };
+    ctx.drawImage = (source: CanvasImageSource, ...args: number[]) => {
+      if (source instanceof HTMLCanvasElement && source.width === 516 && source.height === 516) {
+        worldScale ||= ctx.getTransform().a > window.devicePixelRatio;
+      }
+      const isLight = source instanceof HTMLCanvasElement && args.length === 4 &&
+        args[0] === 0 && args[1] === 0 && args[2] === canvas.clientWidth && args[3] === canvas.clientHeight;
+      const beforeLight = isLight ? samplePixels() : null;
+      const isOperator = source instanceof HTMLImageElement && source.src.includes('/survivor/handgun_');
+      const transform = ctx.getTransform();
+      const spritePixels = () => ctx.getImageData(Math.round(transform.e) - 10, Math.round(transform.f) - 10, 20, 20).data;
+      const beforeOperator = isOperator ? spritePixels() : null;
+      Reflect.apply(drawImage, ctx, [source, ...args]);
+
+      if (beforeOperator) {
+        operatorPixelsChanged ||= spritePixels().some((channel, i) => channel !== beforeOperator[i]);
+        operatorPatch = { x: Math.round(transform.e) - 10, y: Math.round(transform.f) - 10 };
+      }
+      if (beforeLight) {
+        terrainAtAllSamples = beforeLight.every(([r, g, b, a]) =>
+          a === 255 && !(r === 255 && g === 0 && b === 255) && !(r === 12 && g === 14 && b === 12)
+        );
+        lightAtAllSamples = samplePixels().every((pixel, i) => pixel.some((channel, j) => channel !== beforeLight[i][j]));
+        const buffer = (source as HTMLCanvasElement).getContext('2d')!;
+        opaqueMask = Math.max(...samples.map(([x, y]) =>
+          buffer.getImageData(Math.floor(x * buffer.canvas.width), Math.floor(y * buffer.canvas.height), 1, 1).data[3]
+        ));
+        lightBufferRestored = buffer.getTransform().isIdentity && buffer.globalCompositeOperation === 'source-over' &&
+          transform.a === window.devicePixelRatio && transform.d === window.devicePixelRatio &&
+          ctx.globalCompositeOperation === 'source-over';
+      }
+    };
+
+    try {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const final = ctx.getTransform();
+      const patch = operatorPatch as { x: number; y: number } | null;
+      const visibleOperator = patch !== null &&
+        ctx.getImageData(patch.x, patch.y, 20, 20).data.some((channel, i) => i % 4 !== 3 && channel > 22);
+      return {
+        dpr: window.devicePixelRatio,
+        opaqueMask, visibleOperator,
+        backingSize: [canvas.width, canvas.height],
+        expectedSize: [canvas.clientWidth * window.devicePixelRatio, canvas.clientHeight * window.devicePixelRatio],
+        baselineClear, worldScale, terrainAtAllSamples, lightAtAllSamples, lightBufferRestored, operatorPixelsChanged,
+        frameStateRestored: stackDepth === 0 && !extraRestore && final.a === window.devicePixelRatio && final.d === window.devicePixelRatio &&
+          final.e === 0 && final.f === 0 && ctx.globalCompositeOperation === 'source-over' && ctx.globalAlpha === 1,
+      };
+    } finally {
+      Object.assign(ctx, { fillRect, drawImage, save, restore });
+    }
+  });
+
+  expect(frame.dpr).toBe(dpr);
+  if (night) expect(frame.opaqueMask).toBeGreaterThan(125);
+  expect(frame.backingSize).toEqual(frame.expectedSize);
+  expect(frame).toMatchObject({
+    baselineClear: true,
+    worldScale: true,
+    terrainAtAllSamples: true,
+    lightAtAllSamples: true,
+    lightBufferRestored: true,
+    operatorPixelsChanged: true,
+    visibleOperator: true,
+    frameStateRestored: true,
+  });
+}
+
+for (const dpr of [2, 3]) {
+  test.describe(`Android DPR ${dpr}`, () => {
+    test.use({ deviceScaleFactor: dpr, hasTouch: true, viewport: { width: 390, height: 844 } });
+
+    test('renders and lights every quadrant through movement, Night Siege, and rotation', async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await page.goto('/');
+      await page.getByTestId('map-safehouse').click();
+      await expect(page.getByTestId('btn-solo')).not.toHaveClass(/is-loading/);
+      await page.getByTestId('btn-solo').click();
+      await page.getByTestId('btn-dismiss-rotate').click();
+      await expect(page.getByTestId('phase-pill')).toContainText('PREP');
+      await assertPaintedFrame(page, dpr);
+
+      // Exercise the header moving as the device's safe area changes.
+      await page.evaluate(() => document.documentElement.style.setProperty('--safe-t', '31px'));
+      const start = (await getSnap(page))!;
+      const north = start.barricades.find((b) => b.id === 'door_n')!;
+      await walkToward(page, north.x + north.w / 2, north.y + 52, 22);
+      expect(start.players[0].y - (await getSnap(page))!.players[0].y).toBeGreaterThan(100);
+      await expect(page.getByTestId('interact-prompt')).toContainText('Barricade');
+      await assertBottomHudSpacing(page, true);
+      await page.getByTestId('btn-ready').click();
+      await expect(page.getByTestId('phase-pill')).toContainText('WAVE 1/10');
+      // Let the transition deepen so the mask-opacity assertion exercises Night Siege.
+      await page.waitForTimeout(1500);
+      await assertPaintedFrame(page, dpr, true);
+      await assertHudNoOverlap(page);
+
+      await page.setViewportSize({ width: 844, height: 390 });
+      await assertPaintedFrame(page, dpr, true);
+      await assertHudNoOverlap(page);
+      expect(errors).toEqual([]);
+    });
+  });
+}

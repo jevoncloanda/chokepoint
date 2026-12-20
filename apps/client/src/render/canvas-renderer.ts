@@ -496,6 +496,14 @@ export class CutawayRenderer {
     nowMs: number,
     dtSec: number
   ): void {
+    // Backing-store pixels for the clear, CSS pixels for every drawing pass after it.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#0c0e0c';
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
     if (snap && snap.mapId !== this.map.id) {
       this.setMap(snap.mapId);
     }
@@ -528,9 +536,6 @@ export class CutawayRenderer {
       pt.vy *= 0.9;
     }
 
-    ctx.fillStyle = '#181b1a';
-    ctx.fillRect(0, 0, viewportW, viewportH);
-
     this.localPlayerId = localPlayerId;
     this.updateCamera(viewportW, viewportH, snap, interpolator, localPlayerId, localAimAngle, nowMs, dtSec);
     const alpha = interpolator.getRenderAlpha(nowMs);
@@ -547,18 +552,23 @@ export class CutawayRenderer {
     const halfW = (viewportW * 0.5) / this.zoom;
     const halfH = (viewportH * 0.5) / this.zoom;
 
+    const screenX = this.offX + this.shakeX;
+    const screenY = this.offY + this.shakeY;
+    // Invert the actual world-to-CSS transform, including pixel snapping and shake.
+    const left = -screenX / this.zoom;
+    const top = -screenY / this.zoom;
+    const right = left + viewportW / this.zoom;
+    const bottom = top + viewportH / this.zoom;
     ctx.save();
-    ctx.translate(this.offX + this.shakeX, this.offY + this.shakeY);
+    ctx.translate(screenX, screenY);
     ctx.scale(this.zoom, this.zoom);
 
-    // 1. Blit only visible baked 512x512 map chunks. Each chunk carries a CHUNK_BLEED border
-    //    of real neighbouring pixels and is drawn overlapping its neighbours, so there are no
-    //    anti-aliased seam lines at fractional zoom.
+    // Blit visible 512×512 chunks. Their bleed avoids seams at fractional zoom.
     const cs = CHUNK_SIZE;
-    const minCol = Math.max(0, Math.floor((this.camX - halfW) / cs));
-    const maxCol = Math.min(this.chunks.cols - 1, Math.floor((this.camX + halfW) / cs));
-    const minRow = Math.max(0, Math.floor((this.camY - halfH) / cs));
-    const maxRow = Math.min(this.chunks.rows - 1, Math.floor((this.camY + halfH) / cs));
+    const minCol = Math.max(0, Math.floor(left / cs));
+    const maxCol = Math.min(this.chunks.cols - 1, Math.floor(right / cs));
+    const minRow = Math.max(0, Math.floor(top / cs));
+    const maxRow = Math.min(this.chunks.rows - 1, Math.floor(bottom / cs));
     ctx.imageSmoothingEnabled = true;
     for (let r = minRow; r <= maxRow; r++) {
       for (let c = minCol; c <= maxCol; c++) {
@@ -569,7 +579,7 @@ export class CutawayRenderer {
 
     if (snap) {
       this.trackAcidSplats(snap);
-      this.decals.draw(ctx, this.camX - halfW, this.camY - halfH, this.camX + halfW, this.camY + halfH);
+      this.decals.draw(ctx, left, top, right, bottom);
       this.drawTraps(ctx, snap);
       this.drawBarricades(ctx, snap);
       this.drawContainers(ctx, snap, localPlayerId, halfW, halfH);
@@ -1332,7 +1342,9 @@ export class CutawayRenderer {
       this.lightCanvas.height = lh;
     }
 
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
     lctx.globalCompositeOperation = 'source-over';
+    lctx.globalAlpha = 1;
     lctx.clearRect(0, 0, lw, lh);
     // Cool desaturated forest-fog gloom in Prep, deepening into cold survival night in Waves
     const isPrepTint = this.currentDarkness < 0.42;
@@ -1341,13 +1353,16 @@ export class CutawayRenderer {
       : `rgba(6, 9, 13, ${this.currentDarkness.toFixed(3)})`;
     lctx.fillRect(0, 0, lw, lh);
 
+    lctx.save();
+    // Use CSS coordinates for the mask. The axes can round to different buffer scales.
+    lctx.scale(lw / viewportW, lh / viewportH);
     lctx.globalCompositeOperation = 'destination-out';
 
     const cutoutCircle = (wx: number, wy: number, worldRadius: number, strength = 1.0) => {
       const sp = this.worldToScreen(wx, wy, viewportW, viewportH);
-      const sx = sp.x * scale;
-      const sy = sp.y * scale;
-      const sr = worldRadius * this.zoom * scale;
+      const sx = sp.x + this.shakeX;
+      const sy = sp.y + this.shakeY;
+      const sr = worldRadius * this.zoom;
       if (sr <= 1) return;
       const g = lctx.createRadialGradient(sx, sy, sr * 0.14, sx, sy, sr);
       g.addColorStop(0, `rgba(0,0,0,${strength.toFixed(2)})`);
@@ -1382,9 +1397,9 @@ export class CutawayRenderer {
       cutoutCircle(pos.x, pos.y, 112, 0.92);
 
       const sp = this.worldToScreen(pos.x, pos.y, viewportW, viewportH);
-      const sx = sp.x * scale;
-      const sy = sp.y * scale;
-      const coneLen = 390 * this.zoom * scale;
+      const sx = sp.x + this.shakeX;
+      const sy = sp.y + this.shakeY;
+      const coneLen = 390 * this.zoom;
       const coneGrad = lctx.createRadialGradient(sx, sy, 3, sx, sy, coneLen);
       coneGrad.addColorStop(0, 'rgba(0,0,0,0.98)');
       coneGrad.addColorStop(0.55, 'rgba(0,0,0,0.84)');
@@ -1409,7 +1424,12 @@ export class CutawayRenderer {
       cutoutCircle(ex.x, ex.y, ex.radius * 1.6, Math.min(1, fade * 1.2));
     }
 
-    lctx.globalCompositeOperation = 'source-over';
+    lctx.restore();
+
+    // The world pass restored the main context to DPR-scaled CSS coordinates.
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
     ctx.drawImage(this.lightCanvas, 0, 0, viewportW, viewportH);
 
     // Subtle warm tungsten amber tint over compound lamp pools
@@ -1418,15 +1438,18 @@ export class CutawayRenderer {
       for (const lamp of lamps) {
         const sp = this.worldToScreen(lamp.x, lamp.y, viewportW, viewportH);
         const sr = lamp.r * 0.85 * this.zoom;
-        const warm = ctx.createRadialGradient(sp.x, sp.y, sr * 0.08, sp.x, sp.y, sr);
+        const x = sp.x + this.shakeX;
+        const y = sp.y + this.shakeY;
+        const warm = ctx.createRadialGradient(x, y, sr * 0.08, x, y, sr);
         warm.addColorStop(0, `rgba(255, 192, 102, ${tintStrength.toFixed(3)})`);
         warm.addColorStop(1, 'rgba(255, 192, 102, 0)');
         ctx.fillStyle = warm;
         ctx.beginPath();
-        ctx.arc(sp.x, sp.y, sr, 0, Math.PI * 2);
+        ctx.arc(x, y, sr, 0, Math.PI * 2);
         ctx.fill();
       }
     }
+    ctx.restore();
   }
 
   /**

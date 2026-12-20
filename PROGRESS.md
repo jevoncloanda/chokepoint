@@ -1,5 +1,20 @@
 # CHOKEPOINT — Implementation Progress
 
+## Android High-DPI Canvas and Portrait Minimap
+
+- The main renderer filled a CSS-sized rectangle and composited its darkness buffer using the existing context transform. DPR was set only during canvas resize. If the context returned to identity between frames, both operations covered only the upper-left CSS-sized portion of the backing store. The world and sprite passes inherited the same incorrect scale. The DPR 2 and 3 tests inject that state loss before painting. The condition that triggered it on physical Android remains unverified.
+- Each frame now restores source-over and full opacity, fills the full backing store at identity, and applies the display scale before any world or lighting draw. The backing scale is capped at 3. Chunk culling inverts the same CSS-space camera transform used to paint, including pixel snapping and shake. The darkness mask's cutouts stay scoped to the offscreen buffer, and the final composite covers the full CSS viewport at the active DPR. The Operator base sprite draws from its decoded image after strip dimensions are validated.
+- Recycled chunk canvases previously cleared with inherited context state. Rebaking now resets the transform, composite operation, and opacity before clearing the full 516×516 surface, including the bleed. A browser probe dirtied and evicted the oldest tile, confirmed the same canvas was reused, and checked that the pool stayed at 32.
+- The minimap uses the measured position of the complete HUD header, with 12 CSS pixels of clearance below the wrapped portrait rows. The measurement is refreshed on HUD and layout changes.
+
+### Verification
+
+- Type checking and all 23 engine tests passed. The engine and renderer audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- The production client build contains 25 files totaling 365,621 bytes (432 KiB allocated on disk).
+- All five Playwright tests passed with no screenshots. Pixel tests exercised DPR 1, 2, and 3. The mobile cases walked inside Safehouse, entered Night Siege, and rotated between 390×844 and 844×390 while checking the four quadrants, the Operator's pixels, and canvas state. HUD bounding boxes passed at both mobile sizes and 1280×720 desktop.
+
+---
+
 ## 5600×4800 Worlds, Loot Variety, Chunk Cache, and HUD
 
 Each compound keeps its footprint and room sizes. The Safehouse still has its L-shaped homestead, and the Precinct keeps its U-shaped station and two-stage sally port. Both maps now span 5600×4800, with eight outer points of interest each. The longest direct runs from the compounds take about 10–12 seconds at base movement speed. The bent suburban road connects to muddy trails, while the Precinct's wider avenues link to fenced yards and service alleys.
