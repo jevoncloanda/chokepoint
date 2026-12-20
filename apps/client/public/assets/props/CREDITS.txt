@@ -1,0 +1,16 @@
+CHOKEPOINT painted furniture props
+==================================
+
+All PNGs in this folder are cropped, Lanczos-downscaled (max 112-256 px edge) and
+256-colour optimised copies made by scripts/optimize-props.py. The game applies a
+one-time dark colour grade and cast shadow at load (src/render/prop-sprites.ts).
+
+CraftPix.net - "Free Zombie TDS Tilesets, Buildings and Furniture" (item 551899)
+  https://craftpix.net/freebies/free-zombie-tds-tilesets-buildings-and-furniture/
+  Royalty-free under the CraftPix file license: https://craftpix.net/file-licenses/
+  Used: sofa_*, armchair_*, chair_*, tv_crt, bed_*, table_*, cabinet_wood,
+        side_table_dark, shelf_long_dark, plant_*
+
+OpenGameArt.org - "Basic Furniture" by Omnihunter
+  https://opengameart.org/users/omnihunter
+  Used: washbasin

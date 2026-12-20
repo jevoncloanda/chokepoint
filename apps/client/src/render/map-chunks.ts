@@ -1,4 +1,12 @@
 import { COMPOUND_OFFSET, type MapDef, type MapId } from '@chokepoint/engine';
+import {
+  drawPropSprite,
+  getPropSprite,
+  pickByAspect,
+  propSpritesVersion,
+  type PropFacing,
+  type PropSpriteKey,
+} from './prop-sprites';
 
 export const CHUNK_SIZE = 512;
 /**
@@ -20,6 +28,7 @@ export class MapChunkCache {
   private readonly pool: Chunk[] = [];
   private clock = 0;
   private bakes = 0;
+  private propVersion = propSpritesVersion();
   readonly lamps: Array<{ x: number; y: number; r: number; tint: 'warm' | 'cold' }> = [];
   cols = 0;
   rows = 0;
@@ -47,15 +56,35 @@ export class MapChunkCache {
   }
 
   getStats() {
-    return { allocated: this.pool.length, bakes: this.bakes, capacity: CHUNK_CACHE_CAP, cols: this.cols, rows: this.rows };
+    return {
+      allocated: this.pool.length,
+      bakes: this.bakes,
+      capacity: CHUNK_CACHE_CAP,
+      cols: this.cols,
+      rows: this.rows,
+      propVersion: this.propVersion,
+    };
+  }
+
+  /**
+   * Chunks baked before the painted prop PNGs settled carry procedural fallbacks; once the
+   * sprite set's version moves on, drop every cached tile so visible chunks rebake with sprites.
+   */
+  private syncPropVersion(): void {
+    const current = propSpritesVersion();
+    if (current === this.propVersion) return;
+    this.propVersion = current;
+    for (const chunk of this.pool) chunk.key = -1;
   }
 
   has(col: number, row: number): boolean {
+    this.syncPropVersion();
     const key = row * this.cols + col;
     return this.pool.some((chunk) => chunk.key === key);
   }
 
   get(col: number, row: number): HTMLCanvasElement {
+    this.syncPropVersion();
     const key = row * this.cols + col;
     let oldest: Chunk | undefined;
     const used = ++this.clock;
@@ -116,7 +145,7 @@ function overlaps(x: number, y: number, w: number, h: number, v: View, pad = 52)
   return x < v.x + v.w + pad && x + w > v.x - pad && y < v.y + v.h + pad && y + h > v.y - pad;
 }
 
-/** Iterate world-aligned grid cells of `step` inside rect ∩ view (+margin). */
+/** Iterate world-aligned grid cells of `step` inside rect Ã¢Ë†Â© view (+margin). */
 function forCells(
   x: number,
   y: number,
@@ -151,7 +180,7 @@ function drawGrass(ctx: CanvasRenderingContext2D, z: View, v: View, precinct: bo
   ctx.save();
   clipRect(ctx, z.x, z.y, z.w, z.h);
 
-  // Organic layered mud, moss, and dead-grass streaks (irregular multi-point polygons — zero geometric circles)
+  // Organic layered mud, moss, and dead-grass streaks (irregular multi-point polygons Ã¢â‚¬â€ zero geometric circles)
   const patchTones = precinct
     ? [
         'rgba(24, 30, 20, 0.72)',
@@ -570,7 +599,7 @@ function drawTiles(
 
 // ------------------------------------------------------------------ Interior dressing (render-only)
 
-type Dressing =
+export type Dressing =
   | { kind: 'rug'; x: number; y: number; w: number; h: number; color: string; trim: string }
   | { kind: 'bed'; x: number; y: number; w: number; h: number; color: string }
   | { kind: 'shelf'; x: number; y: number; w: number; h: number }
@@ -582,9 +611,10 @@ type Dressing =
   | { kind: 'gurney'; x: number; y: number; w: number; h: number }
   | { kind: 'curtain'; x: number; y: number; w: number; h: number }
   | { kind: 'grate'; x: number; y: number; w: number; h: number }
-  | { kind: 'iv_stand'; x: number; y: number; tipped?: boolean };
+  | { kind: 'iv_stand'; x: number; y: number; tipped?: boolean }
+  | { kind: 'prop'; sprite: PropSpriteKey; x: number; y: number; w: number; h: number; back?: PropFacing };
 
-const DRESSING: Record<MapId, Dressing[]> = {
+export const DRESSING: Record<MapId, Dressing[]> = {
   tutorial: [],
   safehouse: [
     // Living room and dining wing
@@ -653,7 +683,7 @@ const DRESSING: Record<MapId, Dressing[]> = {
   ],
 };
 
-const OUTER_DRESSING: Record<MapId, Dressing[]> = {
+export const OUTER_DRESSING: Record<MapId, Dressing[]> = {
   tutorial: [
     { kind: 'grate', x: 1050, y: 1005, w: 50, h: 32 },
     { kind: 'rack', x: 686, y: 911, w: 28, h: 100 },
@@ -698,6 +728,119 @@ const OUTER_DRESSING: Record<MapId, Dressing[]> = {
   ],
 };
 
+/**
+ * World-space painted furniture (render-only, non-colliding), placed clear of doorways, windows,
+ * stations, loot, traps, worklamps and spawns. `back` is the wall the piece backs onto; omitted,
+ * it backs onto the nearest wall of its room.
+ */
+export const FURNITURE: Record<MapId, Dressing[]> = {
+  tutorial: [{ kind: 'prop', sprite: 'plant_broad', x: 654, y: 614, w: 36, h: 36 }],
+  safehouse: [
+    // Living room: TV -> coffee table -> sofa (the low-cover couch), side armchair, corner plants
+    { kind: 'prop', sprite: 'tv_crt', x: 2440, y: 2062, w: 52, h: 40, back: 'n' },
+    { kind: 'prop', sprite: 'table_round_dark', x: 2452, y: 2122, w: 78, h: 42, back: 'n' },
+    { kind: 'prop', sprite: 'armchair_brown', x: 2380, y: 2120, w: 40, h: 42, back: 'w' },
+    { kind: 'prop', sprite: 'plant_broad', x: 2928, y: 2162, w: 44, h: 44 },
+    { kind: 'prop', sprite: 'plant_fern', x: 2302, y: 2392, w: 40, h: 40 },
+    // Kitchen / dining: chairs around the dining table, dresser, plant
+    { kind: 'prop', sprite: 'chair_wood', x: 2472, y: 2736, w: 28, h: 30, back: 'n' },
+    { kind: 'prop', sprite: 'chair_wood', x: 2556, y: 2736, w: 28, h: 30, back: 'n' },
+    { kind: 'prop', sprite: 'chair_wood', x: 2472, y: 2846, w: 28, h: 30, back: 's' },
+    { kind: 'prop', sprite: 'chair_wood', x: 2556, y: 2846, w: 28, h: 30, back: 's' },
+    { kind: 'prop', sprite: 'cabinet_wood', x: 2900, y: 2618, w: 58, h: 48 },
+    { kind: 'prop', sprite: 'plant_fern', x: 2930, y: 2870, w: 40, h: 40 },
+    // Hall, neighbor shack, rural clinic, hunter's cabin
+    { kind: 'prop', sprite: 'plant_broad', x: 3470, y: 2362, w: 36, h: 36 },
+    { kind: 'prop', sprite: 'armchair_slate', x: 1640, y: 3004, w: 40, h: 38 },
+    { kind: 'prop', sprite: 'side_table_dark', x: 1572, y: 3228, w: 28, h: 28 },
+    { kind: 'prop', sprite: 'washbasin', x: 5040, y: 1080, w: 30, h: 44, back: 'e' },
+    { kind: 'prop', sprite: 'plant_fern', x: 4612, y: 1090, w: 36, h: 36 },
+    { kind: 'prop', sprite: 'armchair_brown', x: 690, y: 712, w: 40, h: 38 },
+  ],
+  precinct: [
+    // Lobby waiting row and plants
+    { kind: 'prop', sprite: 'chair_wood_dark', x: 2640, y: 2088, w: 28, h: 30, back: 'n' },
+    { kind: 'prop', sprite: 'chair_wood_dark', x: 2676, y: 2088, w: 28, h: 30, back: 'n' },
+    { kind: 'prop', sprite: 'chair_wood_dark', x: 2712, y: 2088, w: 28, h: 30, back: 'n' },
+    { kind: 'prop', sprite: 'plant_broad', x: 2580, y: 2084, w: 36, h: 36 },
+    { kind: 'prop', sprite: 'plant_fern', x: 3040, y: 2322, w: 36, h: 36 },
+    // Roadside diner booths
+    { kind: 'prop', sprite: 'table_round_dark', x: 3950, y: 3392, w: 64, h: 38, back: 'n' },
+    { kind: 'prop', sprite: 'chair_wood', x: 3916, y: 3396, w: 30, h: 28, back: 'w' },
+    { kind: 'prop', sprite: 'chair_wood', x: 4020, y: 3396, w: 30, h: 28, back: 'e' },
+    { kind: 'prop', sprite: 'table_dark', x: 3880, y: 3556, w: 60, h: 34, back: 'n' },
+    { kind: 'prop', sprite: 'chair_wood', x: 3846, y: 3560, w: 30, h: 28, back: 'w' },
+    { kind: 'prop', sprite: 'chair_wood', x: 3946, y: 3560, w: 30, h: 28, back: 'e' },
+    // Urgent care
+    { kind: 'prop', sprite: 'washbasin', x: 5070, y: 1046, w: 30, h: 44, back: 'e' },
+    { kind: 'prop', sprite: 'plant_broad', x: 4664, y: 1052, w: 36, h: 36 },
+  ],
+  clinic: [
+    // Triage atrium waiting chairs along the west wall, plants
+    { kind: 'prop', sprite: 'chair_office_grey', x: 2604, y: 2742, w: 30, h: 28, back: 'w' },
+    { kind: 'prop', sprite: 'chair_office_grey', x: 2604, y: 2776, w: 30, h: 28, back: 'w' },
+    { kind: 'prop', sprite: 'chair_office_grey', x: 2604, y: 2810, w: 30, h: 28, back: 'w' },
+    { kind: 'prop', sprite: 'plant_fern', x: 2604, y: 2846, w: 34, h: 34 },
+    { kind: 'prop', sprite: 'plant_broad', x: 3060, y: 2842, w: 36, h: 36 },
+    // Scrub sinks and guard-post greenery
+    { kind: 'prop', sprite: 'washbasin', x: 2662, y: 2160, w: 30, h: 44, back: 'w' },
+    { kind: 'prop', sprite: 'plant_fern', x: 2086, y: 3946, w: 34, h: 34 },
+    { kind: 'prop', sprite: 'washbasin', x: 3110, y: 520, w: 30, h: 44, back: 'e' },
+    { kind: 'prop', sprite: 'plant_broad', x: 2724, y: 650, w: 36, h: 36 },
+  ],
+};
+
+/** Painted sprites for specific low-cover counters (keyed `x,y`); others stay procedural. */
+const COVER_SPRITES: Partial<Record<MapId, Record<string, { sprite: PropSpriteKey; back: PropFacing }>>> = {
+  tutorial: { '768,710': { sprite: 'table_dark', back: 'n' } },
+  safehouse: {
+    '2425,2190': { sprite: 'sofa_brown', back: 's' },
+    '2445,2770': { sprite: 'table_long_dark', back: 'n' },
+    '4020,2285': { sprite: 'table_dark', back: 'n' },
+  },
+  precinct: { '3990,3485': { sprite: 'table_long_dark', back: 'n' } },
+};
+
+/**
+ * The facing that backs a sprite onto the nearest wall of its room (world space), limited to
+ * rotations that keep the sprite's long axis along the footprint's long axis.
+ */
+function nearestWall(map: MapDef, key: PropSpriteKey, x: number, y: number, w: number, h: number): PropFacing {
+  const s = getPropSprite(key);
+  const tall = s ? s.h > s.w * 1.15 : false;
+  const wide = s ? s.w > s.h * 1.15 : false;
+  const fpWide = w > h * 1.15;
+  const fpTall = h > w * 1.15;
+  const keep: PropFacing[] = ['n', 's'];
+  const turn: PropFacing[] = ['e', 'w'];
+  let allowed: PropFacing[] = ['n', 's', 'e', 'w'];
+  if ((fpWide && wide) || (fpTall && tall)) allowed = keep;
+  else if ((fpWide && tall) || (fpTall && wide)) allowed = turn;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const room = map.zones.find(
+    (z) =>
+      (z.kind === 'compound_floor' || z.kind === 'outbuilding_floor') &&
+      cx >= z.x && cx <= z.x + z.w && cy >= z.y && cy <= z.y + z.h
+  );
+  if (!room) return allowed[0];
+  const gaps: Array<[PropFacing, number]> = [
+    ['n', y - room.y],
+    ['s', room.y + room.h - (y + h)],
+    ['w', x - room.x],
+    ['e', room.x + room.w - (x + w)],
+  ];
+  let best: PropFacing = allowed[0];
+  let gap = Infinity;
+  for (const [side, g] of gaps) {
+    if (allowed.includes(side) && g < gap) {
+      gap = g;
+      best = side;
+    }
+  }
+  return best;
+}
+
 function castShadow(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -718,7 +861,56 @@ const DRESSING_SCALES: Partial<Record<Dressing['kind'], number>> = {
   grate: 0.5,
 };
 
-function drawDressing(ctx: CanvasRenderingContext2D, d: Dressing): void {
+const BEDS_DOUBLE: readonly PropSpriteKey[] = ['bed_double_brown', 'bed_double_slate'];
+const BEDS_SINGLE: readonly PropSpriteKey[] = ['bed_single_slate', 'bed_single_black'];
+const DESK_TOPS: readonly PropSpriteKey[] = ['table_dark', 'table_long_dark'];
+
+/**
+ * Painted-sprite version of a dressing piece. (ox, oy) maps the piece's coordinates to world space
+ * for wall lookups. Returns false when the sprite set is not ready, so procedural art draws instead.
+ */
+function drawDressingSprite(ctx: CanvasRenderingContext2D, d: Dressing, map: MapDef, ox: number, oy: number): boolean {
+  if (!('w' in d)) return false;
+  const facing = (key: PropSpriteKey) => nearestWall(map, key, d.x + ox, d.y + oy, d.w, d.h);
+  switch (d.kind) {
+    case 'prop':
+      return drawPropSprite(ctx, d.sprite, d.x, d.y, d.w, d.h, d.back ?? facing(d.sprite));
+    case 'bed': {
+      const key = BEDS_DOUBLE[hash2(d.x, d.y, 301) > 0.5 ? 1 : 0];
+      return drawPropSprite(ctx, key, d.x, d.y, d.w, d.h, facing(key), false, 0.44);
+    }
+    case 'bunk': {
+      const key = BEDS_SINGLE[hash2(d.x, d.y, 302) > 0.5 ? 1 : 0];
+      return drawPropSprite(ctx, key, d.x, d.y, d.w, d.h, facing(key), false, 0.44);
+    }
+    case 'shelf':
+      return drawPropSprite(ctx, 'shelf_long_dark', d.x, d.y, d.w, d.h, facing('shelf_long_dark'), true, 0.45);
+    case 'desk': {
+      const top = pickByAspect(DESK_TOPS, d.w, d.h);
+      if (!getPropSprite(top) || !getPropSprite('chair_office')) return false;
+      const scale = DRESSING_SCALES.desk ?? 1;
+      const cx = d.x + d.w / 2;
+      const cy = d.y + d.h / 2;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+      ctx.translate(-cx, -cy);
+      // Chair first so the desk edge overlaps its tucked seat.
+      const chx = d.chair === 'e' ? d.x + d.w + 11 : d.chair === 'w' ? d.x - 11 : d.x + d.w / 2;
+      const chy = d.chair === 's' ? d.y + d.h + 11 : d.chair === 'n' ? d.y - 11 : d.y + d.h / 2;
+      drawPropSprite(ctx, 'chair_office', chx - 13, chy - 13, 26, 26, d.chair);
+      drawPropSprite(ctx, top, d.x, d.y, d.w, d.h, 'n', false, 0.46);
+      drawDeskClutter(ctx, d);
+      ctx.restore();
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+function drawDressing(ctx: CanvasRenderingContext2D, d: Dressing, map: MapDef, ox = 0, oy = 0): void {
+  if (drawDressingSprite(ctx, d, map, ox, oy)) return;
   const scale = DRESSING_SCALES[d.kind];
   if (!scale || !('w' in d)) {
     drawDressingDetail(ctx, d);
@@ -734,8 +926,63 @@ function drawDressing(ctx: CanvasRenderingContext2D, d: Dressing): void {
   ctx.restore();
 }
 
+/** Monitor, folder and lamp on a desk top (shared by the painted and procedural desks). */
+function drawDeskClutter(ctx: CanvasRenderingContext2D, d: { x: number; y: number; w: number; h: number }): void {
+  // CRT monitor / radio console + keyboard + tiny indicator LED
+  ctx.fillStyle = '#191f26';
+  ctx.fillRect(d.x + d.w * 0.36, d.y + 5, 22, 13);
+  ctx.strokeStyle = '#0d1012';
+  ctx.lineWidth = 1.1;
+  ctx.strokeRect(d.x + d.w * 0.36, d.y + 5, 22, 13);
+  ctx.fillStyle = '#2d3744';
+  ctx.fillRect(d.x + d.w * 0.38, d.y + 20, 18, 5);
+  ctx.fillStyle = '#5a8f63';
+  ctx.fillRect(d.x + d.w * 0.36 + 18, d.y + 14, 2, 2);
+  // Open manila folder with skewed papers & pen
+  ctx.save();
+  ctx.translate(d.x + 16, d.y + 15);
+  ctx.rotate(-0.18);
+  ctx.fillStyle = '#9c865b';
+  ctx.fillRect(-9, -6, 17, 12);
+  ctx.fillStyle = '#c4bfb0';
+  ctx.fillRect(-6, -4, 12, 9);
+  ctx.fillStyle = 'rgba(28, 28, 28, 0.42)';
+  ctx.fillRect(-4, -2, 8, 1);
+  ctx.fillRect(-4, 1, 6, 1);
+  ctx.fillRect(-4, 3, 7, 1);
+  ctx.restore();
+  // Articulated brass/iron desk lamp with hood shade
+  ctx.strokeStyle = '#1d2226';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(d.x + d.w - 11, d.y + 10);
+  ctx.lineTo(d.x + d.w - 18, d.y + 18);
+  ctx.stroke();
+  ctx.fillStyle = '#2e363b';
+  ctx.beginPath();
+  ctx.arc(d.x + d.w - 11, d.y + 10, 5.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#101212';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+  ctx.fillStyle = '#a89f86';
+  ctx.beginPath();
+  ctx.arc(d.x + d.w - 12.5, d.y + 8.5, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function drawDressingDetail(ctx: CanvasRenderingContext2D, d: Dressing): void {
   switch (d.kind) {
+    case 'prop': {
+      // Plain grounded block until (or if never) the painted sprite is available.
+      castShadow(ctx, d.x, d.y, d.w, d.h, 5, 0.38);
+      ctx.fillStyle = d.sprite.startsWith('plant') ? '#33402c' : '#3d3127';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.strokeStyle = '#121412';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(d.x + 1, d.y + 1, d.w - 2, d.h - 2);
+      break;
+    }
     case 'rug': {
       // Grounded edge shadow + worn woven fabric + frayed fringe
       ctx.fillStyle = 'rgba(8, 10, 12, 0.25)';
@@ -933,47 +1180,7 @@ function drawDressingDetail(ctx: CanvasRenderingContext2D, d: Dressing): void {
       ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, 2.5);
       ctx.fillStyle = 'rgba(10, 8, 6, 0.32)';
       ctx.fillRect(d.x + 2, d.y + d.h - 4, d.w - 4, 2.5);
-      // CRT monitor / radio console + keyboard + tiny indicator LED
-      ctx.fillStyle = '#191f26';
-      ctx.fillRect(d.x + d.w * 0.36, d.y + 5, 22, 13);
-      ctx.strokeStyle = '#0d1012';
-      ctx.lineWidth = 1.1;
-      ctx.strokeRect(d.x + d.w * 0.36, d.y + 5, 22, 13);
-      ctx.fillStyle = '#2d3744';
-      ctx.fillRect(d.x + d.w * 0.38, d.y + 20, 18, 5);
-      ctx.fillStyle = '#5a8f63';
-      ctx.fillRect(d.x + d.w * 0.36 + 18, d.y + 14, 2, 2);
-      // Open manila folder with skewed papers & pen
-      ctx.save();
-      ctx.translate(d.x + 16, d.y + 15);
-      ctx.rotate(-0.18);
-      ctx.fillStyle = '#9c865b';
-      ctx.fillRect(-9, -6, 17, 12);
-      ctx.fillStyle = '#c4bfb0';
-      ctx.fillRect(-6, -4, 12, 9);
-      ctx.fillStyle = 'rgba(28, 28, 28, 0.42)';
-      ctx.fillRect(-4, -2, 8, 1);
-      ctx.fillRect(-4, 1, 6, 1);
-      ctx.fillRect(-4, 3, 7, 1);
-      ctx.restore();
-      // Articulated brass/iron desk lamp with hood shade
-      ctx.strokeStyle = '#1d2226';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(d.x + d.w - 11, d.y + 10);
-      ctx.lineTo(d.x + d.w - 18, d.y + 18);
-      ctx.stroke();
-      ctx.fillStyle = '#2e363b';
-      ctx.beginPath();
-      ctx.arc(d.x + d.w - 11, d.y + 10, 5.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#101212';
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-      ctx.fillStyle = '#a89f86';
-      ctx.beginPath();
-      ctx.arc(d.x + d.w - 12.5, d.y + 8.5, 1.5, 0, Math.PI * 2);
-      ctx.fill();
+      drawDeskClutter(ctx, d);
 
       ctx.strokeStyle = '#121412';
       ctx.lineWidth = 2;
@@ -1336,7 +1543,7 @@ function drawDressingDetail(ctx: CanvasRenderingContext2D, d: Dressing): void {
   }
 }
 
-function dressingBounds(d: Dressing): View {
+export function dressingBounds(d: Dressing): View {
   if (d.kind === 'seal') return { x: d.x - d.r, y: d.y - d.r, w: d.r * 2, h: d.r * 2 };
   if (d.kind === 'iv_stand') return { x: d.x - 24, y: d.y - 24, w: 56, h: 48 };
   return { x: d.x - 20, y: d.y - 20, w: d.w + 40, h: d.h + 40 };
@@ -1546,12 +1753,15 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
 function drawLowCover(
   ctx: CanvasRenderingContext2D,
   c: MapDef['lowCover'][number],
-  precinct: boolean
+  precinct: boolean,
+  mapId: MapId
 ): void {
   if (c.kind === 'car' || c.kind === 'cruiser' || c.kind === 'van') {
     drawVehicle(ctx, c);
     return;
   }
+  const painted = COVER_SPRITES[mapId]?.[`${c.x},${c.y}`];
+  if (painted && drawPropSprite(ctx, painted.sprite, c.x, c.y, c.w, c.h, painted.back, false, 0.46)) return;
   castShadow(ctx, c.x, c.y, c.w, c.h, 8, 0.44);
   if (c.kind === 'counter') {
     ctx.fillStyle = precinct ? '#2c3540' : '#4a3a29';
@@ -1797,7 +2007,7 @@ function renderStaticWorldToContext(
   const precinct = map.id === 'precinct';
   const clinic = map.id === 'clinic';
 
-  // 1. Ground zones (no large compound floor text stencils — diegetic Darkwood look)
+  // 1. Ground zones (no large compound floor text stencils Ã¢â‚¬â€ diegetic Darkwood look)
   for (const z of map.zones) {
     if (!overlaps(z.x, z.y, z.w, z.h, v)) continue;
     if (z.kind === 'grass') {
@@ -1877,13 +2087,17 @@ function renderStaticWorldToContext(
     if (!overlaps(b.x + COMPOUND_OFFSET.x, b.y + COMPOUND_OFFSET.y, b.w, b.h, v)) continue;
     ctx.save();
     ctx.translate(COMPOUND_OFFSET.x, COMPOUND_OFFSET.y);
-    drawDressing(ctx, d);
+    drawDressing(ctx, d, map, COMPOUND_OFFSET.x, COMPOUND_OFFSET.y);
     ctx.restore();
   }
 
   for (const d of OUTER_DRESSING[map.id]) {
     const b = dressingBounds(d);
-    if (overlaps(b.x, b.y, b.w, b.h, v)) drawDressing(ctx, d);
+    if (overlaps(b.x, b.y, b.w, b.h, v)) drawDressing(ctx, d, map);
+  }
+  for (const d of FURNITURE[map.id]) {
+    const b = dressingBounds(d);
+    if (overlaps(b.x, b.y, b.w, b.h, v)) drawDressing(ctx, d, map);
   }
   for (const site of map.zones) {
     if (!site.poi || !site.label || !overlaps(site.x, site.y, site.w, site.h, v)) continue;
@@ -1999,7 +2213,7 @@ function renderStaticWorldToContext(
   // 6. Low cover (cars, cruisers, counters, crates)
   for (const c of map.lowCover) {
     if (!overlaps(c.x, c.y, c.w + 20, c.h + 20, v)) continue;
-    drawLowCover(ctx, c, precinct || clinic);
+    drawLowCover(ctx, c, precinct || clinic, map.id);
   }
 
   // 7. Heavy weathered cutaway walls (dark concrete/plaster cap with cracks & beveled inner rim)
