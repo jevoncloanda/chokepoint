@@ -2,15 +2,20 @@ import {
   computeSpawnInterval,
   computeWaveEnemyTotal,
   getBossKindForWave,
+  spawnAmbusher,
   spawnSpecificEnemy,
   spawnWaveEnemy,
   updateEnemies,
 } from './ai.js';
 import {
   applyDamageToPlayer,
+  createUtilityPockets,
   createWeaponSlot,
+  fallbackActiveUtility,
   fireWeapon,
   getActiveWeaponSlot,
+  isUtilityType,
+  selectActiveUtility,
   startReload,
   triggerExplosion,
   updateReload,
@@ -30,6 +35,7 @@ import { processAutoPickups, spawnContainersForPrep } from './loot.js';
 import {
   clamp,
   createInitialBarricades,
+  createInitialGenerator,
   createInitialInteriorDoors,
   createInitialTraps,
   createInitialWindows,
@@ -42,10 +48,13 @@ import {
 } from './map.js';
 import { createRng, Rng } from './rng.js';
 import {
+  AMBUSH_INTERVAL_SEC,
   BARRICADE_COST,
   CheckpointData,
   DT,
+  EXPOSURE_AMBUSH_SEC,
   GameMode,
+  GENERATOR_WAVE_BONUS,
   GameState,
   INTERIOR_DOOR_MAX_HP,
   InteriorDoorStatus,
@@ -56,6 +65,7 @@ import {
   MAX_SQUAD_BOTS,
   NIGHT_TWIST_LABELS,
   NightTwist,
+  OUTDOOR_DASH_RECOVERY,
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
   PlayerInput,
@@ -64,6 +74,8 @@ import {
   SimEvent,
   Snapshot,
   STANDARD_MAX_WAVE,
+  UTILITY_CAP,
+  UTILITY_ORDER,
   WINDOW_STEEL_HP,
   WINDOW_WOOD_HP,
   WorkbenchTier,
@@ -104,10 +116,12 @@ export function createPlayerState(
     activeSlot: 'sidearm',
     primary: null,
     sidearm: createWeaponSlot('glock17'),
-    utility: 'medkit',
-    utilityCount: 1,
+    utilities: { ...createUtilityPockets(), medkit: 1 },
+    activeUtility: 'medkit',
     ammo: 30,
     salvage: 30,
+    exposure: 0,
+    ambushTimer: 0,
     fireCooldown: 0,
     reloadTimer: 0,
     stimTimer: 0,
@@ -173,6 +187,7 @@ export function createGameState(options: CreateGameOptions): GameState {
     traps: [...createInitialTraps(map), ...createDeployableSlots(map)],
     worklamps: createInitialWorklamps(map),
     interiorDoors: createInitialInteriorDoors(map),
+    generator: createInitialGenerator(map),
     workbenchTier: 1,
     workbenchProgress: 0,
     workbenchCraftIdx: 0,
@@ -319,6 +334,7 @@ function startWavePhase(state: GameState, map: MapDef, rng: Rng, events: SimEven
 
   state.enemiesRemainingToSpawn = total;
   state.spawnTimer = 0.25;
+  if (state.generator) state.generator.intact = state.generator.online;
   for (const pid of state.playerOrder) {
     const p = state.players[pid];
     if (p) p.ready = false;
@@ -342,6 +358,20 @@ function transitionToNextPrep(
 ): void {
   const clearedWave = state.wave;
   events.push({ type: 'wave_clear', wave: clearedWave });
+
+  // Defense reward: the Generator stayed online for the whole wave.
+  const gen = state.generator;
+  if (gen && gen.online && gen.intact) {
+    for (const pid of state.playerOrder) {
+      const p = state.players[pid];
+      if (!p) continue;
+      p.salvage += GENERATOR_WAVE_BONUS;
+      events.push({
+        type: 'pickup', playerId: p.id, kind: 'salvage', label: `+${GENERATOR_WAVE_BONUS} Generator Bonus`, x: p.x, y: p.y,
+      });
+    }
+    events.push({ type: 'generator_bonus', wave: clearedWave, amount: GENERATOR_WAVE_BONUS });
+  }
 
   if (clearedWave >= state.targetWaves) {
     state.phase = 'victory';
@@ -462,8 +492,20 @@ export function stepSimulation(
 
     p.aimAngle = aimAngle;
 
+    // OUTSIDE IN THE DARK: during a siege the exterior saps dash recovery and builds exposure.
+    const exposed = state.phase === 'wave' && !resolvedMap.training && p.status === 'alive' &&
+      !isInsideCompound(p.x, p.y, resolvedMap);
+    if (exposed) {
+      p.exposure += DT;
+    } else {
+      p.exposure = 0;
+      p.ambushTimer = 0;
+    }
+
     if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - DT);
-    if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - DT);
+    if (p.dashCooldown > 0) {
+      p.dashCooldown = Math.max(0, p.dashCooldown - DT * (exposed ? OUTDOOR_DASH_RECOVERY : 1));
+    }
     if (p.dashTimer > 0) p.dashTimer = Math.max(0, p.dashTimer - DT);
     if (p.stimTimer > 0) p.stimTimer = Math.max(0, p.stimTimer - DT);
 
@@ -508,6 +550,9 @@ export function stepSimulation(
       p.activeSlot = p.activeSlot === 'primary' ? 'sidearm' : 'primary';
       p.reloadTimer = 0;
     }
+
+    const selected = raw?.selectUtility;
+    if (p.status === 'alive' && isUtilityType(selected)) selectActiveUtility(p, selected);
 
     if (justUseUtility && p.status === 'alive') {
       usePlayerUtility(state, p, events);
@@ -596,6 +641,21 @@ export function stepSimulation(
       }
     }
 
+    // Treeline ambushes hunt players who linger outside, but only while the wave still has
+    // regular pressure, so an exposed player can never stall the wave forever.
+    if (!resolvedMap.training &&
+        (state.enemiesRemainingToSpawn > 0 || state.enemies.some((e) => !e.ambush))) {
+      for (const pid of state.playerOrder) {
+        const p = state.players[pid];
+        if (!p || p.status !== 'alive' || p.exposure < EXPOSURE_AMBUSH_SEC) continue;
+        p.ambushTimer -= DT;
+        if (p.ambushTimer > 0) continue;
+        p.ambushTimer = AMBUSH_INTERVAL_SEC;
+        const stalker = spawnAmbusher(state, resolvedMap, rng, p);
+        if (stalker) events.push({ type: 'ambush', playerId: p.id, x: stalker.x, y: stalker.y });
+      }
+    }
+
     updateEnemies(state, resolvedMap, DT, events);
     updateDeployableTriggers(state, resolvedMap, events);
 
@@ -645,6 +705,7 @@ export function createSnapshot(state: GameState): Snapshot {
         ...p,
         primary: p.primary ? { ...p.primary } : null,
         sidearm: { ...p.sidearm },
+        utilities: { ...p.utilities },
       })),
     enemies: state.enemies.map((e) => ({ ...e })),
     projectiles: state.projectiles.map((pr) => ({ ...pr })),
@@ -653,6 +714,7 @@ export function createSnapshot(state: GameState): Snapshot {
     traps: state.traps.map((t) => ({ ...t })),
     worklamps: state.worklamps.map((w) => ({ ...w })),
     interiorDoors: state.interiorDoors.map((d) => ({ ...d })),
+    generator: state.generator ? { ...state.generator } : null,
     containers: state.containers.map((c) => ({ ...c })),
     drops: state.drops.map((d) => ({ ...d })),
   };
@@ -684,8 +746,8 @@ export function serializeCheckpoint(state: GameState): string {
         colorIndex: p.colorIndex,
         primary: p.primary ? { ...p.primary } : null,
         sidearm: { ...p.sidearm },
-        utility: p.utility,
-        utilityCount: p.utilityCount,
+        utilities: { ...p.utilities },
+        activeUtility: p.activeUtility,
         ammo: p.ammo,
         salvage: p.salvage,
         kills: p.kills,
@@ -707,6 +769,7 @@ export function serializeCheckpoint(state: GameState): string {
     traps: state.traps.map((t) => ({ id: t.id, built: t.built, hp: t.hp, sprung: t.sprung, ownerId: t.ownerId })),
     worklamps: state.worklamps.map((w) => ({ id: w.id, built: w.built, hp: w.hp })),
     interiorDoors: state.interiorDoors.map((d) => ({ id: d.id, status: d.status, hp: d.hp })),
+    ...(state.generator ? { generator: { hp: state.generator.hp } } : {}),
   };
   return JSON.stringify(data);
 }
@@ -774,8 +837,20 @@ export function restoreCheckpoint(
     p.primary = saved.primary ? { ...saved.primary } : null;
     p.sidearm = { ...saved.sidearm };
     p.activeSlot = p.primary ? 'primary' : 'sidearm';
-    p.utility = saved.utility;
-    p.utilityCount = clamp(saved.utilityCount, 0, 2);
+    p.utilities = createUtilityPockets();
+    if (saved.utilities && typeof saved.utilities === 'object') {
+      for (const type of UTILITY_ORDER) {
+        const count = Number(saved.utilities[type]);
+        p.utilities[type] = Number.isFinite(count) ? clamp(Math.floor(count), 0, UTILITY_CAP) : 0;
+      }
+    } else if (isUtilityType(saved.utility)) {
+      // Legacy single-slot checkpoint.
+      const count = Number(saved.utilityCount);
+      p.utilities[saved.utility] = Number.isFinite(count) ? clamp(Math.floor(count), 0, UTILITY_CAP) : 0;
+    }
+    p.activeUtility = isUtilityType(saved.activeUtility) ? saved.activeUtility
+      : isUtilityType(saved.utility) ? saved.utility : 'medkit';
+    fallbackActiveUtility(p);
     p.ammo = Math.max(0, saved.ammo);
     p.salvage = Math.max(0, saved.salvage);
     p.kills = Math.max(0, saved.kills);
@@ -835,6 +910,13 @@ export function restoreCheckpoint(
     const b = state.barricades.find((item) => item.interior && item.id === door.id);
     if (b && b.hp > 0) door.status = b.doorOpen === false ? 'closed' : 'open';
     else if (b) b.doorOpen = door.status !== 'closed';
+  }
+  const gen = state.generator;
+  const savedGenHp = Number(data.generator?.hp);
+  if (gen && Number.isFinite(savedGenHp)) {
+    gen.hp = clamp(savedGenHp, 0, gen.maxHp);
+    gen.online = gen.hp > 0;
+    gen.intact = gen.online;
   }
 
   return state;

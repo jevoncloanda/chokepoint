@@ -19,5 +19,9 @@ export function interactTarget(prompt: InteractPrompt, snap: Snapshot, map: MapD
       const win = (snap.windows ?? []).find((w) => w.id === targetId);
       return win && { x: win.x + win.w / 2, y: win.y + win.h / 2 };
     }
+    case 'generator': {
+      const gen = snap.generator;
+      return gen ? { x: gen.x + gen.w / 2, y: gen.y + gen.h / 2 } : undefined;
+    }
   }
 }

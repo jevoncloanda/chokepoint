@@ -404,7 +404,9 @@ export class ActorPainter {
 
       const animState = e.animState ?? 'move';
       const speed = Math.hypot(e.vx, e.vy);
-      const useAttackStrip = animState === 'attack' || animState === 'bash' || this.isAttacking(e, snap);
+      // Spitters heave their acid with the Riley Gombart attack strip, like any other strike.
+      const useAttackStrip = animState === 'attack' || animState === 'bash' || animState === 'spit' ||
+        this.isAttacking(e, snap);
       let action: ZombieAction = speed > 6 || animState === 'crawl' ? 'move' : 'idle';
       if (useAttackStrip) action = 'attack';
       const strip = action === 'attack' ? attack : action === 'move' ? move : idle;
@@ -517,6 +519,42 @@ export class ActorPainter {
     }
   }
 
+  /**
+   * Bioluminescent Spitter jaw glow, drawn above the night darkness (like the HP bars) so infected
+   * Spitters stay readable in a siege. Two tiny additive dots per Spitter, no blur filter.
+   */
+  drawSpitterGlows(ctx: CanvasRenderingContext2D, snap: Snapshot, interp: SnapshotInterpolator, nowMs: number): void {
+    let any = false;
+    for (const e of snap.enemies) {
+      if (e.kind !== 'spitter') continue;
+      const a = this.enemies.get(e.id);
+      if (!a) continue;
+      if (!any) {
+        any = true;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+      }
+      const pos = interp.getInterpolatedEnemyPos(e.id, e.x, e.y);
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.007 + e.radius + pos.x * 0.01);
+      const spitting = e.animState === 'spit';
+      const c = Math.cos(a.angle);
+      const s = Math.sin(a.angle);
+      const jx = pos.x + c * e.radius * 0.78;
+      const jy = pos.y + s * e.radius * 0.78;
+      ctx.globalAlpha = 0.18 + 0.16 * pulse + (spitting ? 0.2 : 0);
+      ctx.fillStyle = '#84cc16';
+      ctx.beginPath();
+      ctx.arc(jx, jy, 5 + 2 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.45 + 0.35 * pulse;
+      ctx.fillStyle = '#bef264';
+      ctx.beginPath();
+      ctx.arc(jx, jy, 1.8 + 0.6 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (any) ctx.restore();
+  }
+
   private isAttacking(e: EnemyState, snap: Snapshot): boolean {
     if (e.animState === 'attack' || e.animState === 'bash') return true;
     if (e.kind === 'spitter' || e.kind === 'marksman') return (e.aimTimer ?? 0) > 0;
@@ -551,7 +589,8 @@ export class ActorPainter {
     let frame: number;
     if (e.animState === 'crawl') {
       frame = Math.floor((e.animPhase ?? 0) * meta.frames * 2.5);
-    } else if (action === 'attack' && (e.animState === 'attack' || e.animState === 'bash') && e.animPhase !== undefined) {
+    } else if (action === 'attack' && (e.animState === 'attack' || e.animState === 'bash' || e.animState === 'spit') &&
+        e.animPhase !== undefined) {
       frame = Math.min(meta.frames - 1, Math.floor(e.animPhase * meta.frames));
     } else if (action === 'move') {
       frame = Math.floor((a.dist / (ZOMBIE_STRIDE * (e.radius / 14))) * meta.frames);
@@ -669,16 +708,22 @@ export class ActorPainter {
         break;
       }
       case 'spitter': {
-        // Sickly acid glow around the mouth + drips
-        ctx.fillStyle = 'rgba(163, 230, 53, 0.3)';
+        // Small swollen bile sac on the throat + glowing jaw seam. Nothing covers the sprite's head.
+        const swell = (e.animState === 'spit' ? 1.35 : 1) * (0.85 + 0.15 * Math.sin(nowMs * 0.007 + r));
+        ctx.fillStyle = 'rgba(132, 204, 22, 0.62)';
         ctx.beginPath();
-        ctx.arc(r * 0.5, 0, r * 0.55, 0, Math.PI * 2);
+        ctx.ellipse(r * 0.2, r * 0.5, r * 0.2 * swell, r * 0.14 * swell, 0.5, 0, Math.PI * 2);
         ctx.fill();
+        ctx.strokeStyle = 'rgba(28, 46, 20, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(190, 242, 100, 0.78)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(r * 0.45, 0, r * 0.42, -0.42, 0.42);
+        ctx.stroke();
         ctx.fillStyle = '#bef264';
-        ctx.beginPath();
-        ctx.arc(r * 0.62, 0, 3, 0, Math.PI * 2);
-        ctx.arc(r * 0.9, 3.5, 1.6, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(r * 0.86, 2.5, 1.6, 2.4 * swell);
         break;
       }
       case 'brute': {

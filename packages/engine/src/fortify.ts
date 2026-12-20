@@ -1,4 +1,4 @@
-import { createWeaponSlot, killEnemyAtIndex, WEAPONS } from './combat.js';
+import { addUtilityCharges, createWeaponSlot, killEnemyAtIndex, utilityPocketFull, WEAPONS } from './combat.js';
 import { DEPLOYABLES, isDeployable } from './deployables.js';
 import { CONTAINER_PROMPTS, openContainer, pickupInteractiveDrop } from './loot.js';
 import { circleIntersectsRect, clamp, dist, distSq } from './map.js';
@@ -24,6 +24,8 @@ import {
   DoorwayBarricadeState,
   EnemyState,
   GameState,
+  GENERATOR_REPAIR_COST,
+  GENERATOR_REPAIR_SEC,
   INTERACT_RADIUS,
   InteractPrompt,
   MapDef,
@@ -125,6 +127,28 @@ export function bashWindow(
   }
 }
 
+export const GENERATOR_ID = 'generator';
+
+/** Compound-wide Power Outage: the Generator has stalled and needs a repair. */
+export function isPowerOut(state: GameState): boolean {
+  return !!state.generator && !state.generator.online;
+}
+
+/** Zombie bash on the Compound Generator; at 0 HP it stalls and cuts the compound's power. */
+export function bashGenerator(state: GameState, damage: number, events: SimEvent[]): void {
+  const gen = state.generator;
+  if (!gen || !gen.online) return;
+  gen.hp = Math.max(0, gen.hp - damage);
+  const x = gen.x + gen.w / 2;
+  const y = gen.y + gen.h / 2;
+  events.push({ type: 'generator_damaged', x, y, hp: gen.hp });
+  if (gen.hp === 0) {
+    gen.online = false;
+    gen.intact = false;
+    events.push({ type: 'generator_down', x, y });
+  }
+}
+
 function distToRect(px: number, py: number, rx: number, ry: number, rw: number, rh: number): number {
   const cx = clamp(px, rx, rx + rw);
   const cy = clamp(py, ry, ry + rh);
@@ -221,7 +245,7 @@ export function findBestInteractPrompt(
             : player.primary ? `Swap ${weapon.name}` : `Equip ${weapon.name}`,
         };
       } else if (drop.kind === 'utility' && drop.utilityType) {
-        const atCap = player.utility === drop.utilityType && player.utilityCount >= 2;
+        const atCap = utilityPocketFull(player, drop.utilityType);
         if (!atCap) {
           bestDropDist = d;
           const label =
@@ -374,7 +398,28 @@ export function findBestInteractPrompt(
     }
   }
 
+  // 5c. Compound Generator: hold to repair once damaged, or to restart it after it stalls
+  let bestGenDist = INTERACT_RADIUS + 14;
+  let bestGenPrompt: InteractPrompt | null = null;
+  const gen = state.generator;
+  if (gen && gen.hp < gen.maxHp && (!targetId || targetId === GENERATOR_ID)) {
+    const d = distToRect(player.x, player.y, gen.x, gen.y, gen.w, gen.h);
+    if (d < bestGenDist) {
+      bestGenDist = d;
+      const action = gen.online ? 'Repair Generator' : 'Restart Generator';
+      bestGenPrompt = {
+        kind: 'generator',
+        targetId: GENERATOR_ID,
+        label: 'Hold: ' + action + ' (' + GENERATOR_REPAIR_COST + ')',
+        cost: GENERATOR_REPAIR_COST,
+        affordable: player.salvage >= GENERATOR_REPAIR_COST,
+        progress: player.interactTargetKind === 'generator' ? player.interactProgress : undefined,
+      };
+    }
+  }
+
   // 6. Compound Supply Benches & Upgradeable Workbench
+  const powerOut = isPowerOut(state);
   let bestBenchDist = INTERACT_RADIUS;
   let bestBenchPrompt: InteractPrompt | null = null;
   for (const st of map.supplyStations) {
@@ -392,7 +437,7 @@ export function findBestInteractPrompt(
         affordable: player.salvage >= st.cost,
       };
     } else if (st.kind === 'medkit') {
-      if (!(player.utility === 'medkit' && player.utilityCount >= 2)) {
+      if (!utilityPocketFull(player, 'medkit')) {
         bestBenchDist = d;
         bestBenchPrompt = {
           kind: 'bench',
@@ -402,6 +447,14 @@ export function findBestInteractPrompt(
           affordable: player.salvage >= st.cost,
         };
       }
+    } else if ((st.kind === 'workbench' || st.kind === 'armory') && powerOut) {
+      bestBenchDist = d;
+      bestBenchPrompt = {
+        kind: 'bench',
+        targetId: st.id,
+        label: st.kind === 'workbench' ? 'Workbench · Power Out' : 'Weapon Rack · Power Out',
+        affordable: false,
+      };
     } else if (st.kind === 'workbench') {
       const nextCost = getWorkbenchUpgradeCost(state.workbenchTier);
       if (nextCost !== null) {
@@ -417,7 +470,7 @@ export function findBestInteractPrompt(
           cost: remaining,
           affordable: player.salvage > 0,
         };
-      } else if (!(player.utility === 'stim' && player.utilityCount >= 2)) {
+      } else if (!utilityPocketFull(player, 'stim')) {
         bestBenchDist = d;
         bestBenchPrompt = {
           kind: 'bench',
@@ -458,7 +511,7 @@ export function findBestInteractPrompt(
           cost: BENCH_FRAG_COST,
           affordable: false,
         };
-      } else if (!(player.utility === 'frag' && player.utilityCount >= 2)) {
+      } else if (!utilityPocketFull(player, 'frag')) {
         bestBenchDist = d;
         bestBenchPrompt = {
           kind: 'bench',
@@ -487,6 +540,7 @@ export function findBestInteractPrompt(
   consider(bestBenchPrompt, bestBenchDist, 0);
   consider(bestTrapPrompt, bestTrapDist, bestTrapPrompt?.deployable && bestBarricadePrompt ? 80 : 0);
   consider(bestWindowPrompt, bestWindowDist, 4);
+  consider(bestGenPrompt, bestGenDist, -6);
   if (bestStationary) return bestStationary;
 
   // 7. Shut/open a non-barricadable interior wooden door (e.g., Training Yard workshop door)
@@ -596,7 +650,8 @@ export function processPlayerInteract(
   }
 
   if (
-    (player.interactTargetKind === 'barricade' || player.interactTargetKind === 'window') &&
+    (player.interactTargetKind === 'barricade' || player.interactTargetKind === 'window' ||
+      player.interactTargetKind === 'generator') &&
     (prompt.targetId !== player.interactTargetId || prompt.kind !== player.interactTargetKind)
   ) {
     player.interactProgress = 0;
@@ -668,6 +723,32 @@ export function processPlayerInteract(
       y: win.y + win.h * 0.5,
       hp: win.hp,
     });
+    player.interactProgress = 0;
+    player.interactTargetId = null;
+    player.interactTargetKind = null;
+    return;
+  }
+
+  // Hold to repair or restart the Compound Generator
+  if (prompt.kind === 'generator') {
+    const gen = state.generator;
+    if (!gen || !prompt.affordable || prompt.cost === undefined) {
+      player.interactProgress = 0;
+      player.interactTargetId = null;
+      player.interactTargetKind = null;
+      return;
+    }
+    if (!justPressedInteract && player.interactTargetId !== GENERATOR_ID) return;
+    if (player.interactTargetId !== GENERATOR_ID) player.interactProgress = 0;
+    player.interactTargetId = GENERATOR_ID;
+    player.interactTargetKind = 'generator';
+    player.interactProgress += dt / GENERATOR_REPAIR_SEC;
+    if (player.interactProgress + 1e-9 < 1) return;
+
+    player.salvage -= prompt.cost;
+    gen.hp = gen.maxHp;
+    gen.online = true;
+    events.push({ type: 'generator_repaired', playerId: player.id, x: gen.x + gen.w / 2, y: gen.y + gen.h / 2 });
     player.interactProgress = 0;
     player.interactTargetId = null;
     player.interactTargetKind = null;
@@ -794,6 +875,7 @@ export function processPlayerInteract(
   if (prompt.kind === 'bench') {
     const st = map.supplyStations.find((it) => it.id === prompt.targetId);
     if (!st) return;
+    if ((st.kind === 'workbench' || st.kind === 'armory') && isPowerOut(state)) return;
 
     if (st.kind === 'ammo') {
       if (player.salvage < st.cost) return;
@@ -809,14 +891,9 @@ export function processPlayerInteract(
       });
     } else if (st.kind === 'medkit') {
       if (player.salvage < st.cost) return;
-      if (player.utility === 'medkit' && player.utilityCount >= 2) return;
+      if (utilityPocketFull(player, 'medkit')) return;
       player.salvage -= st.cost;
-      if (player.utility === 'medkit') {
-        player.utilityCount = Math.min(2, player.utilityCount + 1);
-      } else {
-        player.utility = 'medkit';
-        player.utilityCount = 1;
-      }
+      addUtilityCharges(player, 'medkit');
       events.push({
         type: 'pickup',
         playerId: player.id,
@@ -857,14 +934,9 @@ export function processPlayerInteract(
       } else {
         // Tier 3 unlocked Stim Packs at Workbench
         if (player.salvage < BENCH_STIM_COST) return;
-        if (player.utility === 'stim' && player.utilityCount >= 2) return;
+        if (utilityPocketFull(player, 'stim')) return;
         player.salvage -= BENCH_STIM_COST;
-        if (player.utility === 'stim') {
-          player.utilityCount = Math.min(2, player.utilityCount + 1);
-        } else {
-          player.utility = 'stim';
-          player.utilityCount = 1;
-        }
+        addUtilityCharges(player, 'stim');
         events.push({
           type: 'pickup',
           playerId: player.id,
@@ -905,14 +977,9 @@ export function processPlayerInteract(
       });
     } else if (st.kind === 'ordnance') {
       if (state.workbenchTier < 2 || player.salvage < BENCH_FRAG_COST) return;
-      if (player.utility === 'frag' && player.utilityCount >= 2) return;
+      if (utilityPocketFull(player, 'frag')) return;
       player.salvage -= BENCH_FRAG_COST;
-      if (player.utility === 'frag') {
-        player.utilityCount = Math.min(2, player.utilityCount + 1);
-      } else {
-        player.utility = 'frag';
-        player.utilityCount = 1;
-      }
+      addUtilityCharges(player, 'frag');
       events.push({
         type: 'pickup',
         playerId: player.id,

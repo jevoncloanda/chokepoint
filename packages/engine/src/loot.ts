@@ -1,4 +1,4 @@
-import { createWeaponSlot, PRIMARY_WEAPONS, WEAPONS } from './combat.js';
+import { addUtilityCharges, createWeaponSlot, PRIMARY_WEAPONS, WEAPONS } from './combat.js';
 import { distSq, resolveEntityCollisions } from './map.js';
 import { Rng } from './rng.js';
 import {
@@ -211,28 +211,9 @@ export function pickupInteractiveDrop(
   }
 
   if (drop.kind === 'utility' && drop.utilityType) {
-    if (player.utility === drop.utilityType) {
-      if (player.utilityCount >= 2) return false;
-      player.utilityCount = Math.min(2, player.utilityCount + drop.amount);
-      state.drops.splice(idx, 1);
-    } else {
-      const oldType = player.utility;
-      const oldCount = player.utilityCount;
-      player.utility = drop.utilityType;
-      player.utilityCount = Math.min(2, drop.amount);
-      state.drops.splice(idx, 1);
-
-      if (oldType && oldCount > 0) {
-        state.drops.push({
-          id: `drop_${state.nextEntitySeq++}`,
-          kind: 'utility',
-          x: drop.x,
-          y: drop.y,
-          amount: oldCount,
-          utilityType: oldType,
-        });
-      }
-    }
+    // Each utility has its own pocket, so a pickup never displaces another type.
+    if (!addUtilityCharges(player, drop.utilityType, drop.amount)) return false;
+    state.drops.splice(idx, 1);
     events.push({
       type: 'pickup',
       playerId: player.id,

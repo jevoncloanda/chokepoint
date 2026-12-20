@@ -58,6 +58,7 @@ export class TacticalAudio {
 
   private lockingMarksmen = new Set<string>();
   private bomberBeepTimer = 0;
+  private generatorHumTimer = 0;
   private tensionTimer = 0;
   private prepWarningPlayed = false;
 
@@ -315,6 +316,36 @@ export class TacticalAudio {
           }
           break;
         }
+        case 'generator_damaged': {
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 400;
+          const gain = 0.3 * Math.max(0, 1 - distance / 1200);
+          if (gain > 0.02 && hitsPlayed < 3) {
+            this.playClack(240, gain);
+            this.playToneSweep(130, 90, 0.1, 'square', gain * 0.35);
+            hitsPlayed++;
+          }
+          break;
+        }
+        case 'generator_down':
+          // Spark crackle, then the motor winds down and the lights die.
+          this.playNoiseBurst(0.18, 3800, 0.3, 'highpass');
+          this.playClack(150, 0.4, 0.05);
+          this.playToneSweep(110, 32, 0.9, 'sawtooth', 0.16, 0.08);
+          break;
+        case 'generator_repaired':
+          this.playHammering(2);
+          this.playToneSweep(40, 112, 0.55, 'sawtooth', 0.13, 0.12);
+          break;
+        case 'generator_bonus':
+          this.playToneSweep(587, 880, 0.16, 'sine', 0.13, 0.42);
+          break;
+        case 'ambush':
+          if (ev.playerId === localPlayerId) {
+            // Brush rustle and a distant shriek from the treeline.
+            this.playNoiseBurst(0.3, 900, 0.16, 'bandpass');
+            this.playToneSweep(1400, 760, 0.32, 'sawtooth', 0.07, 0.12);
+          }
+          break;
         case 'workbench_upgraded':
           this.playHammering(2);
           this.playToneSweep(380, 760, 0.22, 'triangle', 0.24, 0.14);
@@ -441,6 +472,24 @@ export class TacticalAudio {
       }
     } else {
       this.bomberBeepTimer = 0;
+    }
+
+    // Compound Generator hum: a soft low two-voice pulse while the local player is near it.
+    const gen = snap.generator;
+    const genDist = gen && gen.online && local && local.status !== 'dead'
+      ? Math.hypot(gen.x + gen.w / 2 - local.x, gen.y + gen.h / 2 - local.y) : Infinity;
+    if (genDist < 340) {
+      this.generatorHumTimer -= dtSec;
+      if (this.generatorHumTimer <= 0) {
+        this.generatorHumTimer = 0.46;
+        const g = 0.035 * (1 - genDist / 340);
+        if (live && g > 0.004) {
+          this.playToneSweep(58, 55, 0.5, 'sine', g);
+          this.playToneSweep(117, 110, 0.44, 'triangle', g * 0.4);
+        }
+      }
+    } else {
+      this.generatorHumTimer = 0;
     }
 
     // Subtle low tension pulse during waves (toggleable).

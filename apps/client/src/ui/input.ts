@@ -1,4 +1,20 @@
-import { createNeutralInput, type GamePhase, type PlayerInput } from '@chokepoint/engine';
+import {
+  createNeutralInput,
+  type GamePhase,
+  type PlayerInput,
+  type PlayerState,
+  type UtilityType,
+} from '@chokepoint/engine';
+
+/** 3 / 4 / 5 select Medkit / Frag / Stim (or quick-use the pocket that is already active). */
+const UTILITY_KEYS: Record<string, UtilityType | undefined> = {
+  Digit3: 'medkit',
+  Digit4: 'frag',
+  Digit5: 'stim',
+  Numpad3: 'medkit',
+  Numpad4: 'frag',
+  Numpad5: 'stim',
+};
 
 export interface TouchInputState {
   moveX: number;
@@ -36,6 +52,10 @@ export class InputManager {
   private readyToggleTicks = 0;
   private hudSwapTicks = 0;
   private pendingSwapPulse = false;
+  private utilityUseTicks = 0;
+  private desiredUtility: UtilityType | null = null;
+  private syncedActiveUtility: UtilityType | null = null;
+  private syncedCounts: Readonly<Record<UtilityType, number>> | null = null;
 
   readonly touch: TouchInputState = {
     moveX: 0,
@@ -80,6 +100,10 @@ export class InputManager {
         code === 'ArrowRight'
       ) {
         e.preventDefault();
+      }
+      if (!e.repeat) {
+        const pocket = UTILITY_KEYS[code];
+        if (pocket) this.chooseUtility(pocket, true);
       }
       this.keys.add(code);
     };
@@ -170,6 +194,10 @@ export class InputManager {
     this.touch.useUtility = false;
     this.readyToggleTicks = 0;
     this.hudSwapTicks = 0;
+    this.utilityUseTicks = 0;
+    this.desiredUtility = null;
+    this.syncedActiveUtility = null;
+    this.syncedCounts = null;
     this.mouseDown = false;
     this.rightMouseDown = false;
     this.hasMouseAim = false;
@@ -186,6 +214,35 @@ export class InputManager {
   triggerWeaponSwap(): void {
     this.onUserGesture();
     this.hudSwapTicks = 3;
+  }
+
+  /**
+   * Select a utility pocket. From the 3/4/5 keys, pressing the already-active pocket quick-uses
+   * it instead; chip taps and clicks only select.
+   */
+  chooseUtility(type: UtilityType, quickUseIfActive = false): void {
+    this.onUserGesture();
+    const current = this.desiredUtility ?? this.syncedActiveUtility;
+    if (quickUseIfActive && current === type && (this.syncedCounts?.[type] ?? 0) > 0) {
+      this.utilityUseTicks = 3;
+      return;
+    }
+    this.desiredUtility = type;
+  }
+
+  /** Reconcile the local selection with the latest authoritative player state. */
+  syncUtility(player: PlayerState | undefined): void {
+    if (!player) return;
+    this.syncedActiveUtility = player.activeUtility;
+    this.syncedCounts = player.utilities;
+    // An emptied pocket hands control back to the engine's automatic fallback.
+    if (this.desiredUtility && player.utilities[this.desiredUtility] <= 0) this.desiredUtility = null;
+  }
+
+  /** The pocket the HUD should highlight: the local choice if it still has charges. */
+  displayedUtility(player: PlayerState | undefined): UtilityType | undefined {
+    if (!player) return undefined;
+    return this.desiredUtility && player.utilities[this.desiredUtility] > 0 ? this.desiredUtility : player.activeUtility;
   }
 
   isTouchMode(): boolean {
@@ -279,7 +336,6 @@ export class InputManager {
     inp.interact = this.keys.has('KeyE') || this.touch.interact;
     inp.dash = this.keys.has('Space') || this.keys.has('ShiftLeft') || this.touch.dash;
     inp.swap =
-      this.keys.has('KeyQ') ||
       this.keys.has('Digit1') ||
       this.keys.has('Digit2') ||
       this.touch.swap ||
@@ -292,12 +348,16 @@ export class InputManager {
       this.readyToggleTicks > 0;
     inp.useUtility =
       (!isPrep && this.keys.has('KeyF')) ||
+      this.keys.has('KeyQ') ||
       this.keys.has('KeyC') ||
-      this.keys.has('Digit3') ||
       this.rightMouseDown ||
-      this.touch.useUtility;
+      this.touch.useUtility ||
+      this.utilityUseTicks > 0;
+    // Sticky selection survives dropped input frames; the host ignores empty pockets.
+    if (this.desiredUtility) inp.selectUtility = this.desiredUtility;
 
     this.readyToggleTicks = Math.max(0, this.readyToggleTicks - 1);
+    this.utilityUseTicks = Math.max(0, this.utilityUseTicks - 1);
     this.hudSwapTicks = Math.max(0, this.hudSwapTicks - 1);
     this.pendingSwapPulse = false;
 

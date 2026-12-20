@@ -8,6 +8,10 @@ import {
   SimEvent,
   STIM_DURATION_SEC,
   SurfaceMaterial,
+  UTILITY_CAP,
+  UTILITY_ORDER,
+  UtilityCounts,
+  UtilityType,
   WeaponDef,
   WeaponId,
   WeaponSlotState,
@@ -517,22 +521,60 @@ export function fireWeapon(
   return true;
 }
 
+export function createUtilityPockets(): UtilityCounts {
+  return { medkit: 0, frag: 0, stim: 0 };
+}
+
+export function isUtilityType(value: unknown): value is UtilityType {
+  return value === 'medkit' || value === 'frag' || value === 'stim';
+}
+
+export function utilityPocketFull(player: PlayerState, type: UtilityType): boolean {
+  return player.utilities[type] >= UTILITY_CAP;
+}
+
+/** If the active pocket is empty, switch to the first pocket that still has charges. */
+export function fallbackActiveUtility(player: PlayerState): void {
+  if (player.utilities[player.activeUtility] > 0) return;
+  for (const type of UTILITY_ORDER) {
+    if (player.utilities[type] > 0) {
+      player.activeUtility = type;
+      return;
+    }
+  }
+}
+
+/** Adds charges to one pocket without touching the others. Returns false when it was already full. */
+export function addUtilityCharges(player: PlayerState, type: UtilityType, amount = 1): boolean {
+  if (utilityPocketFull(player, type)) return false;
+  player.utilities[type] = Math.min(UTILITY_CAP, player.utilities[type] + Math.max(1, Math.floor(amount)));
+  fallbackActiveUtility(player);
+  return true;
+}
+
+/** Makes a pocket active; empty pockets cannot be selected. */
+export function selectActiveUtility(player: PlayerState, type: UtilityType): boolean {
+  if (player.utilities[type] <= 0) return false;
+  player.activeUtility = type;
+  return true;
+}
+
 export function usePlayerUtility(
   state: GameState,
   player: PlayerState,
   events: SimEvent[]
 ): boolean {
-  if (player.status !== 'alive' || !player.utility || player.utilityCount <= 0) return false;
+  if (player.status !== 'alive') return false;
+  fallbackActiveUtility(player);
+  const type = player.activeUtility;
+  if (player.utilities[type] <= 0) return false;
 
-  if (player.utility === 'medkit') {
+  if (type === 'medkit') {
     if (player.hp >= PLAYER_MAX_HP) return false;
     const healAmt = Math.min(PLAYER_MAX_HP - player.hp, 55);
     player.hp += healAmt;
-    player.utilityCount -= 1;
-    if (player.utilityCount <= 0) {
-      player.utility = null;
-      player.utilityCount = 0;
-    }
+    player.utilities.medkit -= 1;
+    fallbackActiveUtility(player);
     events.push({
       type: 'player_healed',
       playerId: player.id,
@@ -543,13 +585,10 @@ export function usePlayerUtility(
     return true;
   }
 
-  if (player.utility === 'stim') {
+  if (type === 'stim') {
     player.stimTimer = STIM_DURATION_SEC;
-    player.utilityCount -= 1;
-    if (player.utilityCount <= 0) {
-      player.utility = null;
-      player.utilityCount = 0;
-    }
+    player.utilities.stim -= 1;
+    fallbackActiveUtility(player);
     events.push({
       type: 'stim_used',
       playerId: player.id,
@@ -559,28 +598,21 @@ export function usePlayerUtility(
     return true;
   }
 
-  if (player.utility === 'frag') {
-    player.utilityCount -= 1;
-    if (player.utilityCount <= 0) {
-      player.utility = null;
-      player.utilityCount = 0;
-    }
-    const speed = 390;
-    const id = `proj_${state.nextEntitySeq++}`;
-    state.projectiles.push({
-      id,
-      kind: 'frag',
-      ownerId: player.id,
-      x: player.x + Math.cos(player.aimAngle) * 18,
-      y: player.y + Math.sin(player.aimAngle) * 18,
-      vx: Math.cos(player.aimAngle) * speed,
-      vy: Math.sin(player.aimAngle) * speed,
-      radius: 7,
-      damage: 145,
-      ttl: 1.05,
-    });
-    return true;
-  }
-
-  return false;
+  player.utilities.frag -= 1;
+  fallbackActiveUtility(player);
+  const speed = 390;
+  const id = `proj_${state.nextEntitySeq++}`;
+  state.projectiles.push({
+    id,
+    kind: 'frag',
+    ownerId: player.id,
+    x: player.x + Math.cos(player.aimAngle) * 18,
+    y: player.y + Math.sin(player.aimAngle) * 18,
+    vx: Math.cos(player.aimAngle) * speed,
+    vy: Math.sin(player.aimAngle) * speed,
+    radius: 7,
+    damage: 145,
+    ttl: 1.05,
+  });
+  return true;
 }

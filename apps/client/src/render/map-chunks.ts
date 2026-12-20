@@ -1760,6 +1760,23 @@ function drawLowCover(
     drawVehicle(ctx, c);
     return;
   }
+  if (c.kind === 'generator') {
+    // Only the static plinth and cable run are baked; the live machine is drawn per frame.
+    ctx.fillStyle = 'rgba(8, 10, 12, 0.34)';
+    ctx.fillRect(c.x - 6, c.y - 6, c.w + 12, c.h + 12);
+    ctx.fillStyle = '#3d403c';
+    ctx.fillRect(c.x - 4, c.y - 4, c.w + 8, c.h + 8);
+    ctx.strokeStyle = '#1a1c1a';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(c.x - 4, c.y - 4, c.w + 8, c.h + 8);
+    ctx.strokeStyle = '#151715';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(c.x + c.w + 4, c.y + c.h * 0.7);
+    ctx.quadraticCurveTo(c.x + c.w + 30, c.y + c.h + 4, c.x + c.w + 18, c.y + c.h + 26);
+    ctx.stroke();
+    return;
+  }
   const painted = COVER_SPRITES[mapId]?.[`${c.x},${c.y}`];
   if (painted && drawPropSprite(ctx, painted.sprite, c.x, c.y, c.w, c.h, painted.back, false, 0.46)) return;
   castShadow(ctx, c.x, c.y, c.w, c.h, 8, 0.44);

@@ -45,7 +45,8 @@ export function actionIcon(prompt: InteractPrompt | null, weaponDrop = false): I
     case 'window': return 'window';
     case 'container': return 'crate';
     case 'revive': return 'revive';
-    case 'bench': return 'wrench';
+    case 'bench':
+    case 'generator': return 'wrench';
     case 'worklamp': return 'lamp';
     case 'drop': return weaponDrop ? 'swap' : 'hand';
     case 'interior_door': return 'door';

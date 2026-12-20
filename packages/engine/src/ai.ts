@@ -1,5 +1,5 @@
 import { applyDamageToPlayer, killEnemyAtIndex } from './combat.js';
-import { bashBarricade, bashWindow } from './fortify.js';
+import { bashBarricade, bashGenerator, bashWindow } from './fortify.js';
 import {
   circleIntersectsRect,
   closedDoorHitT,
@@ -15,6 +15,8 @@ import {
 import { navigationWaypoint } from './navigation.js';
 import { Rng } from './rng.js';
 import {
+  AMBUSH_MAX_PER_PLAYER,
+  AMBUSH_MAX_TOTAL,
   BREACHER_CHARGE_SEC,
   BREACHER_TELEGRAPH_SEC,
   EnemyAnimState,
@@ -311,6 +313,91 @@ function findNearestTargetPlayer(
   return best;
 }
 
+/** Roughly one in three ordinary melee zombies is a generator raider (fixed per enemy id). */
+function isGeneratorRaider(e: EnemyState): boolean {
+  if (e.isBoss || e.ambush || (e.kind !== 'swarmer' && e.kind !== 'brute' && e.kind !== 'shielder')) return false;
+  let h = 0;
+  for (let i = 0; i < e.id.length; i++) h = (Math.imul(h, 31) + e.id.charCodeAt(i)) | 0;
+  return (h >>> 0) % 3 === 0;
+}
+
+/**
+ * Where a raider should walk to bash the Compound Generator, or null when it should hunt players:
+ * the generator must be online, and either no living player is inside or this zombie has breached.
+ * A player within close range still takes priority. Goals are fixed side midpoints so route fields cache.
+ */
+function generatorRaidGoal(
+  state: GameState, map: MapDef, e: EnemyState, target: PlayerState, houseEmpty: boolean,
+): { x: number; y: number } | null {
+  const gen = state.generator;
+  if (!gen || !gen.online || state.phase !== 'wave' || !isGeneratorRaider(e)) return null;
+  if (!houseEmpty && !isInsideCompound(e.x, e.y, map)) return null;
+  if (distSq(e.x, e.y, target.x, target.y) < 150 * 150) return null;
+  const pad = e.radius + 10;
+  const cx = gen.x + gen.w / 2;
+  const cy = gen.y + gen.h / 2;
+  const sides = [
+    { x: gen.x - pad, y: cy },
+    { x: gen.x + gen.w + pad, y: cy },
+    { x: cx, y: gen.y - pad },
+    { x: cx, y: gen.y + gen.h + pad },
+  ];
+  let best = sides[0];
+  let bestD = Infinity;
+  for (const s of sides) {
+    const d = distSq(e.x, e.y, s.x, s.y);
+    if (d < bestD) {
+      bestD = d;
+      best = s;
+    }
+  }
+  return best;
+}
+
+/**
+ * Darkwood Stalker: a fast treeline runner that spawns off-screen on the far side of a player
+ * lingering outside during a siege. Bounded per player and overall so it never floods the wave.
+ */
+export function spawnAmbusher(state: GameState, map: MapDef, rng: Rng, player: PlayerState): EnemyState | null {
+  if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return null;
+  let total = 0;
+  let near = 0;
+  for (const e of state.enemies) {
+    if (!e.ambush) continue;
+    total++;
+    if (distSq(e.x, e.y, player.x, player.y) < 1000 * 1000) near++;
+  }
+  if (total >= AMBUSH_MAX_TOTAL || near >= AMBUSH_MAX_PER_PLAYER) return null;
+
+  const b = map.compoundBounds;
+  const away = Math.atan2(player.y - (b.y + b.h / 2), player.x - (b.x + b.w / 2));
+  const radius = ENEMY_CONFIGS.swarmer.radius;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const angle = away + (rng.next() - 0.5) * 2.2;
+    const distance = 640 + rng.next() * 140;
+    const x = player.x + Math.cos(angle) * distance;
+    const y = player.y + Math.sin(angle) * distance;
+    if (x < 60 || y < 60 || x > map.width - 60 || y > map.height - 60) continue;
+    if (map.zones.some((z) => (z.kind === 'compound_floor' || z.kind === 'outbuilding_floor') &&
+        circleIntersectsRect(x, y, radius + 24, z))) continue;
+    if (map.walls.some((w) => circleIntersectsRect(x, y, radius + 6, w)) ||
+        map.lowCover.some((c) => circleIntersectsRect(x, y, radius + 6, c)) ||
+        map.windows.some((w) => circleIntersectsRect(x, y, radius + 6, w))) continue;
+    if (state.playerOrder.some((id) => {
+      const p = state.players[id];
+      return p && p.status !== 'dead' && distSq(x, y, p.x, p.y) < 560 * 560;
+    })) continue;
+    const stalker = spawnSpecificEnemy(state, 'swarmer', map, rng, { x, y });
+    if (!stalker) return null;
+    stalker.ambush = true;
+    stalker.speed *= 1.3;
+    stalker.maxHp = Math.round(stalker.maxHp * 0.8);
+    stalker.hp = stalker.maxHp;
+    return stalker;
+  }
+  return null;
+}
+
 function distToBarricade(px: number, py: number, b: Rect): number {
   const cx = clamp(px, b.x, b.x + b.w);
   const cy = clamp(py, b.y, b.y + b.h);
@@ -401,6 +488,14 @@ export function updateEnemies(
   events: SimEvent[]
 ): void {
   const enemies = state.enemies;
+  let houseEmpty = true;
+  for (const pid of state.playerOrder) {
+    const p = state.players[pid];
+    if (p && p.status === 'alive' && isInsideCompound(p.x, p.y, map)) {
+      houseEmpty = false;
+      break;
+    }
+  }
 
   for (let i = enemies.length - 1; i >= 0; i--) {
     if (i >= enemies.length) continue;
@@ -612,8 +707,25 @@ export function updateEnemies(
       }
     }
 
+    // ===== GENERATOR RAIDERS: a share of melee zombies goes for the power once the house is empty or breached =====
+    const raidGoal = generatorRaidGoal(state, map, e, target, houseEmpty);
+    if (raidGoal && distToBarricade(e.x, e.y, state.generator!) <= e.radius + 14) {
+      const gen = state.generator!;
+      e.angle = Math.atan2(gen.y + gen.h / 2 - e.y, gen.x + gen.w / 2 - e.x);
+      e.vx = 0;
+      e.vy = 0;
+      if (e.attackCooldown <= 0) {
+        e.attackCooldown = cfg.attackIntervalSec;
+        triggerEnemyAnim(e, 'bash', 0.42);
+        bashGenerator(state, cfg.barricadeDamage, events);
+      } else if (e.animState === 'move') {
+        e.animState = 'bash';
+      }
+      continue;
+    }
+
     // ===== WINDOW BREACH / CRAWL ROUTE FOR STANDARD ZOMBIES =====
-    const breachWin = pickBreachWindow(state, map, e, target);
+    const breachWin = raidGoal ? null : pickBreachWindow(state, map, e, target);
     if (breachWin) {
       const { win, outside, inside } = breachWin;
       const dToWin = distToBarricade(e.x, e.y, win);
@@ -651,7 +763,7 @@ export function updateEnemies(
       }
     }
 
-    const navTarget = breachWin ? breachWin.outside : target;
+    const navTarget = raidGoal ?? (breachWin ? breachWin.outside : target);
     const goal = navigationWaypoint(map, e, navTarget, e.radius);
     const blockingBarricade = state.barricades.find((b) =>
       b.hp > 0 && b.doorOpen === false && distToBarricade(e.x, e.y, b) <= e.radius + 26 &&

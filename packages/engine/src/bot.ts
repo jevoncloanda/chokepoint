@@ -250,10 +250,12 @@ export function computeBotInputs(
     }
 
     // Use medkit if injured, or stim when in combat during a wave
-    if (p.status === 'alive' && p.utilityCount > 0) {
-      if (p.utility === 'medkit' && p.hp < 55) {
+    if (p.status === 'alive') {
+      if (p.utilities.medkit > 0 && p.hp < 55) {
+        input.selectUtility = 'medkit';
         input.useUtility = state.tick % 2 === 0;
-      } else if (p.utility === 'stim' && state.phase === 'wave' && p.stimTimer <= 0 && state.enemies.length >= 4) {
+      } else if (p.utilities.stim > 0 && state.phase === 'wave' && p.stimTimer <= 0 && state.enemies.length >= 4) {
+        input.selectUtility = 'stim';
         input.useUtility = state.tick % 2 === 0;
       }
     }

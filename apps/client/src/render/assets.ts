@@ -24,7 +24,8 @@ export interface SpriteStrip {
 /** Offscreen tint applied with `source-atop` once at load. */
 const ENEMY_TINTS: Partial<Record<EnemyKind, { color: string; alpha: number }>> = {
   brute: { color: '#3b1630', alpha: 0.42 },
-  spitter: { color: '#a3e635', alpha: 0.3 },
+  // Sickly acidic olive: reads as infected without washing the sprite's head out.
+  spitter: { color: '#6b7a1f', alpha: 0.3 },
   shielder: { color: '#334155', alpha: 0.38 },
   marksman: { color: '#0b1220', alpha: 0.5 },
   bomber: { color: '#c2410c', alpha: 0.24 },
