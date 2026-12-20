@@ -199,6 +199,7 @@ class ChokepointApp {
         if (update.started) {
           this.enterMatchUI();
         } else {
+          if (update.error && this.inMatch) this.leaveSession();
           this.lobby.showWaiting(update);
         }
         if (this.inMatch) {

@@ -707,7 +707,7 @@ export function createSnapshot(state: GameState): Snapshot {
         sidearm: { ...p.sidearm },
         utilities: { ...p.utilities },
       })),
-    enemies: state.enemies.map((e) => ({ ...e })),
+    enemies: state.enemies.map(({ defenseTargetId: _defenseTargetId, ...enemy }) => enemy),
     projectiles: state.projectiles.map((pr) => ({ ...pr })),
     barricades: state.barricades.map((b) => ({ ...b })),
     windows: state.windows.map((w) => ({ ...w })),

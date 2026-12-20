@@ -10,6 +10,8 @@ import {
   PREP_DURATION_SEC,
   createNeutralInput,
   DT,
+  GENERATOR_DEFENSE_TARGET,
+  type EnemyState,
   GameState,
   MapDef,
   PlayerInput,
@@ -104,27 +106,108 @@ function manageRouteDoor(input: BotInput, p: PlayerState, state: GameState, map:
 
 const DEFENSE_IDS = ['door_n', 'door_w', 'door_e', 'door_s'];
 
-function defendDoor(player: PlayerState, state: GameState, map: MapDef, role: number) {
-  const door = DEFENSE_IDS.map((id) => map.doorways.find((entry) => entry.id === id))
-    .filter((entry) => entry !== undefined)[role];
-  const home = map.playerSpawns[player.colorIndex % map.playerSpawns.length];
-  if (!door) return { ...home, aim: player.aimAngle };
+type DefenseOpening = Rect & { id: string; orientation: 'h' | 'v' };
 
-  const cx = door.x + door.w / 2;
-  const cy = door.y + door.h / 2;
-  const horizontal = door.w > door.h;
-  const occupied = state.playerOrder.filter((id) => id !== player.id).map((id) => state.players[id]);
-  for (const spread of [-56, 56, -96, 96]) {
-    for (const depth of [-116, 116]) {
-      const x = cx + (horizontal ? spread : depth);
-      const y = cy + (horizontal ? depth : spread);
-      if (!isInsideCompound(x, y, map) || occupied.some((p) => p.status !== 'dead' && dist(p.x, p.y, x, y) < 62)) continue;
-      if (map.walls.some((r) => circleIntersectsRect(x, y, PLAYER_RADIUS + 8, r)) ||
+const POST_OFFSETS = [0, -52, 52, -92, 92];
+const POST_DEPTH_OFFSETS = [0, 36, 72];
+
+function defensePost(opening: DefenseOpening, p: PlayerState, state: GameState, map: MapDef) {
+  const cx = opening.x + opening.w / 2;
+  const cy = opening.y + opening.h / 2;
+  const horizontal = opening.orientation === 'h';
+  const negativeInside = isInsideCompound(cx - (horizontal ? 0 : 55), cy - (horizontal ? 55 : 0), map);
+  const positiveInside = isInsideCompound(cx + (horizontal ? 0 : 55), cy + (horizontal ? 55 : 0), map);
+  const bounds = map.compoundBounds;
+  const centerSide = horizontal ? cy - (bounds.y + bounds.h / 2) : cx - (bounds.x + bounds.w / 2);
+  // Probe the floor on each side first. The Precinct sally port faces its courtyard
+  // even though the opening is north of the center of the U-shaped compound.
+  const normal = negativeInside !== positiveInside ? (negativeInside ? 1 : -1) : (centerSide >= 0 ? 1 : -1);
+  const aim = horizontal ? normal * Math.PI / 2 : normal > 0 ? 0 : Math.PI;
+  const span = horizontal ? opening.w : opening.h;
+  const leafLength = span > 140 ? span / 2 : span;
+  for (const offsetFromArc of POST_DEPTH_OFFSETS) {
+    const depth = Math.max(124, leafLength + PLAYER_RADIUS + 12) + offsetFromArc;
+    for (const offset of POST_OFFSETS) {
+      const x = cx + (horizontal ? offset : -normal * depth);
+      const y = cy + (horizontal ? -normal * depth : offset);
+      if (!isInsideCompound(x, y, map) || raycastWalls(x, y, cx, cy, map).hit ||
+          map.walls.some((r) => circleIntersectsRect(x, y, PLAYER_RADIUS + 8, r)) ||
           map.lowCover.some((r) => circleIntersectsRect(x, y, PLAYER_RADIUS + 8, r))) continue;
-      return { x, y, aim: Math.atan2(cy - y, cx - x) };
+      if (state.playerOrder.some((id) => {
+        const other = state.players[id];
+        return id !== p.id && other.status !== 'dead' && dist(other.x, other.y, x, y) < 64;
+      })) continue;
+      return { x, y, aim };
     }
   }
-  return { ...home, aim: Math.atan2(cy - home.y, cx - home.x) };
+  return { ...map.playerSpawns[p.colorIndex % map.playerSpawns.length], aim };
+}
+
+function defendCompound(
+  input: BotInput, p: PlayerState, state: GameState, map: MapDef, role: number, range: number, claimed: Set<string>,
+): void {
+  const entrances = DEFENSE_IDS.flatMap((id) => {
+    const door = map.doorways.find((entry) => entry.id === id);
+    return door ? [door] : [];
+  });
+  const home = entrances[(role + state.wave - 1) % entrances.length];
+  let enemy: EnemyState | undefined;
+  let shootingLane = false;
+  let bestScore = Infinity;
+
+  for (const threat of state.enemies) {
+    const distance = dist(p.x, p.y, threat.x, threat.y);
+    const target = threat.crawlWindowId ?? threat.defenseTargetId;
+    if (distance > Math.max(target ? 950 : 700, range)) continue;
+    const human = target ? state.players[target] : undefined;
+    const humanInDanger = human && !human.isBot && human.status !== 'dead';
+    const urgent = (target === GENERATOR_DEFENSE_TARGET || humanInDanger || !!threat.crawlWindowId);
+    const inside = isInsideCompound(threat.x, threat.y, map);
+    const hasLos = !raycastWalls(p.x, p.y, threat.x, threat.y, map).hit &&
+      squadObstructionHitT(state, p.x, p.y, threat.x, threat.y) === 1;
+    if (!hasLos && !target && (!inside || distance > 360)) continue;
+
+    const score = distance + (hasLos ? 0 : 110) - (urgent ? 220 : 0) - (inside ? 135 : 0) -
+      (target && target === home?.id ? 125 : 0) + (claimed.has(threat.id) ? 145 : 0);
+    if (score >= bestScore) continue;
+    enemy = threat;
+    shootingLane = hasLos;
+    bestScore = score;
+  }
+
+  if (!enemy) {
+    if (!home) return;
+    const post = defensePost(home, p, state, map);
+    if (dist(p.x, p.y, post.x, post.y) > 12) approach(input, p, post, map);
+    input.aimAngle = post.aim + 0.67 * Math.sin(state.tick / 19 + role);
+    return;
+  }
+
+  claimed.add(enemy.id);
+  const distance = dist(p.x, p.y, enemy.x, enemy.y);
+  input.aimAngle = Math.atan2(enemy.y - p.y, enemy.x - p.x);
+  input.fire = shootingLane && distance <= range * 0.96;
+  if (shootingLane && distance < 115 && distance > 0) {
+    input.moveX = (p.x - enemy.x) / distance;
+    input.moveY = (p.y - enemy.y) / distance;
+    input.dash = distance < 68 && p.dashCooldown <= 0 && !p.prevDash;
+    return;
+  }
+
+  if (shootingLane && distance <= range * 0.85) {
+    const threshold = entrances.find((door) => circleIntersectsRect(p.x, p.y, PLAYER_RADIUS + 32, door));
+    if (threshold) approach(input, p, defensePost(threshold, p, state, map), map);
+    return;
+  }
+  const target = enemy.crawlWindowId ?? enemy.defenseTargetId;
+  const opening = target && (map.windows.find((entry) => entry.id === target) ??
+    entrances.find((entry) => entry.id === target));
+  if (opening && !isInsideCompound(enemy.x, enemy.y, map)) {
+    const post = defensePost(opening, p, state, map);
+    if (dist(p.x, p.y, post.x, post.y) > 12) approach(input, p, post, map);
+  } else {
+    approach(input, p, enemy, map);
+  }
 }
 
 function prepareSquadmate(
@@ -391,6 +474,7 @@ export function computeBotInputs(
           !raycastWalls(enemy.x, enemy.y, downedAlly.x, downedAlly.y, map).hit);
         if (p.isBot && allySafe && closestEnemyDist > 125) {
           claimed.add(downedAlly.id);
+          input.aimAngle = Math.atan2(downedAlly.y - p.y, downedAlly.x - p.x);
           actOnTarget(input, p, state, map, downedAlly);
           result[pid] = input;
           continue;
@@ -410,6 +494,12 @@ export function computeBotInputs(
       }
     }
 
+    if (p.isBot && p.status === 'alive' && state.phase === 'wave') {
+      defendCompound(input, p, state, map, squadRole, activeDef.range, claimed);
+      result[pid] = input;
+      continue;
+    }
+
     // 2. Find nearest enemy (preferring clear LOS)
     let bestEnemy = null;
     let bestScore = Infinity;
@@ -424,8 +514,6 @@ export function computeBotInputs(
       }
     }
 
-    const holdPost = p.isBot && (state.enemiesRemainingToSpawn > 0 || state.enemies.length > 3);
-    const post = holdPost ? defendDoor(p, state, map, squadRole) : null;
     if (bestEnemy) {
       const d = dist(p.x, p.y, bestEnemy.x, bestEnemy.y);
       input.aimAngle = Math.atan2(bestEnemy.y - p.y, bestEnemy.x - p.x);
@@ -447,9 +535,6 @@ export function computeBotInputs(
           if (d < 68 && p.dashCooldown <= 0) {
             input.dash = state.tick % 2 === 0;
           }
-        } else if (post && (!hasLos || d > activeDef.range * 0.78 || dist(p.x, p.y, post.x, post.y) > 170)) {
-          if (dist(p.x, p.y, post.x, post.y) > 22) approach(input, p, post, map);
-          if (!hasLos) input.aimAngle = post.aim + 0.32 * Math.sin(state.tick / 18 + squadRole);
         } else if (!hasLos || d > activeDef.range * 0.78) {
           // Advance toward doorway/line of sight inside compound
           const mv = moveToward(p, bestEnemy.x, bestEnemy.y, map);
@@ -457,9 +542,6 @@ export function computeBotInputs(
           input.moveY = mv.y;
         }
       }
-    } else if (post && p.status === 'alive') {
-      if (dist(p.x, p.y, post.x, post.y) > 22) approach(input, p, post, map);
-      input.aimAngle = post.aim + 0.32 * Math.sin(state.tick / 18 + squadRole);
     } else if (p.status === 'alive' && !isInsideCompound(p.x, p.y, map)) {
       const home = map.playerSpawns[idx % map.playerSpawns.length];
       const mv = moveToward(p, home.x, home.y, map);

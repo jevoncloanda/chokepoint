@@ -150,8 +150,11 @@ async function startWave(page: Page, wave: number): Promise<void> {
 async function tapInteract(page: Page): Promise<void> {
   await expect.poll(async () => (await getSnap(page))?.players[0].prevInteract).toBe(false);
   await page.keyboard.down('KeyE');
-  await page.waitForTimeout(100);
-  await page.keyboard.up('KeyE');
+  try {
+    await expect.poll(async () => (await getSnap(page))?.players[0].prevInteract, { intervals: [20] }).toBe(true);
+  } finally {
+    await page.keyboard.up('KeyE');
+  }
 }
 
 async function runSoloSmokeFlow(

@@ -1,5 +1,5 @@
 import { MAX_PLAYERS, MAX_SQUAD_BOTS, type GameMode, type MapId, type SurvivalMapId } from '@chokepoint/engine';
-import { getSavedCheckpointSummary, type LobbyUpdate } from '../net/transport';
+import { getSavedCheckpointSummary, normalizeRoomCode, type LobbyUpdate } from '../net/transport';
 import { loadRunRecords } from '../storage/records';
 import { formatMapName } from './menus';
 
@@ -54,6 +54,10 @@ export class LobbyView {
   private hostResumeBtn: HTMLButtonElement;
   private checkpointBanner: HTMLElement;
   private mainGrid: HTMLElement;
+  private missionSelectors: HTMLElement;
+  private noteOut: HTMLElement;
+  private retryBtn: HTMLButtonElement;
+  private cancelBtn: HTMLButtonElement;
   private waitingPanel: HTMLElement;
   private roomCodeOut: HTMLElement;
   private statusOut: HTMLElement;
@@ -74,7 +78,7 @@ export class LobbyView {
   constructor(root: HTMLElement, callbacks: LobbyCallbacks) {
     this.callbacks = callbacks;
     const params = new URLSearchParams(window.location.search);
-    const urlRoom = (params.get('room') ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    const urlRoom = normalizeRoomCode(params.get('room') ?? undefined);
     const savedName = localStorage.getItem('chokepoint_callsign') || 'Operator';
 
     this.el = document.createElement('section');
@@ -87,7 +91,7 @@ export class LobbyView {
             <span class="brand-badge">HOLD THE LINE · 1–6 CO-OP</span>
             <h1>CHOKEPOINT</h1>
           </div>
-          <div class="mission-selectors">
+          <div class="mission-selectors" data-testid="mission-selectors">
             <div class="seg-group" role="group" aria-label="Compound Map">
               <button type="button" class="seg-btn is-active" data-testid="map-safehouse" data-map="safehouse">SAFEHOUSE<span class="map-best" data-best-map="safehouse" hidden></span></button>
               <button type="button" class="seg-btn" data-testid="map-precinct" data-map="precinct">PRECINCT<span class="map-best" data-best-map="precinct" hidden></span></button>
@@ -146,6 +150,7 @@ export class LobbyView {
             <div class="waiting-actions">
               <button type="button" class="btn btn-ghost" data-testid="btn-copy-invite">COPY INVITE LINK</button>
               <button type="button" class="btn btn-amber" data-testid="btn-start-match">START MATCH</button>
+              <button type="button" class="btn btn-amber" data-testid="btn-retry-join" hidden>RETRY</button>
               <button type="button" class="btn btn-danger" data-testid="btn-cancel-lobby">LEAVE</button>
             </div>
           </div>
@@ -161,7 +166,8 @@ export class LobbyView {
             </div>
             ${squadSelector('host-ai-squad')}
           </div>
-          <div class="waiting-status" data-testid="waiting-status">Connecting...</div>
+          <div class="waiting-status" data-testid="waiting-status" aria-live="polite">Connecting...</div>
+          <div class="waiting-note" data-testid="waiting-note" role="status" hidden></div>
           <div class="member-chips" data-testid="member-list"></div>
         </div>
       </div>
@@ -177,6 +183,10 @@ export class LobbyView {
     this.hostResumeBtn = this.el.querySelector('[data-testid="btn-resume-host"]') as HTMLButtonElement;
     this.checkpointBanner = this.el.querySelector('[data-testid="checkpoint-banner"]') as HTMLElement;
     this.mainGrid = this.el.querySelector('[data-testid="lobby-main"]') as HTMLElement;
+    this.missionSelectors = this.el.querySelector<HTMLElement>('[data-testid="mission-selectors"]')!;
+    this.noteOut = this.el.querySelector<HTMLElement>('[data-testid="waiting-note"]')!;
+    this.retryBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-retry-join"]')!;
+    this.cancelBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-cancel-lobby"]')!;
     this.waitingPanel = this.el.querySelector('[data-testid="lobby-waiting"]') as HTMLElement;
     this.roomCodeOut = this.el.querySelector('[data-testid="room-code-display"]') as HTMLElement;
     this.waitingConfigBadges = this.el.querySelector('[data-testid="waiting-config-badges"]') as HTMLElement;
@@ -246,14 +256,17 @@ export class LobbyView {
     this.hostResumeBtn.addEventListener('click', () => {
       callbacks.onHostGame(getName(), this.passwordInput.value, this.selectedMap, this.selectedMode, true, Number(this.botSelect.value));
     });
-    this.el.querySelector('[data-testid="btn-join"]')?.addEventListener('click', () => {
-      const code = this.roomInput.value.trim().toUpperCase();
+    const join = (): void => {
+      const code = normalizeRoomCode(this.roomInput.value);
       if (!code) {
         this.roomInput.focus();
         return;
       }
+      this.roomInput.value = code;
       callbacks.onJoinGame(getName(), code, this.passwordInput.value);
-    });
+    };
+    this.el.querySelector('[data-testid="btn-join"]')?.addEventListener('click', join);
+    this.retryBtn.addEventListener('click', join);
     this.startMatchBtn.addEventListener('click', () => callbacks.onStartHostedMatch());
     this.el.querySelector('[data-testid="btn-cancel-lobby"]')?.addEventListener('click', () => {
       callbacks.onCancelLobby();
@@ -359,6 +372,7 @@ export class LobbyView {
   showMain(): void {
     this.el.hidden = false;
     this.mainGrid.hidden = false;
+    this.missionSelectors.hidden = false;
     this.waitingPanel.hidden = true;
     this.refreshCheckpointButtons();
     this.refreshBestBadges();
@@ -367,11 +381,18 @@ export class LobbyView {
   showWaiting(update: LobbyUpdate): void {
     this.el.hidden = false;
     this.mainGrid.hidden = true;
+    this.missionSelectors.hidden = true;
+    this.checkpointBanner.hidden = true;
     this.waitingPanel.hidden = false;
     this.currentRoomCode = update.roomCode;
     this.roomCodeOut.textContent = update.roomCode;
     this.statusOut.textContent = update.error || update.statusText;
-    this.startMatchBtn.hidden = update.mode !== 'host';
+    this.startMatchBtn.hidden = update.mode !== 'host' || !!update.error;
+    this.startMatchBtn.disabled = !!update.connecting;
+    this.retryBtn.hidden = update.mode !== 'peer' || !update.error;
+    this.cancelBtn.textContent = update.connecting || update.error ? 'CANCEL' : 'LEAVE';
+    this.noteOut.hidden = !update.connectionNote;
+    this.noteOut.textContent = update.connectionNote ?? '';
     this.copyLinkBtn.hidden = update.mode !== 'host';
     this.waitingHostConfig.hidden = update.mode !== 'host';
 

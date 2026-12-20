@@ -4,6 +4,7 @@ import {
   AMBUSH_MAX_PER_PLAYER,
   AMBUSH_MAX_TOTAL,
   EXPOSURE_AMBUSH_SEC,
+  GENERATOR_DEFENSE_TARGET,
   GENERATOR_MAX_HP,
   GENERATOR_REPAIR_COST,
   GENERATOR_REPAIR_SEC,
@@ -1305,6 +1306,55 @@ describe('CHOKEPOINT pure co-op engine', () => {
     }
   });
 
+  it('sweeps outward at each compass approach while the compound is dark', () => {
+    const approaches = [-Math.PI / 2, Math.PI, 0, Math.PI / 2];
+    for (const map of [MAPS.safehouse, MAPS.precinct, MAPS.clinic]) {
+      const state = createGameState({ map, seed: 40, botCount: 1, players: [{ id: 'p', name: 'Lead' }] });
+      state.phase = 'wave';
+      state.nightTwist = 'power_outage';
+      for (const [role, outward] of approaches.entries()) {
+        state.wave = role + 1;
+        const sweep = [];
+        for (const tick of [0, 20, 45, 75, 105]) {
+          state.tick = tick;
+          const angle = computeBotInputs(state, map, true)['bot:voss'].aimAngle;
+          expect(Math.cos(angle - outward), `${map.id} wave ${state.wave}`).toBeGreaterThan(0.77);
+          sweep.push(angle);
+        }
+        expect(Math.max(...sweep) - Math.min(...sweep)).toBeGreaterThan(1);
+      }
+    }
+  });
+
+  it('turns off its idle post to intercept an adjacent breach and protect the Generator', () => {
+    const map = MAPS.safehouse;
+    const state = createGameState({ map, seed: 40, botCount: 1, players: [{ id: 'p', name: 'Lead' }] });
+    const bot = state.players['bot:voss'];
+    const north = state.barricades.find((door) => door.id === 'door_n')!;
+    const west = state.barricades.find((door) => door.id === 'door_w')!;
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 1;
+    state.spawnTimer = 99;
+    Object.assign(bot, { x: north.x + north.w / 2, y: north.y + north.h / 2 + north.w + PLAYER_RADIUS + 12 });
+    const idle = computeBotInputs(state, map, true)[bot.id];
+    expect(Math.hypot(idle.moveX, idle.moveY)).toBe(0);
+
+    west.doorOpen = false;
+    spawnSpecificEnemy(state, 'brute', map, createRng(9), { x: west.x - 29, y: west.y + west.h / 2 });
+    const raider = state.enemies[0];
+    raider.defenseTargetId = west.id;
+    const breach = computeBotInputs(state, map, true)[bot.id];
+    expect(Math.cos(breach.aimAngle - Math.atan2(raider.y - bot.y, raider.x - bot.x))).toBeCloseTo(1);
+    expect(Math.hypot(breach.moveX, breach.moveY)).toBeGreaterThan(0.5);
+    expect(breach.fire).toBe(false);
+
+    const generator = state.generator!;
+    Object.assign(raider, { x: generator.x + generator.w / 2, y: generator.y - 38, defenseTargetId: GENERATOR_DEFENSE_TARGET });
+    const intercept = computeBotInputs(state, map, true)[bot.id];
+    expect(Math.cos(intercept.aimAngle - Math.atan2(raider.y - bot.y, raider.x - bot.x))).toBeCloseTo(1);
+    expect(intercept.fire || Math.hypot(intercept.moveX, intercept.moveY) > 0.5).toBe(true);
+  });
+
   it('squadmates prioritize and safely revive a downed human', () => {
     const state = createGameState({ seed: 20, players: [{ id: 'p', name: 'Lead' }], botCount: 2 });
     state.phase = 'wave';
@@ -1996,6 +2046,7 @@ describe('Defend the house: utility pockets, Compound Generator and night exposu
     }
     expect(seen).toContain('generator_damaged');
     expect(seen).toContain('generator_down');
+    expect(state.enemies.some((enemy) => enemy.defenseTargetId === GENERATOR_DEFENSE_TARGET)).toBe(true);
     expect(gen).toMatchObject({ hp: 0, online: false, intact: false });
     expect(isPowerOut(state)).toBe(true);
     assertStateHealthy(state);

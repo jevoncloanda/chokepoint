@@ -1,6 +1,38 @@
 import { parseMapId, type GameMode, type MapId, type PlayerInput, type SimEvent, type Snapshot } from '@chokepoint/engine';
 
+// Keep the signaling namespace stable so older tabs can receive a version error.
 export const COOP_APP_ID = 'chokepoint-coop-v07';
+export const COOP_PROTOCOL_VERSION = 'v08';
+export const VERSION_MISMATCH = 'Version mismatch — refresh both devices';
+export const TURN_FALLBACK_NOTE = 'TURN could not be reached. Direct connections may fail on mobile data.';
+export const COOP_RELAY_URLS = [
+  'wss://relay.damus.io',
+  'wss://nos.lol',
+  'wss://relay.primal.net',
+  'wss://relay.mostro.network',
+  'wss://nostr.vulpem.com',
+  'wss://black.nostrcity.club',
+  'wss://relay.oldenburg.cool',
+];
+
+export function normalizeRoomCode(code = ''): string {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+}
+
+// Trystero keeps a room registered until its asynchronous leave finishes.
+const closingRooms = new Map<string, Promise<void>>();
+
+export async function waitForRoomExit(code: string): Promise<void> {
+  await closingRooms.get(code);
+}
+
+export function closeRoom(code: string, room: { leave(): Promise<void> }): void {
+  const closing = room.leave().catch(() => {});
+  closingRooms.set(code, closing);
+  void closing.then(() => {
+    if (closingRooms.get(code) === closing) closingRooms.delete(code);
+  });
+}
 
 export interface LobbyMember {
   id: string;
@@ -15,6 +47,9 @@ export interface LobbyUpdate {
   started: boolean;
   statusText: string;
   error?: string;
+  protocolVersion?: string;
+  connectionNote?: string;
+  connecting?: boolean;
   mapId?: MapId;
   gameMode?: GameMode;
   botCount?: number;
@@ -115,19 +150,45 @@ export function generateRoomCode(): string {
   return code;
 }
 
-export async function fetchIceServers(): Promise<RTCIceServer[]> {
-  const fallback: RTCIceServer[] = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+const STUN: RTCIceServer[] = [
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+];
+
+export async function fetchIceServers(signal?: AbortSignal): Promise<{
+  iceServers: RTCIceServer[];
+  connectionNote?: string;
+}> {
+  const fallback = { iceServers: STUN, connectionNote: TURN_FALLBACK_NOTE };
+  let status: number | undefined;
+  let preview = '';
   try {
-    const res = await fetch('./api/turn', { cache: 'no-store' });
-    if (!res.ok) return fallback;
-    const data = (await res.json()) as { iceServers?: RTCIceServer[] };
-    if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-      return data.iceServers;
-    }
-    return fallback;
-  } catch {
-    return fallback;
+    const timeout = AbortSignal.timeout(5000);
+    const response = await fetch('./api/turn', {
+      cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    status = response.status;
+    const body = await response.text();
+    const data = response.ok ? JSON.parse(body) as { iceServers?: RTCIceServer | RTCIceServer[]; fallback?: boolean } : null;
+    const entries = Array.isArray(data?.iceServers) ? data.iceServers : [data?.iceServers];
+    const turn = entries.flatMap((entry) => {
+      if (!entry?.username || !entry.credential) return [];
+      const urls = (Array.isArray(entry.urls) ? entry.urls : [entry.urls]).filter(
+        (url) => typeof url === 'string' && /^turns?:[^\s]+$/i.test(url),
+      );
+      return urls.length ? [{ ...entry, urls }] : [];
+    });
+    if (!data?.fallback && turn.length) return { iceServers: [...STUN, ...turn] };
+    // Successful responses can contain short-lived relay credentials.
+    preview = response.ok ? 'No usable TURN credentials returned' : body
+      .replace(/("(?:credential|username)"\s*:\s*)"[^"]*"/gi, '$1"[redacted]"')
+      .replace(/\s+/g, ' ').slice(0, 160);
+  } catch (error) {
+    preview = error instanceof Error ? error.name : 'Request failed';
   }
+  if (!signal?.aborted) console.warn(`[co-op] /api/turn ${status === undefined ? 'request failed' : `HTTP ${status}`} · ${preview}. Using STUN.`);
+  return fallback;
 }
 
 /**

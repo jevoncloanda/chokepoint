@@ -1,5 +1,30 @@
 # CHOKEPOINT — Implementation Progress
 
+## Co-op Join Diagnostics and Night Siege Squad Defense
+
+### Co-op and staging
+
+- Two waits could be unbounded. The client waited for `./api/turn` before opening the signaling room, then relied on a lobby frame or snapshot to leave the join screen. The worker's `403 {"error":"forbidden"}` path required an allowed Origin or Referer, which could reject same-origin GETs with both headers omitted. It also accepted only an array of ICE servers from Cloudflare.
+- The TURN Worker now accepts same-origin Origin, Referer, or Fetch Metadata on GET, rejects cross-origin calls, and returns 405 for other methods. It accepts Cloudflare's single-object and array forms and gives the upstream request 4.5 seconds. The client gives TURN 5 seconds, keeps Cloudflare and Google STUN in the ICE configuration, and logs the HTTP status and a bounded error preview when available. The lobby shows when it had to fall back to STUN.
+- Trystero continues to use Nostr, with an explicit relay list shared by host and peer. The signaling namespace stays `chokepoint-coop-v07` so compatible relays can connect an older tab and report the `v08` handshake mismatch before world sync. Room codes are normalized through one helper.
+- Joining reports preparation, room discovery, host connection and world sync. An unanswered attempt times out after 15 seconds with Retry and Cancel. The host accepts peers in staging and during a match, reserves slots after the handshake and sends a full world frame to late arrivals. Peers can request a new world frame if a delta arrives without its baseline.
+- Host staging hides the header's map, mode and AI controls. The editable controls remain in the staging card.
+
+### AI squad defense
+
+- The previous idle aim pointed from a preset location toward the doorway or retained the player's starting aim. When sight was blocked, the bot could overwrite its threat-facing aim with the same idle sweep and return to its post.
+- Bots now derive the outward angle from each opening and the interior floor beside it. Their flashlights sweep about ±38° at alternating posts. The Precinct's inner sally port faces the courtyard. Posts leave room to cross the threshold and swing the door.
+- The engine tracks ongoing attacks on openings, the Generator and squadmates for AI decisions. Bots turn and reposition for nearby bashes, window crawls and breaches, shoot when they have a clear lane, prioritize safe revives and continue to tap doors along their route. Attack target bookkeeping stays out of snapshots.
+
+
+### Verification
+
+- Based on `main` at `2503696`, the PR #16 merge. Typecheck, build and all 53 engine tests passed. Coverage includes compass-facing sweeps, breach and Generator responses, map geometry, 1-, 4- and 6-player survival simulations, and the solo Training Yard with larger requested rosters.
+- The audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`. The production client build contains 50 files totaling 713,286 bytes.
+- All 21 Playwright specs passed without screenshots. New coverage includes version mismatch, staging and late joins, world resync, TURN request handling, timeout and retry, and staging fit at 1280×720, 844×390 and 390×844. The Precinct smoke test now waits for the simulation to register the door tap.
+- The co-op tests simulate signaling and exercise the Worker handler with production, local and preview request URLs. The Cloud proxy blocked the live production probe before it reached the Worker. A physical 5G join remains unverified.
+
+
 ## Defend the House: Compound Generator, Night Exposure, Utility Pockets and Spitter Fix (`feat/defend-house-multi-util-spitter-fix`)
 
 ### Spitter visual fix (`render/actors.ts`, `render/assets.ts`, `canvas-renderer.ts`)

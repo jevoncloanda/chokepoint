@@ -22,6 +22,7 @@ import {
   EnemyAnimState,
   EnemyKind,
   EnemyState,
+  GENERATOR_DEFENSE_TARGET,
   GameState,
   INTERIOR_DOOR_MAX_HP,
   MapDef,
@@ -500,6 +501,7 @@ export function updateEnemies(
   for (let i = enemies.length - 1; i >= 0; i--) {
     if (i >= enemies.length) continue;
     const e = enemies[i];
+    e.defenseTargetId = undefined;
     const cfg = ENEMY_CONFIGS[e.kind];
 
     if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
@@ -711,6 +713,7 @@ export function updateEnemies(
     const raidGoal = generatorRaidGoal(state, map, e, target, houseEmpty);
     if (raidGoal && distToBarricade(e.x, e.y, state.generator!) <= e.radius + 14) {
       const gen = state.generator!;
+      e.defenseTargetId = GENERATOR_DEFENSE_TARGET;
       e.angle = Math.atan2(gen.y + gen.h / 2 - e.y, gen.x + gen.w / 2 - e.x);
       e.vx = 0;
       e.vy = 0;
@@ -735,6 +738,7 @@ export function updateEnemies(
         e.angle = Math.atan2(wcy - e.y, wcx - e.x);
         e.vx = 0;
         e.vy = 0;
+        e.defenseTargetId = win.id;
         if (win.tier > 0 && win.hp > 0) {
           if (e.attackCooldown <= 0) {
             e.attackCooldown = cfg.attackIntervalSec;
@@ -797,6 +801,7 @@ export function updateEnemies(
 
     // 1. Bash blocking barricade
     if (blockingBarricade) {
+      e.defenseTargetId = blockingBarricade.id;
       if (e.kind === 'marksman') {
         e.aimTimer = 0;
         e.aimTargetX = undefined;
@@ -819,6 +824,7 @@ export function updateEnemies(
 
     // 1a. Bash closed unbarricaded exterior door
     if (blockingClosedExterior) {
+      e.defenseTargetId = blockingClosedExterior.id;
       if (e.kind === 'marksman') {
         e.aimTimer = 0;
         e.aimTargetX = undefined;
@@ -861,6 +867,7 @@ export function updateEnemies(
 
     // 1b. Bash closed interior wooden door blocking path
     if (blockingDoor) {
+      e.defenseTargetId = blockingDoor.id;
       if (e.kind === 'marksman') {
         e.aimTimer = 0;
         e.aimTargetX = undefined;
@@ -939,6 +946,7 @@ export function updateEnemies(
     if (e.kind === 'marksman') {
       const los = raycastWalls(e.x, e.y, target.x, target.y, map, state);
       if (!los.hit && distToPlayer <= cfg.range && distToPlayer > 95) {
+        e.defenseTargetId = target.id;
         e.angle = Math.atan2(target.y - e.y, target.x - e.x);
         e.vx = 0;
         e.vy = 0;
@@ -982,6 +990,7 @@ export function updateEnemies(
     if (e.kind === 'juggernaut') {
       const los = raycastWalls(e.x, e.y, target.x, target.y, map, state);
       if (!los.hit && distToPlayer <= cfg.range && distToPlayer > 85) {
+        e.defenseTargetId = target.id;
         e.angle = Math.atan2(target.y - e.y, target.x - e.x);
         if ((e.burstRemaining ?? 0) <= 0 && e.attackCooldown <= 0) {
           e.burstRemaining = 5;
@@ -1034,6 +1043,7 @@ export function updateEnemies(
     if (e.kind === 'spitter' && distToPlayer <= cfg.range && distToPlayer > 70) {
       const los = raycastWalls(e.x, e.y, target.x, target.y, map, state);
       if (!los.hit) {
+        e.defenseTargetId = target.id;
         e.angle = Math.atan2(target.y - e.y, target.x - e.x);
         e.vx = 0;
         e.vy = 0;
@@ -1064,6 +1074,7 @@ export function updateEnemies(
     // 5. Melee attack on player
     if (distToPlayer <= e.radius + PLAYER_RADIUS + 10 &&
         closedDoorHitT(state, e.x, e.y, target.x, target.y) === 1) {
+      e.defenseTargetId = target.id;
       e.angle = Math.atan2(target.y - e.y, target.x - e.x);
       e.vx = 0;
       e.vy = 0;

@@ -237,6 +237,8 @@ export interface EnemyState {
   animTimer?: number;
   animPhase?: number;
   animSwing?: 1 | -1;
+  /** Current attack target for squad defense decisions. Omitted from presentation snapshots. */
+  defenseTargetId?: string;
   /** Active window crawl state (engine-internal crossing interpolation). */
   crawlWindowId?: string;
   crawlTimer?: number;
@@ -332,6 +334,8 @@ export interface WorklampState {
   built: boolean;
   cost: number;
 }
+
+export const GENERATOR_DEFENSE_TARGET = 'compound_generator';
 
 export interface GeneratorState extends Rect {
   hp: number;

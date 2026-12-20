@@ -18,95 +18,100 @@ const FALLBACK_ICE: IceServerResponse = {
   fallback: true,
 };
 
-async function handleTurnRequest(env: Env): Promise<Response> {
-  const headers = {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  };
+const TURN_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', vary: 'Origin' };
 
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) {
-    return new Response(JSON.stringify(FALLBACK_ICE), { status: 200, headers });
+function turnResponse(request: Request, data: unknown, status = 200, allowOrigin = false): Response {
+  const headers = new Headers(TURN_HEADERS);
+  const origin = request.headers.get('origin');
+  if (allowOrigin && origin && isAllowedOrigin(origin, new URL(request.url))) {
+    headers.set('Access-Control-Allow-Origin', origin);
   }
+  if (status === 405) headers.set('Allow', 'GET');
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+function normalizeIceServers(value: unknown): IceServerResponse['iceServers'] {
+  const entries = Array.isArray(value) ? value : [value];
+  const servers: IceServerResponse['iceServers'] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { urls, username, credential } = entry as { urls?: unknown; username?: unknown; credential?: unknown };
+    const hasCredentials = typeof username === 'string' && !!username && typeof credential === 'string' && !!credential;
+    const valid = (typeof urls === 'string' ? [urls] : Array.isArray(urls) ? urls : []).filter((url): url is string =>
+      typeof url === 'string' && (/^stuns?:[^\s]+$/i.test(url) || (hasCredentials && /^turns?:[^\s]+$/i.test(url))),
+    );
+    if (!valid.length) continue;
+    servers.push({
+      urls: valid,
+      ...(typeof username === 'string' ? { username } : {}),
+      ...(typeof credential === 'string' ? { credential } : {}),
+    });
+  }
+  return servers;
+}
+
+async function handleTurnRequest(request: Request, env: Env): Promise<Response> {
+  const reply = (data: IceServerResponse) => turnResponse(request, data, 200, true);
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return reply(FALLBACK_ICE);
 
   try {
     const endpoint = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(
       env.TURN_KEY_ID
     )}/credentials/generate-ice-servers`;
-
     const res = await fetch(endpoint, {
       method: 'POST',
+      signal: AbortSignal.timeout(4500),
       headers: {
         authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`,
         'content-type': 'application/json',
       },
       body: JSON.stringify({ ttl: 3600 }),
     });
-
     if (!res.ok) {
-      return new Response(JSON.stringify(FALLBACK_ICE), { status: 200, headers });
+      console.warn(`[TURN] Credential provider returned HTTP ${res.status}`);
+      return reply(FALLBACK_ICE);
     }
-
-    const payload = (await res.json()) as { iceServers?: IceServerResponse['iceServers'] };
-    if (!Array.isArray(payload.iceServers) || payload.iceServers.length === 0) {
-      return new Response(JSON.stringify(FALLBACK_ICE), { status: 200, headers });
+    const payload = (await res.json()) as { iceServers?: unknown };
+    const iceServers = normalizeIceServers(payload?.iceServers);
+    if (!iceServers.some((server) => server.credential)) {
+      console.warn('[TURN] Credential provider returned no usable relay credentials');
+      return reply(FALLBACK_ICE);
     }
-
-    return new Response(JSON.stringify({ iceServers: payload.iceServers }), {
-      status: 200,
-      headers,
-    });
+    return reply({ iceServers });
   } catch {
-    return new Response(JSON.stringify(FALLBACK_ICE), { status: 200, headers });
+    console.warn('[TURN] Credential provider request failed or timed out');
+    return reply(FALLBACK_ICE);
   }
 }
 
-/** Exact production origin allowed to mint TURN credentials. */
-const PROD_ORIGIN = 'https://chokepoint.jevoncl.com';
-
-/**
- * True when `candidate` (an Origin or Referer value) belongs to an allowed site:
- * the production domain, any *.workers.dev deployment/preview, localhost / 127.0.0.1 on any
- * port, or the same host that is serving this Worker (custom preview domains).
- */
 export function isAllowedOrigin(candidate: string | null, requestUrl: URL): boolean {
   if (!candidate) return false;
-  let u: URL;
   try {
-    u = new URL(candidate);
+    return new URL(candidate).origin === requestUrl.origin;
   } catch {
     return false;
   }
-  if (u.origin === PROD_ORIGIN) return true;
-  if (u.protocol === 'https:' && (u.hostname === 'workers.dev' || u.hostname.endsWith('.workers.dev'))) return true;
-  if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
-  return u.origin === requestUrl.origin;
 }
 
-/**
- * Lightweight anti-scrape guard for GET /api/turn so the TURN allowance can't be farmed by
- * third-party pages. Browsers always attach Origin and/or Referer to our same-origin fetch;
- * a missing or foreign value gets 403. (Headers are spoofable by non-browser clients, so this
- * deters hotlinking rather than authenticating.)
- */
+/** Credential issuance is same-origin on production, preview deployments, and the local Worker. */
 export function isTurnRequestAllowed(request: Request): boolean {
   const url = new URL(request.url);
   const origin = request.headers.get('origin');
-  if (origin && origin !== 'null') return isAllowedOrigin(origin, url);
-  return isAllowedOrigin(request.headers.get('referer'), url);
+  const referer = request.headers.get('referer');
+  const site = request.headers.get('sec-fetch-site');
+  if (request.method !== 'GET' || (site && site !== 'same-origin' && site !== 'none')) return false;
+  if ((origin && !isAllowedOrigin(origin, url)) || (referer && !isAllowedOrigin(referer, url))) return false;
+  return Boolean(origin || referer || site === 'same-origin');
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
-    if (url.pathname === '/api/turn' && request.method === 'GET') {
-      if (!isTurnRequestAllowed(request)) {
-        return new Response(JSON.stringify({ error: 'forbidden' }), {
-          status: 403,
-          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-        });
-      }
-      return handleTurnRequest(env);
+    if (url.pathname === '/api/turn') {
+      if (request.method !== 'GET') return turnResponse(request, { error: 'method not allowed' }, 405);
+      if (!isTurnRequestAllowed(request)) return turnResponse(request, { error: 'forbidden' }, 403);
+      return handleTurnRequest(request, env);
     }
 
     if (url.pathname === '/api/health' && request.method === 'GET') {
