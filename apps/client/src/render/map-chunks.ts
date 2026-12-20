@@ -12,6 +12,7 @@ export interface BakedMapChunks {
   rows: number;
   chunkSize: number;
   chunks: HTMLCanvasElement[];
+  lamps: Array<{ x: number; y: number; r: number }>;
 }
 
 /** Deterministic spatial hash in [0, 1). World-space, so every chunk agrees on every texel. */
@@ -55,7 +56,10 @@ export function bakeMapChunks(map: MapDef): BakedMapChunks {
     }
   }
 
-  return { cols, rows, chunkSize: CHUNK_SIZE, chunks };
+  const lamps = map.zones.flatMap((room) =>
+    room.lampRadius === undefined ? [] : [{ x: room.x + room.w / 2, y: room.y + room.h / 2, r: room.lampRadius }]
+  );
+  return { cols, rows, chunkSize: CHUNK_SIZE, chunks, lamps };
 }
 
 interface View {
@@ -482,22 +486,21 @@ function drawTiles(
   });
   ctx.stroke();
 
-  // Floor scuff & grime blotches
-  forCells(x, y, w, h, v, 92, 48, (cx, cy) => {
-    const hVal = hash2(cx, cy, 85);
-    if (hVal > 0.28) return;
-    ctx.fillStyle = 'rgba(16, 18, 16, 0.16)';
+  // Short, irregular scratches from dragged furniture and worn footpaths.
+  forCells(x, y, w, h, v, 72, 24, (cx, cy) => {
+    const wear = hash2(cx, cy, 85);
+    if (wear > 0.42) return;
+    const px = cx + hash2(cx, cy, 86) * 72;
+    const py = cy + hash2(cx, cy, 87) * 72;
+    ctx.strokeStyle = wear < 0.21 ? 'rgba(17, 19, 18, 0.23)' : 'rgba(200, 204, 193, 0.15)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.ellipse(
-      cx + hash2(cx, cy, 86) * 92,
-      cy + hash2(cx, cy, 87) * 92,
-      24 + hVal * 64,
-      16 + hVal * 34,
-      hVal * 4,
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + 7 + wear * 28, py - 3);
+    ctx.lineTo(px + 17 + wear * 28, py - 8);
+    ctx.moveTo(px + 6, py + 3);
+    ctx.lineTo(px + 14 + wear * 18, py);
+    ctx.stroke();
   });
 
   ctx.restore();
@@ -517,56 +520,45 @@ type Dressing =
 
 const DRESSING: Record<MapId, Dressing[]> = {
   safehouse: [
-    // West bedroom
-    { kind: 'rug', x: 1168, y: 1560, w: 160, h: 120, color: '#582924', trim: '#92754a' },
-    { kind: 'bed', x: 1132, y: 1034, w: 70, h: 112, color: '#3b4a5e' },
-    { kind: 'shelf', x: 1214, y: 1030, w: 70, h: 20 },
-    { kind: 'shelf', x: 1128, y: 1666, w: 20, h: 100 },
-    // Central living room / kitchen
-    { kind: 'lcounter', x: 1410, y: 1030, w: 80, h: 70, leg: 22 },
-    { kind: 'lcounter', x: 1710, y: 1030, w: 80, h: 70, leg: 22 },
-    { kind: 'rug', x: 1532, y: 1248, w: 136, h: 70, color: '#364433', trim: '#8b7958' },
-    { kind: 'shelf', x: 1410, y: 1700, w: 80, h: 20 },
-    { kind: 'shelf', x: 1710, y: 1700, w: 80, h: 20 },
-    // East study
-    { kind: 'desk', x: 1984, y: 1036, w: 80, h: 40, chair: 's' },
-    { kind: 'shelf', x: 2050, y: 1600, w: 20, h: 150 },
-    { kind: 'rug', x: 1872, y: 1560, w: 150, h: 120, color: '#2f3947', trim: '#7a756d' },
-    { kind: 'bed', x: 1830, y: 1666, w: 104, h: 64, color: '#5b4434' },
-    // Outbuildings
-    { kind: 'shelf', x: 210, y: 190, w: 20, h: 120 },
-    { kind: 'shelf', x: 2970, y: 190, w: 20, h: 120 },
-    { kind: 'shelf', x: 210, y: 2480, w: 20, h: 120 },
-    { kind: 'shelf', x: 2970, y: 2480, w: 20, h: 120 },
-    { kind: 'desk', x: 420, y: 2575, w: 80, h: 32, chair: 'n' },
-    { kind: 'desk', x: 2800, y: 190, w: 80, h: 36, chair: 's' },
+    // Living room and dining wing
+    { kind: 'rug', x: 1480, y: 1225, w: 230, h: 150, color: '#582924', trim: '#92754a' },
+    { kind: 'shelf', x: 1092, y: 1070, w: 22, h: 120 },
+    { kind: 'desk', x: 1116, y: 1450, w: 100, h: 42, chair: 'n' },
+    { kind: 'rug', x: 1190, y: 1720, w: 260, h: 166, color: '#364433', trim: '#8b7958' },
+    { kind: 'lcounter', x: 1100, y: 1850, w: 86, h: 105, leg: 24 },
+    { kind: 'shelf', x: 1110, y: 2040, w: 110, h: 20 },
+    // Garage and hall
+    { kind: 'rack', x: 1836, y: 1034, w: 130, h: 24 },
+    { kind: 'rack', x: 2180, y: 1276, w: 130, h: 24 },
+    { kind: 'rug', x: 1900, y: 1446, w: 310, h: 54, color: '#353d34', trim: '#79664a' },
+    // Woodshed, corner mart, neighbor shack
+    { kind: 'shelf', x: 356, y: 375, w: 128, h: 24 },
+    { kind: 'rack', x: 2680, y: 1098, w: 144, h: 24 },
+    { kind: 'shelf', x: 3011, y: 1210, w: 20, h: 128 },
+    { kind: 'bed', x: 255, y: 2220, w: 106, h: 68, color: '#5b4434' },
+    { kind: 'rug', x: 280, y: 2060, w: 152, h: 108, color: '#47332d', trim: '#74644d' },
   ],
   precinct: [
-    // Holding cells (bunks inside the barred cell decals)
-    { kind: 'bunk', x: 1078, y: 1000, w: 30, h: 70 },
-    { kind: 'bunk', x: 1188, y: 1000, w: 30, h: 70 },
-    { kind: 'bunk', x: 1298, y: 1000, w: 30, h: 70 },
-    { kind: 'bunk', x: 1078, y: 1730, w: 30, h: 70 },
-    { kind: 'bunk', x: 1188, y: 1730, w: 30, h: 70 },
-    { kind: 'bunk', x: 1298, y: 1730, w: 30, h: 70 },
-    // Armory / evidence racks
-    { kind: 'rack', x: 1846, y: 1014, w: 120, h: 20 },
-    { kind: 'rack', x: 1986, y: 1014, w: 120, h: 20 },
-    { kind: 'rack', x: 1846, y: 1766, w: 120, h: 20 },
-    { kind: 'rack', x: 1986, y: 1766, w: 120, h: 20 },
-    { kind: 'shelf', x: 2108, y: 1110, w: 20, h: 140 },
-    { kind: 'shelf', x: 2108, y: 1560, w: 20, h: 140 },
-    // Lobby
-    { kind: 'seal', x: 1600, y: 1262, r: 40 },
-    { kind: 'desk', x: 1416, y: 1000, w: 76, h: 38, chair: 's' },
-    { kind: 'desk', x: 1708, y: 1000, w: 76, h: 38, chair: 's' },
-    { kind: 'shelf', x: 1416, y: 1770, w: 80, h: 20 },
-    { kind: 'shelf', x: 1704, y: 1770, w: 80, h: 20 },
-    // Outbuildings
-    { kind: 'desk', x: 200, y: 180, w: 80, h: 36, chair: 'n' },
-    { kind: 'desk', x: 2920, y: 180, w: 80, h: 36, chair: 'n' },
-    { kind: 'rack', x: 200, y: 2600, w: 140, h: 20 },
-    { kind: 'rack', x: 2860, y: 2600, w: 140, h: 20 },
+    // Bunks inside the two holding areas
+    { kind: 'bunk', x: 993, y: 1024, w: 38, h: 72 },
+    { kind: 'bunk', x: 1108, y: 1024, w: 38, h: 72 },
+    { kind: 'bunk', x: 1223, y: 1024, w: 38, h: 72 },
+    { kind: 'bunk', x: 993, y: 1980, w: 38, h: 80 },
+    { kind: 'bunk', x: 1108, y: 1980, w: 38, h: 80 },
+    { kind: 'bunk', x: 1223, y: 1980, w: 38, h: 80 },
+    // Lobby seal, reception furniture, and wing storage
+    { kind: 'seal', x: 1633, y: 1265, r: 46 },
+    { kind: 'desk', x: 1750, y: 1006, w: 98, h: 42, chair: 's' },
+    { kind: 'rack', x: 1960, y: 1022, w: 132, h: 24 },
+    { kind: 'rack', x: 2150, y: 1022, w: 132, h: 24 },
+    { kind: 'shelf', x: 2303, y: 1530, w: 22, h: 160 },
+    { kind: 'rack', x: 1955, y: 1976, w: 150, h: 22 },
+    { kind: 'rack', x: 2150, y: 1976, w: 150, h: 22 },
+    // Generator annex and diner
+    { kind: 'rack', x: 1020, y: 255, w: 116, h: 44 },
+    { kind: 'shelf', x: 1360, y: 270, w: 38, h: 126 },
+    { kind: 'desk', x: 2956, y: 2370, w: 68, h: 38, chair: 's' },
+    { kind: 'desk', x: 2956, y: 2530, w: 68, h: 38, chair: 'n' },
   ],
 };
 
@@ -822,8 +814,8 @@ function dressingBounds(d: Dressing): View {
 
 function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number]): void {
   const horizontal = c.w > c.h;
-  const L = horizontal ? c.w : c.h;
-  const W = horizontal ? c.h : c.w;
+  const L = c.angle === undefined ? Math.max(c.w, c.h) : 132;
+  const W = c.angle === undefined ? Math.min(c.w, c.h) : 62;
   const flip = hash2(Math.round(c.x), Math.round(c.y), 91) > 0.5;
   const isCruiser = c.kind === 'cruiser';
 
@@ -835,7 +827,7 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
 
   ctx.save();
   ctx.translate(c.x + c.w / 2, c.y + c.h / 2);
-  if (!horizontal) ctx.rotate(Math.PI / 2);
+  ctx.rotate(c.angle ?? (horizontal ? 0 : Math.PI / 2));
   if (flip) ctx.rotate(Math.PI);
   const hx = L / 2;
   const hy = W / 2;
@@ -870,6 +862,26 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
   ctx.fillStyle = 'rgba(210, 215, 220, 0.08)';
   ctx.fillRect(hx * 0.55, -hy + 4, hx * 0.36, 3);
   ctx.fillRect(-hx * 0.93, -hy + 4, hx * 0.28, 3);
+
+  if (c.kind === 'van') {
+    // Boxy cargo roof, split rear doors, and a buckled front corner.
+    ctx.fillStyle = '#766d54';
+    ctx.fillRect(-hx + 5, -hy + 3, L * 0.68, W - 6);
+    ctx.strokeStyle = '#2e3027';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-hx + 5, -hy + 3, L * 0.68, W - 6);
+    ctx.fillStyle = '#273137';
+    ctx.fillRect(hx * 0.44, -hy + 8, 12, W - 16);
+    ctx.fillStyle = '#4a3b2c';
+    ctx.beginPath();
+    ctx.moveTo(hx - 18, hy);
+    ctx.lineTo(hx, hy - 7);
+    ctx.lineTo(hx - 9, hy - 20);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
 
   // Cabin glass
   ctx.fillStyle = '#1a222a';
@@ -940,7 +952,7 @@ function drawLowCover(
   c: MapDef['lowCover'][number],
   precinct: boolean
 ): void {
-  if (c.kind === 'car' || c.kind === 'cruiser') {
+  if (c.kind === 'car' || c.kind === 'cruiser' || c.kind === 'van') {
     drawVehicle(ctx, c);
     return;
   }
@@ -1006,6 +1018,108 @@ function drawLowCover(
 
 // ------------------------------------------------------------------ Compose
 
+function drawSupplyStations(ctx: CanvasRenderingContext2D, map: MapDef, v: View): void {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '700 8.5px monospace';
+  for (const st of map.supplyStations) {
+    if (!overlaps(st.x - 28, st.y - 18, 62, 49, v)) continue;
+    const isAmmo = st.kind === 'ammo';
+    // Grounded cast shadow
+    ctx.fillStyle = 'rgba(6, 8, 12, 0.48)';
+    ctx.fillRect(st.x - 24, st.y - 14, 58, 38);
+
+    if (isAmmo) {
+      // Heavy dark timber & steel ammo workbench
+      ctx.fillStyle = '#2d241b';
+      ctx.fillRect(st.x - 28, st.y - 18, 56, 36);
+      // Dark timber tabletop planks + steel rim
+      ctx.fillStyle = '#473728';
+      ctx.fillRect(st.x - 25, st.y - 15, 50, 30);
+      ctx.fillStyle = 'rgba(18, 12, 8, 0.45)';
+      ctx.fillRect(st.x - 25, st.y - 5, 50, 1.4);
+      ctx.fillRect(st.x - 25, st.y + 5, 50, 1.4);
+      // Olive-drab metal ammo tins with lid clasps
+      ctx.fillStyle = '#3b4a2b';
+      ctx.fillRect(st.x - 22, st.y - 12, 18, 13);
+      ctx.strokeStyle = '#141a0e';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(st.x - 22, st.y - 12, 18, 13);
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillRect(st.x - 15, st.y - 1, 4, 2);
+
+      ctx.fillStyle = '#354326';
+      ctx.fillRect(st.x - 1, st.y - 12, 17, 13);
+      ctx.strokeRect(st.x - 1, st.y - 12, 17, 13);
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillRect(st.x + 6, st.y - 1, 4, 2);
+
+      // Brass shell box & clipped rifle magazines
+      ctx.fillStyle = '#8b6928';
+      ctx.fillRect(st.x - 21, st.y + 4, 15, 8);
+      ctx.fillStyle = '#eab308';
+      for (let i = 0; i < 4; i++) ctx.fillRect(st.x - 19 + i * 3.4, st.y + 6, 2, 4);
+      ctx.fillStyle = '#1f242a';
+      ctx.fillRect(st.x + 1, st.y + 4, 14, 4);
+      ctx.fillRect(st.x + 3, st.y + 9, 14, 4);
+
+      // Iron corner bolts & outer frame
+      ctx.strokeStyle = '#101317';
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(st.x - 28, st.y - 18, 56, 36);
+      ctx.fillStyle = '#6b7280';
+      for (const [bx, by] of [
+        [-26, -16],
+        [24, -16],
+        [-26, 14],
+        [24, 14],
+      ]) {
+        ctx.fillRect(st.x + bx, st.y + by, 2, 2);
+      }
+      // Subtle warm stenciled tag on dark metal plate
+      ctx.fillStyle = 'rgba(18, 22, 26, 0.85)';
+      ctx.fillRect(st.x - 18, st.y + 20, 36, 11);
+      ctx.fillStyle = '#d99a2b';
+      ctx.fillText('AMMO', st.x, st.y + 25.5);
+    } else {
+      // Battered white/steel field medical trunk
+      ctx.fillStyle = '#2d333a';
+      ctx.fillRect(st.x - 27, st.y - 17, 54, 34);
+      ctx.fillStyle = '#b9beb8';
+      ctx.fillRect(st.x - 24, st.y - 14, 48, 28);
+      // Subtle wear grime wash over painted trunk lid
+      ctx.fillStyle = 'rgba(42, 46, 44, 0.16)';
+      ctx.fillRect(st.x - 24, st.y + 2, 48, 12);
+      // Dark latch straps across trunk
+      ctx.fillStyle = '#272c32';
+      ctx.fillRect(st.x - 18, st.y - 15, 5, 30);
+      ctx.fillRect(st.x + 13, st.y - 15, 5, 30);
+      // Worn red-cross emblem in center
+      ctx.fillStyle = '#a82222';
+      ctx.fillRect(st.x - 3, st.y - 8, 6, 16);
+      ctx.fillRect(st.x - 8, st.y - 3, 16, 6);
+      // Rolled white gauze bandages tucked beside trunk
+      ctx.fillStyle = '#d6d3c8';
+      ctx.beginPath();
+      ctx.arc(st.x - 21, st.y + 7, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#4c9d76';
+      ctx.beginPath();
+      ctx.arc(st.x + 21, st.y - 10, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#11151a';
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(st.x - 27, st.y - 17, 54, 34);
+
+      ctx.fillStyle = 'rgba(18, 22, 26, 0.85)';
+      ctx.fillRect(st.x - 16, st.y + 19, 32, 11);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('MED', st.x, st.y + 24.5);
+    }
+  }
+}
+
 function renderStaticWorldToContext(
   ctx: CanvasRenderingContext2D,
   map: MapDef,
@@ -1026,25 +1140,12 @@ function renderStaticWorldToContext(
       drawAsphalt(ctx, z, v, z.kind === 'parking_lot');
     } else if (z.kind === 'sidewalk') {
       drawSidewalk(ctx, z, v, precinct);
-    } else if (z.kind === 'compound_floor') {
-      const foyerX = z.x + z.w * 0.5 - 208;
-      if (precinct) {
-        drawTiles(ctx, z.x, z.y, z.w, z.h, v, '#5d605d', 36, false);
-        drawTiles(ctx, z.x, z.y, 352, z.h, v, '#525654', 36, false);
-        drawTiles(ctx, foyerX, z.y, 416, z.h, v, '#5b6369', 48, true);
-      } else {
-        drawPlanks(ctx, z.x, z.y, z.w, z.h, v);
-        drawTiles(ctx, foyerX, z.y, 416, z.h, v, '#61625d', 32, true);
-      }
-      // Subtle corner grime gradient along interior compound perimeter
-      ctx.strokeStyle = 'rgba(12, 10, 8, 0.24)';
-      ctx.lineWidth = 22;
-      ctx.strokeRect(z.x + 26, z.y + 26, z.w - 52, z.h - 52);
-    } else if (z.kind === 'outbuilding_floor') {
-      drawTiles(ctx, z.x, z.y, z.w, z.h, v, '#585752', 40, false);
-      ctx.strokeStyle = 'rgba(12, 10, 8, 0.2)';
-      ctx.lineWidth = 14;
-      ctx.strokeRect(z.x + 24, z.y + 24, z.w - 48, z.h - 48);
+    } else if (z.floor === 'wood') {
+      drawPlanks(ctx, z.x, z.y, z.w, z.h, v);
+    } else {
+      const tiled = z.floor === 'tile';
+      const base = tiled ? (precinct ? '#5b6369' : '#61625d') : '#525654';
+      drawTiles(ctx, z.x, z.y, z.w, z.h, v, base, tiled ? 40 : 36, tiled);
     }
   }
 
@@ -1103,6 +1204,8 @@ function renderStaticWorldToContext(
     const b = dressingBounds(d);
     if (overlaps(b.x, b.y, b.w, b.h, v)) drawDressing(ctx, d);
   }
+
+  drawSupplyStations(ctx, map, v);
 
   // 4. Distinct compound doorframes & threshold plates
   for (const d of map.doorways) {
@@ -1181,6 +1284,28 @@ function renderStaticWorldToContext(
   // 7. Heavy weathered cutaway walls (dark concrete/plaster cap with cracks & beveled inner rim)
   for (const w of map.walls) {
     if (!overlaps(w.x, w.y, w.w, w.h, v)) continue;
+    if (w.kind === 'fence') {
+      const horiz = w.w > w.h;
+      ctx.fillStyle = 'rgba(15, 20, 21, 0.7)';
+      ctx.fillRect(w.x, w.y, w.w, w.h);
+      ctx.strokeStyle = '#667071';
+      ctx.lineWidth = 1.3;
+      ctx.save();
+      clipRect(ctx, w.x, w.y, w.w, w.h);
+      ctx.beginPath();
+      const length = horiz ? w.w : w.h;
+      for (let step = -24; step <= length; step += 10) {
+        ctx.moveTo(w.x + (horiz ? step : 0), w.y + (horiz ? 0 : step));
+        ctx.lineTo(w.x + (horiz ? step + 24 : 24), w.y + (horiz ? 24 : step + 24));
+      }
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = '#353c40';
+      for (let step = 2; step < length - 5; step += 74) {
+        ctx.fillRect(w.x + (horiz ? step : 4), w.y + (horiz ? 4 : step), horiz ? 6 : 16, horiz ? 16 : 6);
+      }
+      continue;
+    }
     ctx.fillStyle = '#22262b';
     ctx.fillRect(w.x, w.y, w.w, w.h);
 
@@ -1227,38 +1352,37 @@ function renderStaticWorldToContext(
  * and street corners (strictly clear of roads, buildings, and doorways).
  */
 function drawPerimeterFoliage(ctx: CanvasRenderingContext2D, map: MapDef, v: View): void {
-  const spots: Array<{ x: number; y: number; r: number; dead: boolean }> = [
-    // North outer forest edge
-    { x: 760, y: 120, r: 44, dead: false },
-    { x: 940, y: 210, r: 36, dead: true },
-    { x: 1180, y: 150, r: 48, dead: false },
-    { x: 1320, y: 310, r: 34, dead: false },
-    { x: 1860, y: 160, r: 46, dead: false },
-    { x: 2040, y: 290, r: 38, dead: true },
-    { x: 2260, y: 140, r: 44, dead: false },
-    { x: 2440, y: 260, r: 36, dead: false },
-    // South outer forest edge
-    { x: 780, y: 2640, r: 46, dead: false },
-    { x: 1010, y: 2540, r: 36, dead: true },
-    { x: 1240, y: 2660, r: 44, dead: false },
-    { x: 1920, y: 2650, r: 48, dead: false },
-    { x: 2150, y: 2530, r: 35, dead: true },
-    { x: 2420, y: 2640, r: 44, dead: false },
-    // West & East overgrown alleys / margins
-    { x: 120, y: 680, r: 42, dead: false },
-    { x: 260, y: 740, r: 34, dead: true },
-    { x: 130, y: 1020, r: 44, dead: false },
-    { x: 130, y: 1740, r: 42, dead: false },
-    { x: 240, y: 2040, r: 36, dead: true },
-    { x: 3060, y: 690, r: 44, dead: false },
-    { x: 2940, y: 760, r: 34, dead: true },
-    { x: 3070, y: 1040, r: 42, dead: false },
-    { x: 3070, y: 1760, r: 44, dead: false },
-    { x: 2940, y: 2050, r: 36, dead: false },
-  ];
+  // Offset wooded banks frame each map and push in farther where lots give way to grass.
+  const banks: View[] = map.id === 'safehouse'
+    ? [
+        { x: 0, y: 0, w: 2240, h: 290 },
+        { x: 0, y: 240, w: 285, h: 2150 },
+        { x: 238, y: 1690, w: 575, h: 710 },
+        { x: 2660, y: 0, w: 540, h: 1050 },
+        { x: 2590, y: 2035, w: 610, h: 765 },
+      ]
+    : [
+        { x: 0, y: 0, w: 2380, h: 200 },
+        { x: 0, y: 180, w: 600, h: 890 },
+        { x: 0, y: 1070, w: 142, h: 1010 },
+        { x: 2700, y: 610, w: 500, h: 1120 },
+        { x: 120, y: 2580, w: 2440, h: 220 },
+      ];
+  const ground = map.zones.filter((z) => z.kind !== 'grass');
+  const spots: Array<{ x: number; y: number; r: number; dead: boolean }> = [];
+  forCells(0, 0, map.width, map.height, v, 106, 96, (cx, cy) => {
+    const x = cx + 22 + hash2(cx, cy, 171) * 66;
+    const y = cy + 22 + hash2(cx, cy, 172) * 66;
+    const r = 23 + hash2(cx, cy, 173) * 28;
+    if (!banks.some((bank) => x >= bank.x && y >= bank.y && x < bank.x + bank.w && y < bank.y + bank.h)) return;
+    if (x < 32 || y < 32 || x > map.width - 32 || y > map.height - 32) return;
+    if (ground.some((z) => overlaps(x - r, y - r, r * 2, r * 2, z, 22))) return;
+    if (map.containerSpawns.some((loot) => Math.hypot(loot.x - x, loot.y - y) < r + 60)) return;
+    if (map.enemySpawns.some((spawn) => Math.hypot(spawn.x - x, spawn.y - y) < r + 28)) return;
+    spots.push({ x, y, r, dead: hash2(cx, cy, 174) < 0.28 });
+  });
 
   for (const s of spots) {
-    if (s.x < 40 || s.x > map.width - 40 || s.y < 40 || s.y > map.height - 40) continue;
     if (!overlaps(s.x - s.r - 20, s.y - s.r - 20, s.r * 2 + 40, s.r * 2 + 40, v)) continue;
 
     // Grounded dark tree cast shadow

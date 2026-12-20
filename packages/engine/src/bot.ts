@@ -1,7 +1,9 @@
 import { getActiveWeaponSlot, WEAPONS } from './combat.js';
 import { dist, getMapById, isInsideCompound, raycastWalls } from './map.js';
+import { navigationWaypoint } from './navigation.js';
 import {
   BARRICADE_COST,
+  PLAYER_RADIUS,
   createNeutralInput,
   GameState,
   MapDef,
@@ -9,68 +11,12 @@ import {
   PlayerState,
 } from './types.js';
 
-function steerToward(
-  fromX: number,
-  fromY: number,
-  toX: number,
-  toY: number,
-  map: MapDef
-): { x: number; y: number } {
-  const dx = toX - fromX;
-  const dy = toY - fromY;
-  const d = Math.hypot(dx, dy);
-  if (d < 8) return { x: 0, y: 0 };
-  let nx = dx / d;
-  let ny = dy / d;
-
-  const hit = raycastWalls(fromX, fromY, fromX + nx * 46, fromY + ny * 46, map);
-  if (hit.hit) {
-    const lx = -ny;
-    const ly = nx;
-    const rx = ny;
-    const ry = -nx;
-    const tl = raycastWalls(fromX, fromY, fromX + lx * 54, fromY + ly * 54, map).t;
-    const tr = raycastWalls(fromX, fromY, fromX + rx * 54, fromY + ry * 54, map).t;
-    if (tl >= tr) {
-      nx = lx;
-      ny = ly;
-    } else {
-      nx = rx;
-      ny = ry;
-    }
-  }
-  return { x: nx, y: ny };
-}
-
-function moveToCompoundPoint(
-  player: PlayerState,
-  goalX: number,
-  goalY: number,
-  map: MapDef
-): { x: number; y: number } {
-  const inCompound = isInsideCompound(player.x, player.y, map);
-  const goalInCompound = isInsideCompound(goalX, goalY, map);
-
-  if (inCompound !== goalInCompound) {
-    let bestDoor = map.doorways[0];
-    let bestD = Infinity;
-    for (const d of map.doorways) {
-      const cx = d.x + d.w * 0.5;
-      const cy = d.y + d.h * 0.5;
-      const distSum = dist(player.x, player.y, cx, cy) + dist(cx, cy, goalX, goalY);
-      if (distSum < bestD) {
-        bestD = distSum;
-        bestDoor = d;
-      }
-    }
-    const doorCx = bestDoor.x + bestDoor.w * 0.5;
-    const doorCy = bestDoor.y + bestDoor.h * 0.5;
-    if (dist(player.x, player.y, doorCx, doorCy) > 36) {
-      return steerToward(player.x, player.y, doorCx, doorCy, map);
-    }
-  }
-
-  return steerToward(player.x, player.y, goalX, goalY, map);
+function moveToward(player: PlayerState, goalX: number, goalY: number, map: MapDef): { x: number; y: number } {
+  const waypoint = navigationWaypoint(map, player, { x: goalX, y: goalY }, PLAYER_RADIUS);
+  const dx = waypoint.x - player.x;
+  const dy = waypoint.y - player.y;
+  const distance = Math.hypot(dx, dy);
+  return distance < 1e-4 ? { x: 0, y: 0 } : { x: dx / distance, y: dy / distance };
 }
 
 export function computeBotInputs(
@@ -129,7 +75,7 @@ export function computeBotInputs(
           if (d < 56) {
             input.interact = state.tick % 2 === 0;
           } else {
-            const mv = moveToCompoundPoint(p, drop.x, drop.y, map);
+            const mv = moveToward(p, drop.x, drop.y, map);
             input.moveX = mv.x;
             input.moveY = mv.y;
           }
@@ -154,7 +100,7 @@ export function computeBotInputs(
           if (bestDist < 54) {
             input.interact = true;
           } else {
-            const mv = moveToCompoundPoint(p, bestContainer.x, bestContainer.y, map);
+            const mv = moveToward(p, bestContainer.x, bestContainer.y, map);
             input.moveX = mv.x;
             input.moveY = mv.y;
           }
@@ -177,7 +123,7 @@ export function computeBotInputs(
           if (d < 78) {
             input.interact = state.tick % 2 === 0;
           } else {
-            const mv = moveToCompoundPoint(p, cx, cy, map);
+            const mv = moveToward(p, cx, cy, map);
             input.moveX = mv.x;
             input.moveY = mv.y;
           }
@@ -189,7 +135,7 @@ export function computeBotInputs(
       // 4. Return to compound and ready up
       const home = map.playerSpawns[idx % map.playerSpawns.length];
       if (!isInsideCompound(p.x, p.y, map) || dist(p.x, p.y, home.x, home.y) > 90) {
-        const mv = moveToCompoundPoint(p, home.x, home.y, map);
+        const mv = moveToward(p, home.x, home.y, map);
         input.moveX = mv.x;
         input.moveY = mv.y;
       } else if (!p.ready) {
@@ -226,7 +172,7 @@ export function computeBotInputs(
             result[pid] = input;
             continue;
           }
-          const mv = moveToCompoundPoint(p, downedAlly.x, downedAlly.y, map);
+          const mv = moveToward(p, downedAlly.x, downedAlly.y, map);
           input.moveX = mv.x;
           input.moveY = mv.y;
           result[pid] = input;
@@ -270,14 +216,14 @@ export function computeBotInputs(
           }
         } else if (!hasLos || d > activeDef.range * 0.78) {
           // Advance toward doorway/line of sight inside compound
-          const mv = moveToCompoundPoint(p, bestEnemy.x, bestEnemy.y, map);
+          const mv = moveToward(p, bestEnemy.x, bestEnemy.y, map);
           input.moveX = mv.x;
           input.moveY = mv.y;
         }
       }
     } else if (p.status === 'alive' && !isInsideCompound(p.x, p.y, map)) {
       const home = map.playerSpawns[idx % map.playerSpawns.length];
-      const mv = moveToCompoundPoint(p, home.x, home.y, map);
+      const mv = moveToward(p, home.x, home.y, map);
       input.moveX = mv.x;
       input.moveY = mv.y;
     }

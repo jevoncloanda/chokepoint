@@ -22,7 +22,8 @@ function expectClear(map: MapDef, b: LocomotionBody): void {
   expect(Number.isFinite(b.x) && Number.isFinite(b.y)).toBe(true);
   expect(Number.isFinite(b.vx) && Number.isFinite(b.vy)).toBe(true);
   for (const w of map.walls) {
-    expect(circleIntersectsRect(b.x, b.y, PLAYER_RADIUS - 0.5, w)).toBe(false);
+    expect(circleIntersectsRect(b.x, b.y, PLAYER_RADIUS - 0.5, w),
+      `${map.id} actor (${b.x}, ${b.y}) overlaps ${JSON.stringify(w)}`).toBe(false);
   }
   for (const c of map.lowCover) {
     expect(circleIntersectsRect(b.x, b.y, PLAYER_RADIUS - 0.5, c)).toBe(false);

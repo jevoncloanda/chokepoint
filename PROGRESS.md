@@ -1,5 +1,22 @@
 # CHOKEPOINT — Implementation Progress
 
+## Asymmetric Safehouse and Precinct (`feat/asymmetric-maps`)
+
+- **Safehouse** has an L-shaped homestead with a living room, a kitchen and dining wing, a narrow hall into the northeast garage, and a recessed front porch. The offset neighborhood road bends around the lot. Loot is spread among a northwest woodshed, an east corner mart, a south delivery van roadblock, and a southwest shack in the trees.
+- **Precinct** has a U-shaped station with a central lobby, a west cellblock corridor and two holding areas, and an east armory and evidence wing. The wings enclose a south sally-port courtyard with an outer gate and a separate inner lobby door. The west fenced impound has angled cruisers. The north generator annex sits by the service alley, the southeast diner sits across the avenue, and an emergency checkpoint occupies the northeast.
+- Both maps use their room footprints for indoor checks and ceiling lamps. Static chunks bake the room finishes, furnishings, supply benches, and perimeter foliage. Precinct tile wear uses angular cracks and scuffs with grime along the walls. The minimap draws the actual floor, wall, fence, and cover geometry.
+- Bots and enemies share deterministic routes around walls and cover. Enemies bash barricades on their approach, and a regression test verifies the outer gate falls before the inner sally port on a direct south approach.
+
+### Verification
+
+- `npm run typecheck` passed for the engine, client, and worker.
+- `npm test` passed all 21 tests. Both maps passed doorway, clear lane, indoor cover clearance, and reachability checks. Seeded 1-, 4-, and 6-player bot runs on each map cleared wave one and reproduced the same end state on replay.
+- `npm run build` passed. `apps/client/dist` contains 25 files totaling 353,594 bytes (420 KiB on disk).
+- Purity and renderer audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- `npm run test:e2e` passed all three Chromium specs with screenshots disabled. Coverage includes 1280×720 Precinct, 844×390 Safehouse, and mobile touch-aim lock with 390×844 portrait lobby fit.
+
+---
+
 ## Android Aim Lock, Survival-Horror HUD & Deeper Darkwood Exterior (`feat/mobile-aim-horror-darkwood`)
 
 ### Android Touch Aim & Camera Lock (`apps/client/src/ui/input.ts`, `touch.ts`, `main.ts`)
