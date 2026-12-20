@@ -15,6 +15,9 @@ import {
 import { recordCompletedRun } from '../storage/records';
 import { PostRunMenuView } from './menus';
 
+import { icon, type IconName } from './icons';
+import { placePopup, type Box } from './popup-position';
+
 export interface HudCallbacks {
   onSwapWeapon: () => void;
   onToggleReady: () => void;
@@ -48,6 +51,14 @@ export class HudView {
   private lastCompact = false;
   private lastPrompt: InteractPrompt | null = null;
   private promptText: HTMLElement;
+  private promptKey: HTMLElement;
+  private promptIcon: HTMLElement;
+  private promptCost: HTMLElement;
+  private promptContent = '';
+  private promptObstacles: HTMLElement[] = [];
+  private promptPads: HTMLElement | null = null;
+  private promptLayout: { area: Box; width: number; height: number; obstacles: Box[] } | null = null;
+  private readonly layoutObserver: ResizeObserver;
   private promptProgress: HTMLElement;
   private squadStrip: HTMLElement;
   private phasePill: HTMLElement;
@@ -59,6 +70,9 @@ export class HudView {
   private readyBtn: HTMLButtonElement;
   private netBadge: HTMLElement;
   private muteBtn: HTMLButtonElement;
+  private fxBtn: HTMLButtonElement;
+  private shakeOn = true;
+  private tensionOn = true;
   private shakeBtn: HTMLButtonElement;
   private tensionBtn: HTMLButtonElement;
   private bossBarWrap: HTMLElement;
@@ -66,7 +80,7 @@ export class HudView {
   private bossFillEl: HTMLElement;
   private bossHpText: HTMLElement;
   private loadoutEl: HTMLElement;
-  private promptEl: HTMLElement;
+  readonly interactButton: HTMLButtonElement;
   private postRunMenu: PostRunMenuView;
   private runRecorded = false;
   private canPlayAgain = true;
@@ -90,13 +104,16 @@ export class HudView {
         </div>
         <div class="hud-right-tools">
           <span class="room-badge" data-testid="hud-net-badge">SOLO</span>
-          <button type="button" class="hud-btn" data-testid="btn-mute">SFX ON</button>
-          <button type="button" class="hud-btn" data-testid="btn-fx" aria-expanded="false">FX</button>
+          <button type="button" class="hud-btn hud-icon-btn" data-testid="btn-mute"
+            aria-label="Mute sound effects" title="Mute sound effects">${icon('speaker')}</button>
+          <button type="button" class="hud-btn hud-icon-btn" data-testid="btn-fx" aria-expanded="false"
+            aria-label="Effects settings" title="Effects settings">${icon('spark')}</button>
           <div class="fx-panel" data-testid="fx-panel" hidden>
             <button type="button" class="hud-btn" data-testid="btn-shake">SHAKE ON</button>
             <button type="button" class="hud-btn" data-testid="btn-tension">PULSE ON</button>
           </div>
-          <button type="button" class="hud-btn" data-testid="btn-exit">EXIT</button>
+          <button type="button" class="hud-btn hud-icon-btn" data-testid="btn-exit"
+            aria-label="Exit to lobby" title="Exit to lobby">${icon('exit')}</button>
         </div>
       </div>
 
@@ -109,11 +126,13 @@ export class HudView {
         <div class="boss-bar-track"><i class="boss-bar-fill" data-testid="boss-bar-fill"></i></div>
       </div>
 
-      <div class="interact-prompt" data-testid="interact-prompt" hidden>
-        <span class="prompt-key">E</span>
+      <button type="button" tabindex="-1" class="interact-prompt" data-testid="interact-prompt" hidden>
+        <kbd class="prompt-key" data-testid="prompt-key">E</kbd>
+        <span class="prompt-icon" hidden></span>
         <span class="prompt-text"></span>
+        <span class="prompt-cost" hidden></span>
         <span class="prompt-prog" hidden><i></i></span>
-      </div>
+      </button>
       <div class="loadout-bar" data-testid="loadout-bar"></div>
     `;
 
@@ -134,17 +153,25 @@ export class HudView {
     this.bossHpText = this.el.querySelector('[data-testid="boss-hp-text"]') as HTMLElement;
     this.loadoutEl = this.el.querySelector('[data-testid="loadout-bar"]') as HTMLElement;
     this.topBar = this.el.querySelector<HTMLElement>('.hud-top')!;
-    const invalidateAnchor = () => { this.minimapAnchor = null; };
-    const observer = new ResizeObserver(invalidateAnchor);
-    observer.observe(this.topBar);
-    observer.observe(this.el);
-    window.addEventListener('resize', invalidateAnchor);
+    const invalidateLayout = () => {
+      this.minimapAnchor = null;
+      this.promptLayout = null;
+    };
+    this.layoutObserver = new ResizeObserver(invalidateLayout);
+    this.layoutObserver.observe(this.topBar);
+    this.layoutObserver.observe(this.el);
+    this.layoutObserver.observe(this.loadoutEl);
+    window.addEventListener('resize', invalidateLayout);
     this.loadoutEl.addEventListener('click', (event) => {
       if (event.target instanceof Element && event.target.closest('button[data-swap]')) callbacks.onSwapWeapon();
     });
-    this.promptEl = this.el.querySelector('[data-testid="interact-prompt"]') as HTMLElement;
-    this.promptText = this.promptEl.querySelector<HTMLElement>('.prompt-text')!;
-    this.promptProgress = this.promptEl.querySelector<HTMLElement>('.prompt-prog')!;
+    this.interactButton = this.el.querySelector<HTMLButtonElement>('[data-testid="interact-prompt"]')!;
+    this.promptText = this.interactButton.querySelector<HTMLElement>('.prompt-text')!;
+    this.promptKey = this.interactButton.querySelector<HTMLElement>('.prompt-key')!;
+    this.promptIcon = this.interactButton.querySelector<HTMLElement>('.prompt-icon')!;
+    this.promptCost = this.interactButton.querySelector<HTMLElement>('.prompt-cost')!;
+    this.promptProgress = this.interactButton.querySelector<HTMLElement>('.prompt-prog')!;
+    this.layoutObserver.observe(this.interactButton);
     this.postRunMenu = new PostRunMenuView(this.el, {
       onPlayAgain: () => callbacks.onPlayAgain(),
       onExitToLobby: () => callbacks.onExitToLobby(),
@@ -153,15 +180,21 @@ export class HudView {
     this.readyBtn.addEventListener('click', () => callbacks.onToggleReady());
     this.muteBtn.addEventListener('click', () => {
       const muted = callbacks.onToggleMute();
-      this.muteBtn.textContent = muted ? 'SFX OFF' : 'SFX ON';
+      const label = muted ? 'Unmute sound effects' : 'Mute sound effects';
+      this.muteBtn.innerHTML = icon(muted ? 'muted' : 'speaker');
+      this.muteBtn.setAttribute('aria-label', label);
+      this.muteBtn.title = label;
     });
-    const fxBtn = this.el.querySelector('[data-testid="btn-fx"]') as HTMLButtonElement;
-    const fxPanel = this.el.querySelector('[data-testid="fx-panel"]') as HTMLElement;
+    this.fxBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-fx"]')!;
+    const fxPanel = this.el.querySelector<HTMLElement>('[data-testid="fx-panel"]')!;
+    this.promptObstacles = [fxPanel, this.bossBarWrap, this.twistBanner];
+    for (const obstacle of this.promptObstacles) this.layoutObserver.observe(obstacle);
     this.shakeBtn = this.el.querySelector('[data-testid="btn-shake"]') as HTMLButtonElement;
     this.tensionBtn = this.el.querySelector('[data-testid="btn-tension"]') as HTMLButtonElement;
-    fxBtn.addEventListener('click', () => {
+    this.fxBtn.addEventListener('click', () => {
       fxPanel.hidden = !fxPanel.hidden;
-      fxBtn.setAttribute('aria-expanded', String(!fxPanel.hidden));
+      this.fxBtn.setAttribute('aria-expanded', String(!fxPanel.hidden));
+      this.promptLayout = null;
     });
     this.shakeBtn.addEventListener('click', () => {
       this.setFxState(callbacks.onToggleShake(), null);
@@ -176,8 +209,19 @@ export class HudView {
 
   /** Reflect screen-shake / tension-pulse settings (null leaves that toggle unchanged). */
   setFxState(shake: boolean | null, tension: boolean | null): void {
-    if (shake !== null) this.shakeBtn.textContent = shake ? 'SHAKE ON' : 'SHAKE OFF';
-    if (tension !== null) this.tensionBtn.textContent = tension ? 'PULSE ON' : 'PULSE OFF';
+    if (shake !== null) {
+      this.shakeOn = shake;
+      this.shakeBtn.textContent = shake ? 'SHAKE ON' : 'SHAKE OFF';
+    }
+    if (tension !== null) {
+      this.tensionOn = tension;
+      this.tensionBtn.textContent = tension ? 'PULSE ON' : 'PULSE OFF';
+    }
+    const enabled = this.shakeOn || this.tensionOn;
+    const label = enabled ? 'Effects settings' : 'Effects settings (effects off)';
+    this.fxBtn.innerHTML = icon(enabled ? 'spark' : 'sparkOff');
+    this.fxBtn.setAttribute('aria-label', label);
+    this.fxBtn.title = label;
   }
 
   /** Measure the wrapped header in CSS pixels before drawing the minimap underneath it. */
@@ -218,6 +262,70 @@ export class HudView {
     this.runRecorded = false;
     this.twistBanner.hidden = true;
     this.postRunMenu.hide();
+  }
+
+  observeTouchPads(pads: HTMLElement): void {
+    this.promptPads = pads;
+    this.layoutObserver.observe(pads);
+  }
+
+  positionInteractPrompt(
+    prompt: InteractPrompt | null, target: { x: number; y: number } | null,
+    touch: boolean, action: IconName, minimap: Box,
+  ): void {
+    const button = this.interactButton;
+    if (!prompt || !target) {
+      if (!button.hidden) {
+        button.hidden = true;
+        this.promptLayout = null;
+      }
+      return;
+    }
+    if (button.hidden) this.promptLayout = null;
+    button.hidden = false;
+    const pct = Math.round((prompt.progress ?? 0) * 100);
+    const content = JSON.stringify([prompt.label, prompt.cost, pct > 0, touch, action, prompt.affordable]);
+    if (content !== this.promptContent) {
+      this.promptContent = content;
+      this.promptLayout = null;
+      button.classList.toggle('is-touch', touch);
+      button.classList.toggle('cant-afford', prompt.affordable === false);
+      button.setAttribute('aria-label', prompt.label);
+      button.tabIndex = touch ? 0 : -1;
+      this.promptKey.hidden = touch;
+      this.promptIcon.hidden = !touch;
+      if (touch && this.promptIcon.dataset.icon !== action) {
+        this.promptIcon.dataset.icon = action;
+        this.promptIcon.innerHTML = icon(action);
+      }
+      this.promptText.textContent = prompt.cost === undefined
+        ? prompt.label : prompt.label.replace(/\s*\(\d+(?: left)?\)$/, '');
+      this.promptCost.hidden = prompt.cost === undefined;
+      this.promptCost.textContent = prompt.cost === undefined ? '' : `· ${prompt.cost}${prompt.label.endsWith(' left)') ? ' left' : ''}`;
+      this.promptProgress.hidden = pct === 0;
+    }
+    (this.promptProgress.firstElementChild as HTMLElement).style.width = `${pct}%`;
+
+    if (!this.promptLayout) {
+      const header = this.topBar.getBoundingClientRect();
+      const loadout = this.loadoutEl.getBoundingClientRect();
+      const pads = this.promptPads?.getBoundingClientRect();
+      const bottom = pads?.height ? Math.min(loadout.top, pads.top) : loadout.top;
+      this.promptLayout = {
+        area: { x: header.left + 2, y: header.bottom + 8,
+          width: header.width - 4, height: bottom - header.bottom - 21 },
+        width: button.offsetWidth + 1,
+        height: button.offsetHeight + 1,
+        obstacles: this.promptObstacles.map((el) => el.getBoundingClientRect()).filter((b) => b.width && b.height),
+      };
+    }
+    const { area, width, height, obstacles } = this.promptLayout;
+    const point = placePopup(target, width, height, area, [minimap, ...obstacles]);
+    if (point) {
+      button.style.transform = `translate3d(${Math.round(point.x)}px, ${Math.round(point.y)}px, 0)`;
+    } else {
+      button.hidden = true;
+    }
   }
 
   update(snap: Snapshot, localPlayerId: string): InteractPrompt | null {
@@ -378,15 +486,7 @@ export class HudView {
       prompt = findBestInteractPrompt(pseudoState, localPlayer, map);
     }
 
-    this.promptEl.hidden = !prompt;
-    this.lastPrompt = prompt;
-    if (prompt) {
-      this.promptEl.classList.toggle('cant-afford', prompt.affordable === false);
-      if (this.promptText.textContent !== prompt.label) this.promptText.textContent = prompt.label;
-      const pct = Math.round((prompt.progress ?? 0) * 100);
-      this.promptProgress.hidden = pct === 0;
-      (this.promptProgress.firstElementChild as HTMLElement).style.width = `${pct}%`;
-    }
+    this.lastPrompt = snap.phase === 'prep' || snap.phase === 'wave' ? prompt : null;
 
     // 7. Survival-Horror Post-Run Summary Card + Local Best Wave Records
     if (snap.phase === 'gameover' || snap.phase === 'victory') {
@@ -408,7 +508,7 @@ export class HudView {
       this.postRunMenu.hide();
     }
 
-    return prompt;
+    return this.lastPrompt;
   }
 }
 

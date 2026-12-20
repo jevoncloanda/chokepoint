@@ -124,6 +124,16 @@ async function walkToward(page: Page, targetX: number, targetY: number, toleranc
   }
 }
 
+async function startWave(page: Page, wave: number): Promise<void> {
+  // Hold Ready across simulation ticks before checking the lighting transition.
+  await page.keyboard.down('KeyG');
+  try {
+    await expect(page.getByTestId('phase-pill')).toContainText(`WAVE ${wave}/`);
+  } finally {
+    await page.keyboard.up('KeyG');
+  }
+}
+
 async function runSoloSmokeFlow(
   page: Page,
   viewport: { width: number; height: number },
@@ -216,7 +226,14 @@ async function runSoloSmokeFlow(
     expect(Math.abs((await aimAngle()) - expected)).toBeLessThan(0.06);
   }
 
-  // 2c. FX popover opens without introducing overflow
+  // 2c. Icon controls keep their accessible names and FX opens without introducing overflow.
+  if (viewport.width === 1280) {
+    await expect(page.getByRole('button', { name: 'Mute sound effects' })).toBeVisible();
+    await page.getByTestId('btn-mute').click();
+    await expect(page.getByRole('button', { name: 'Unmute sound effects' }).locator('svg[data-icon="muted"]')).toBeVisible();
+    await page.getByTestId('btn-mute').click();
+    await expect(page.getByRole('button', { name: 'Exit to lobby' }).locator('svg[data-icon="exit"]')).toBeVisible();
+  }
   await page.getByTestId('btn-fx').click();
   await expect(page.getByTestId('fx-panel')).toBeVisible();
   await assertNoOverflow(page);
@@ -308,142 +325,142 @@ test('Mobile landscape 844x390 Clinic solo smoke flow: boot, move, shoot, barric
   await runSoloSmokeFlow(page, { width: 844, height: 390 }, 'clinic');
 });
 
-test('Mobile touch aim lock: left-stick touch never snaps aimAngle to bottom-left and release preserves last aim', async ({
-  page,
-}) => {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
+test.describe('Dual-stick controls', () => {
+  test.use({ hasTouch: true });
+
+  test('Touch movement follows, right stick overrides and pans, and the world prompt stays on its target', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+    // Also verify narrow portrait lobby fits without horizontal clipping
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await expect(page.getByTestId('lobby-screen')).toBeVisible();
+    const portraitLobbyOverflow = await page.evaluate(() => ({
+      sw: document.documentElement.scrollWidth,
+      iw: window.innerWidth,
+    }));
+    expect(portraitLobbyOverflow.sw).toBeLessThanOrEqual(portraitLobbyOverflow.iw + 1);
+
+    // Switch to mobile landscape for dual-stick play
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.getByTestId('btn-solo').click();
+    await expect(page.getByTestId('hud-layer')).toBeVisible();
+    await expect(page.getByTestId('touch-layer')).toBeVisible();
+    await expect(page.getByTestId('screen-vignette')).toBeVisible();
+    await expect.poll(async () => (await getSnap(page))?.players.length ?? 0).toBe(1);
+
+    const getAim = () =>
+      page.evaluate(
+        () => (window as unknown as { __chokepointDebug: { getAimAngle: () => number } }).__chokepointDebug.getAimAngle()
+      );
+
+    // Simulate a stale mouse move to bottom-left first (mimicking Android tap/hover)
+    await page.mouse.move(40, 350);
+    await page.waitForTimeout(80);
+
+    const sendStick = async (
+      side: 'move' | 'aim', event: 'pointerdown' | 'pointermove' | 'pointerup',
+      dx = 0, dy = 0,
+    ) => {
+      await page.evaluate(({ side, event, dx, dy }) => {
+        const zone = document.querySelector(`[data-testid="touch-${side}-zone"]`)!;
+        const r = zone.getBoundingClientRect();
+        zone.dispatchEvent(new PointerEvent(event, {
+          pointerId: side === 'aim' ? 11 : 12,
+          pointerType: 'touch',
+          clientX: r.left + r.width / 2 + dx,
+          clientY: r.top + r.height / 2 + dy,
+          bubbles: true,
+        }));
+      }, { side, event, dx, dy });
+    };
+    const getScreen = () => page.evaluate(() => window.__chokepointDebug!.getLocalScreenPos()!);
+    const angleError = async (expected: number) => {
+      const delta = (await getAim()) - expected;
+      return Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta)));
+    };
+
+    await sendStick('move', 'pointerdown');
+    await sendStick('move', 'pointermove', 17, 0);
+    await expect.poll(() => angleError(0)).toBeLessThan(0.12);
+    await expect.poll(async () => (await getScreen()).x).toBeLessThan(410);
+
+    // Keep the movement stick held while testing the stronger right-stick camera lead.
+    await sendStick('aim', 'pointerdown');
+    await sendStick('aim', 'pointermove', 0, -25);
+    await expect.poll(() => angleError(-Math.PI / 2)).toBeLessThan(0.06);
+    await expect.poll(async () => (await getScreen()).y).toBeGreaterThan(235);
+    const halfDeflectionY = (await getScreen()).y;
+    await sendStick('aim', 'pointermove', 0, -52);
+    await expect.poll(async () => (await getScreen()).y).toBeGreaterThan(Math.max(300, halfDeflectionY + 60));
+    await sendStick('aim', 'pointermove', 0, 0);
+    await expect.poll(async () => Math.abs((await getScreen()).y - 195)).toBeLessThan(15);
+    expect(await angleError(-Math.PI / 2)).toBeLessThan(0.06);
+
+    await sendStick('aim', 'pointerup');
+    await page.waitForTimeout(150);
+    expect(await angleError(-Math.PI / 2)).toBeLessThan(0.06);
+    await sendStick('move', 'pointermove', -30, 0);
+    await expect.poll(() => angleError(Math.PI)).toBeLessThan(0.12);
+    await sendStick('move', 'pointerup');
+    await page.waitForTimeout(150);
+    expect(await angleError(Math.PI)).toBeLessThan(0.12);
+
+    const northDoor = (await getSnap(page))!.barricades.find((b) => b.id === 'door_n')!;
+    await walkToward(page, northDoor.x + northDoor.w / 2, northDoor.y + 48, 20);
+    const popup = page.getByTestId('interact-prompt');
+    const projectedDoor = () => page.evaluate(({ x, y }) => window.__chokepointDebug!.projectWorld(x, y), {
+      x: northDoor.x + northDoor.w / 2, y: northDoor.y + northDoor.h / 2,
+    });
+    await expect(popup.getByTestId('prompt-key')).toBeHidden();
+    await expect(popup.locator('svg[data-icon="hammer"]')).toBeVisible();
+    await expect(page.getByTestId('touch-use').locator('svg[data-icon="hammer"]')).toBeVisible();
+    await expect(page.getByTestId('touch-util').locator('svg[data-icon="medkit"]')).toBeVisible();
+    await expect(page.getByTestId('touch-util')).toContainText('×1');
+    await sendStick('aim', 'pointerdown');
+    await sendStick('aim', 'pointermove', 34, 0);
+    await expect.poll(async () => (await projectedDoor()).x).toBeLessThan(365);
+    await expect.poll(async () => {
+      const box = await popup.boundingBox();
+      const target = await projectedDoor();
+      return box ? Math.abs(box.x + box.width / 2 - target.x) : Infinity;
+    }).toBeLessThan(5);
+    const popupBox = (await popup.boundingBox())!;
+    const target = await projectedDoor();
+    expect(popupBox.y + popupBox.height).toBeLessThan(target.y);
+    expect(target.y - (popupBox.y + popupBox.height)).toBeLessThan(50);
+    await assertBottomHudSpacing(page, true);
+    await sendStick('aim', 'pointerup');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId('btn-dismiss-rotate').tap();
+    await expect(page.getByTestId('interact-prompt')).toContainText(/Barricade|Repair/);
+    await assertBottomHudSpacing(page, true);
+    await expect(popup.getByTestId('prompt-key')).toBeHidden();
+    const portraitPopup = (await popup.boundingBox())!;
+    const touch = await page.context().newCDPSession(page);
+    await touch.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: portraitPopup.x + portraitPopup.width / 2, y: portraitPopup.y + portraitPopup.height / 2 }],
+    });
+    try {
+      await expect.poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === northDoor.id)?.hp ?? 0)
+        .toBeGreaterThan(0);
+    } finally {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await touch.detach();
+    }
+    await assertNoOverflow(page);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
   });
-  page.on('pageerror', (err) => pageErrors.push(String(err)));
-
-  // Also verify narrow portrait lobby fits without horizontal clipping
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await expect(page.getByTestId('lobby-screen')).toBeVisible();
-  const portraitLobbyOverflow = await page.evaluate(() => ({
-    sw: document.documentElement.scrollWidth,
-    iw: window.innerWidth,
-  }));
-  expect(portraitLobbyOverflow.sw).toBeLessThanOrEqual(portraitLobbyOverflow.iw + 1);
-
-  // Switch to mobile landscape for dual-stick play
-  await page.setViewportSize({ width: 844, height: 390 });
-  await page.getByTestId('btn-solo').click();
-  await expect(page.getByTestId('hud-layer')).toBeVisible();
-  await expect(page.getByTestId('touch-layer')).toBeVisible();
-  await expect(page.getByTestId('screen-vignette')).toBeVisible();
-  await expect.poll(async () => (await getSnap(page))?.players.length ?? 0).toBe(1);
-
-  const getAim = () =>
-    page.evaluate(
-      () => (window as unknown as { __chokepointDebug: { getAimAngle: () => number } }).__chokepointDebug.getAimAngle()
-    );
-
-  // Simulate a stale mouse move to bottom-left first (mimicking Android tap/hover)
-  await page.mouse.move(40, 350);
-  await page.waitForTimeout(80);
-
-  // Aim straight right (~0 rad) with right touch stick, then release
-  await page.evaluate(() => {
-    const aimZone = document.querySelector('[data-testid="touch-aim-zone"]') as HTMLElement;
-    const r = aimZone.getBoundingClientRect();
-    const ox = r.left + r.width * 0.5;
-    const oy = r.top + r.height * 0.5;
-    aimZone.dispatchEvent(
-      new PointerEvent('pointerdown', {
-        pointerId: 11,
-        pointerType: 'touch',
-        clientX: ox,
-        clientY: oy,
-        bubbles: true,
-      })
-    );
-    aimZone.dispatchEvent(
-      new PointerEvent('pointermove', {
-        pointerId: 11,
-        pointerType: 'touch',
-        clientX: ox + 45,
-        clientY: oy,
-        bubbles: true,
-      })
-    );
-  });
-  await page.waitForTimeout(120);
-  expect(Math.abs(await getAim())).toBeLessThan(0.12);
-
-  // Release right aim stick: aimAngle must hold ~0 (never snap to bottom-left)
-  await page.evaluate(() => {
-    const aimZone = document.querySelector('[data-testid="touch-aim-zone"]') as HTMLElement;
-    const r = aimZone.getBoundingClientRect();
-    aimZone.dispatchEvent(
-      new PointerEvent('pointerup', {
-        pointerId: 11,
-        pointerType: 'touch',
-        clientX: r.left + r.width * 0.5 + 45,
-        clientY: r.top + r.height * 0.5,
-        bubbles: true,
-      })
-    );
-  });
-  await page.waitForTimeout(120);
-  expect(Math.abs(await getAim())).toBeLessThan(0.12);
-
-  // Touch and drag left move stick toward bottom-left: aimAngle must STILL remain ~0
-  await page.evaluate(() => {
-    const moveZone = document.querySelector('[data-testid="touch-move-zone"]') as HTMLElement;
-    const r = moveZone.getBoundingClientRect();
-    const ox = r.left + r.width * 0.4;
-    const oy = r.top + r.height * 0.6;
-    moveZone.dispatchEvent(
-      new PointerEvent('pointerdown', {
-        pointerId: 12,
-        pointerType: 'touch',
-        clientX: ox,
-        clientY: oy,
-        bubbles: true,
-      })
-    );
-    moveZone.dispatchEvent(
-      new PointerEvent('pointermove', {
-        pointerId: 12,
-        pointerType: 'touch',
-        clientX: ox - 36,
-        clientY: oy + 36,
-        bubbles: true,
-      })
-    );
-  });
-  await page.waitForTimeout(150);
-  expect(Math.abs(await getAim())).toBeLessThan(0.12);
-
-  // Release left move stick: aimAngle still preserved
-  await page.evaluate(() => {
-    const moveZone = document.querySelector('[data-testid="touch-move-zone"]') as HTMLElement;
-    const r = moveZone.getBoundingClientRect();
-    moveZone.dispatchEvent(
-      new PointerEvent('pointerup', {
-        pointerId: 12,
-        pointerType: 'touch',
-        clientX: r.left + r.width * 0.4 - 36,
-        clientY: r.top + r.height * 0.6 + 36,
-        bubbles: true,
-      })
-    );
-  });
-  await page.waitForTimeout(120);
-  expect(Math.abs(await getAim())).toBeLessThan(0.12);
-
-  const northDoor = (await getSnap(page))!.barricades.find((b) => b.id === 'door_n')!;
-  await walkToward(page, northDoor.x + northDoor.w / 2, northDoor.y + 48, 20);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByTestId('btn-dismiss-rotate').click();
-  await expect(page.getByTestId('interact-prompt')).toContainText(/Barricade|Repair/);
-  await assertBottomHudSpacing(page, true);
-  await assertNoOverflow(page);
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
 });
 
 
@@ -451,6 +468,9 @@ async function assertPaintedFrame(page: Page, dpr: number, night = false): Promi
   const frame = await page.evaluate(async () => {
     const canvas = document.querySelector<HTMLCanvasElement>('#game-canvas')!;
     const ctx = canvas.getContext('2d')!;
+    const compact = canvas.clientHeight < 480 || canvas.clientWidth < 700;
+    const expectedWorldScale = window.devicePixelRatio * 0.83 *
+      (compact ? 1.2 : 1.6 * Math.max(0.9, Math.min(1.35, canvas.clientHeight / 720)));
     const samples = [[0.12, 0.12], [0.88, 0.12], [0.12, 0.88], [0.88, 0.88]];
     const samplePixels = () => samples.map(([x, y]) =>
       Array.from(ctx.getImageData(Math.floor(x * canvas.width), Math.floor(y * canvas.height), 1, 1).data)
@@ -485,7 +505,8 @@ async function assertPaintedFrame(page: Page, dpr: number, night = false): Promi
     };
     ctx.drawImage = (source: CanvasImageSource, ...args: number[]) => {
       if (source instanceof HTMLCanvasElement && source.width === 516 && source.height === 516) {
-        worldScale ||= ctx.getTransform().a > window.devicePixelRatio;
+        const scale = ctx.getTransform();
+        worldScale ||= Math.abs(scale.a - expectedWorldScale) < 1e-6 && Math.abs(scale.d - expectedWorldScale) < 1e-6;
       }
       const isLight = source instanceof HTMLCanvasElement && args.length === 4 &&
         args[0] === 0 && args[1] === 0 && args[2] === canvas.clientWidth && args[3] === canvas.clientHeight;
@@ -573,8 +594,7 @@ for (const dpr of [2, 3]) {
       expect(start.players[0].y - (await getSnap(page))!.players[0].y).toBeGreaterThan(100);
       await expect(page.getByTestId('interact-prompt')).toContainText('Barricade');
       await assertBottomHudSpacing(page, true);
-      await page.getByTestId('btn-ready').click();
-      await expect(page.getByTestId('phase-pill')).toContainText('WAVE 1/10');
+      await startWave(page, 1);
       // Let the transition deepen so the mask-opacity assertion exercises Night Siege.
       await page.waitForTimeout(1500);
       await assertPaintedFrame(page, dpr, true);
@@ -645,7 +665,7 @@ test('Wave 3 checkpoints restore all night twists with readable DPR 2 lighting',
       await page.reload();
       await page.getByTestId('btn-resume-solo').click();
       await expect(page.getByTestId('phase-pill')).toContainText('PREP W3');
-      await page.getByTestId('btn-ready').click();
+      await startWave(page, 3);
       await expect(page.getByTestId('night-twist')).toHaveText(label);
       await expect(page.getByTestId('night-banner')).toBeVisible();
       const match = (await getSnap(page))!;

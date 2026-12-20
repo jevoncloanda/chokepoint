@@ -1,5 +1,21 @@
 # CHOKEPOINT — Implementation Progress
 
+## Camera Feel, Icon-First HUD, and World-Anchored Prompts
+
+- The default camera uses 83% of the previous zoom across desktop, mobile landscape, and portrait. Camera lead eases toward the input target and stays within the map bounds. Right-stick lead scales with deflection up to 155 world units in portrait, 180 in compact landscape, and 205 on larger screens. Movement alone leads by up to 58–80 units, and mouse aim leads by up to 112.
+- The left stick eases facing toward movement past the deadzone. The right stick takes priority as soon as it is held and keeps its last aim even when centered. Releasing it preserves that heading until the left stick moves again. Releasing the left stick preserves the last facing.
+- Inline SVGs identify sound, visual effects, exit, reload, dash, the equipped utility, and each contextual action. Utility count and action cost appear next to their icons, and the reload arrow animates while reloading.
+- Interaction prompts follow the door, crate, bench, worklamp, dropped item, trap, or downed teammate through the same camera transform as the world. Placement clears the HUD, minimap, and touch controls. Mouse and keyboard get an E keycap. Touch gets the same icon as the action pad and supports holding the prompt to interact. Off-screen chevrons sit closer to the viewport edges.
+
+### Verification
+
+- `npm run typecheck` and all 34 tests in `npm test` passed.
+- `npm run build` produced 28 client files totaling 504,511 bytes (572 KiB on disk).
+- The engine and renderer audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- All 10 Playwright specs passed without screenshots. The suite checks stick priority and proportional pan, touch interaction and world anchoring, DPR 1–3 compositing, and HUD clearances at 1280×720, 844×390, and 390×844.
+
+---
+
 ## Abandoned Clinic, Fortification Depth, Horror PWA Icon & Post-Run Stats
 
 - **Third `5600 × 4800` Asymmetric Map (`clinic` / `CLINIC`):**

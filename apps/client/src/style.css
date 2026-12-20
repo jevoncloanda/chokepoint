@@ -679,9 +679,8 @@ input[type='password']:focus {
 
 .interact-prompt {
   position: absolute;
-  left: 50%;
-  bottom: calc(144px + var(--safe-b));
-  transform: translateX(-50%);
+  top: 0;
+  left: 0;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -689,6 +688,8 @@ input[type='password']:focus {
   border: 1px solid var(--tungsten);
   border-radius: 2px;
   padding: 6px 12px;
+  font-family: inherit;
+  text-align: left;
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.06em;
@@ -696,6 +697,28 @@ input[type='password']:focus {
   max-width: calc(100% - 24px - var(--safe-l) - var(--safe-r));
   width: max-content;
   z-index: 2;
+}
+
+.interact-prompt.is-touch {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.prompt-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--tungsten-bright);
+}
+
+.prompt-cost {
+  flex: 0 0 auto;
+  color: var(--tungsten-bright);
+  white-space: nowrap;
+}
+
+.prompt-text {
+  overflow-wrap: anywhere;
 }
 
 .interact-prompt.cant-afford {
@@ -1145,7 +1168,6 @@ button.slot-chip {
   }
 
   .interact-prompt {
-    bottom: calc(104px + var(--safe-b));
     padding: 9px 16px;
     font-size: 15px;
     gap: 10px;
@@ -1355,12 +1377,6 @@ button.slot-chip {
   }
 }
 
-@media (pointer: coarse) {
-  .interact-prompt {
-    bottom: calc(144px + var(--safe-b));
-  }
-}
-
 .map-best {
   display: inline-block;
   margin-left: 5px;
@@ -1422,4 +1438,74 @@ button.slot-chip {
   white-space: nowrap;
   pointer-events: none;
   z-index: 2;
+}
+
+
+.control-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+}
+
+.hud-btn.hud-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 5px;
+}
+
+.touch-chip {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+}
+
+.touch-pad .control-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.dash-pad .control-icon {
+  position: relative;
+}
+
+.use-pad {
+  flex-direction: column;
+  gap: 1px;
+}
+
+.use-pad.cant-afford {
+  color: #d2a5a2;
+}
+
+.touch-count,
+.touch-cost {
+  color: var(--tungsten-bright);
+  font-size: 9px;
+  line-height: 1;
+}
+
+.touch-count {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  background: #101210;
+  padding: 1px 2px;
+  border-radius: 2px;
+}
+
+.touch-chip.is-reloading .control-icon {
+  color: var(--tungsten-bright);
+  animation: reload-spin 0.9s linear infinite;
+}
+
+@keyframes reload-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .touch-chip.is-reloading .control-icon { animation: none; }
 }

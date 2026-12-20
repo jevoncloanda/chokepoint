@@ -4,7 +4,9 @@ export interface TouchInputState {
   moveX: number;
   moveY: number;
   aimActive: boolean;
-  hasManualAim: boolean;
+  aimStrength: number;
+  moveRevision: number;
+  moveRevisionAtAimRelease: number;
   aimAngle: number;
   autoFire: boolean;
   interact: boolean;
@@ -38,7 +40,9 @@ export class InputManager {
     moveX: 0,
     moveY: 0,
     aimActive: false,
-    hasManualAim: false,
+    aimStrength: 0,
+    moveRevision: 0,
+    moveRevisionAtAimRelease: -1,
     aimAngle: -Math.PI / 2,
     autoFire: false,
     interact: false,
@@ -94,6 +98,7 @@ export class InputManager {
         this.enterTouchMode();
         return;
       }
+      if (this.touch.aimActive || Math.hypot(this.touch.moveX, this.touch.moveY) > 0.2) return;
       this.lastInputMode = 'mouse';
       const rect = this.canvas.getBoundingClientRect();
       this.mouseScreenX = e.clientX - rect.left;
@@ -108,6 +113,7 @@ export class InputManager {
       }
       if (this.isUiControl(e.target)) return;
       this.onUserGesture();
+      if (this.touch.aimActive || Math.hypot(this.touch.moveX, this.touch.moveY) > 0.2) return;
       this.lastInputMode = 'mouse';
       const rect = this.canvas.getBoundingClientRect();
       this.mouseScreenX = e.clientX - rect.left;
@@ -152,7 +158,9 @@ export class InputManager {
     this.touch.moveX = 0;
     this.touch.moveY = 0;
     this.touch.aimActive = false;
-    this.touch.hasManualAim = false;
+    this.touch.aimStrength = 0;
+    this.touch.moveRevision = 0;
+    this.touch.moveRevisionAtAimRelease = -1;
     this.touch.autoFire = false;
     this.touch.interact = false;
     this.touch.dash = false;
@@ -161,6 +169,7 @@ export class InputManager {
     this.touch.useUtility = false;
     this.mouseDown = false;
     this.rightMouseDown = false;
+    this.hasMouseAim = false;
     this.lastAimAngle = -Math.PI / 2;
     this.touch.aimAngle = -Math.PI / 2;
   }
@@ -170,39 +179,60 @@ export class InputManager {
     this.pendingReadyToggle = true;
   }
 
+  isTouchMode(): boolean {
+    return this.lastInputMode === 'touch';
+  }
+
+  private followsMovement(): boolean {
+    return this.isTouchMode() && !this.touch.aimActive &&
+      this.touch.moveRevision !== this.touch.moveRevisionAtAimRelease &&
+      Math.hypot(this.touch.moveX, this.touch.moveY) > 0.2;
+  }
+
+  updateTouchAim(dtSec: number): void {
+    if (this.followsMovement()) {
+      const desired = Math.atan2(this.touch.moveY, this.touch.moveX);
+      const delta = desired - this.lastAimAngle;
+      const shortest = Math.atan2(Math.sin(delta), Math.cos(delta));
+      this.lastAimAngle += shortest * (1 - Math.exp(-15 * dtSec));
+      this.touch.aimAngle = this.lastAimAngle;
+    } else if (this.touch.aimActive || this.isTouchMode()) {
+      this.lastAimAngle = this.touch.aimAngle;
+    }
+  }
+
+  cameraLead(width: number, height: number): { x: number; y: number } {
+    if (this.touch.aimActive) {
+      const maxLead = width < 640 ? 155 : height < 600 ? 180 : 205;
+      const distance = maxLead * this.touch.aimStrength;
+      return { x: Math.cos(this.lastAimAngle) * distance, y: Math.sin(this.lastAimAngle) * distance };
+    }
+    if (this.followsMovement()) {
+      const distance = (height < 480 ? 58 : 80) * Math.hypot(this.touch.moveX, this.touch.moveY);
+      return { x: Math.cos(this.lastAimAngle) * distance, y: Math.sin(this.lastAimAngle) * distance };
+    }
+    if (!this.isTouchMode() && this.hasMouseAim) {
+      const x = this.mouseScreenX - width / 2;
+      const y = this.mouseScreenY - height / 2;
+      const scale = 112 / Math.max(1, Math.hypot(x, y), Math.min(width, height) * 0.48);
+      return { x: x * scale, y: y * scale };
+    }
+    return { x: 0, y: 0 };
+  }
+
   getCurrentAimAngle(
     playerWorldX: number,
     playerWorldY: number,
     screenToWorld: (sx: number, sy: number) => { x: number; y: number }
   ): number {
-    // 1. Active right-stick touch aim always wins
-    if (this.touch.aimActive) {
-      this.lastAimAngle = this.touch.aimAngle;
-      return this.lastAimAngle;
-    }
-
-    // 2. Touch mode: hold last manual right-stick direction indefinitely;
-    //    only gently follow left-stick movement if right stick has never been used yet.
-    if (this.lastInputMode === 'touch') {
-      if (this.touch.hasManualAim) {
-        this.lastAimAngle = this.touch.aimAngle;
-        return this.lastAimAngle;
-      }
-      const mv = Math.hypot(this.touch.moveX, this.touch.moveY);
-      if (mv > 0.2) {
-        this.lastAimAngle = Math.atan2(this.touch.moveY, this.touch.moveX);
-        this.touch.aimAngle = this.lastAimAngle;
-      }
-      return this.lastAimAngle;
-    }
-
-    // 3. Desktop mouse aim (strictly from real mouse pointer events)
-    if (this.hasMouseAim) {
+    // Project a real mouse pointer through the same camera transform used to draw the player.
+    if (!this.isTouchMode() && this.hasMouseAim && !this.touch.aimActive) {
       const world = screenToWorld(this.mouseScreenX, this.mouseScreenY);
       const dx = world.x - playerWorldX;
       const dy = world.y - playerWorldY;
       if (dx * dx + dy * dy > 4) {
         this.lastAimAngle = Math.atan2(dy, dx);
+        this.touch.aimAngle = this.lastAimAngle;
       }
     }
     return this.lastAimAngle;
@@ -282,9 +312,9 @@ export class InputManager {
   }
 
   private isUiControl(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
+    if (!(target instanceof Element)) return false;
     return Boolean(
-      target.closest('.lobby-screen, .hud-btn, .touch-pads, .gameover-overlay, .rotate-guard')
+      target.closest('.lobby-screen, .hud-btn, .touch-pads, .interact-prompt, .gameover-overlay, .rotate-guard')
     );
   }
 }
