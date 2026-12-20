@@ -56,6 +56,10 @@ function drawLeaf(
       ctx.fillRect(5, -3, length - 21, 6);
       ctx.fillStyle = '#8f643a';
       ctx.fillRect(5, -3, length - 21, 1);
+      ctx.fillStyle = '#1b1c15';
+      ctx.fillRect(13, -0.7, length - 34, 1.5);
+      ctx.fillStyle = '#a07951';
+      ctx.fillRect(13, 0.8, length - 34, 0.8);
       ctx.fillStyle = '#a29e8b';
       ctx.fillRect(9, -1, 2, 2);
       ctx.fillRect(length - 20, -1, 2, 2);

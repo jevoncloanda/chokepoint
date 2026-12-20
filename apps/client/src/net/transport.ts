@@ -1,6 +1,6 @@
 import { parseMapId, type GameMode, type MapId, type PlayerInput, type SimEvent, type Snapshot } from '@chokepoint/engine';
 
-export const COOP_APP_ID = 'chokepoint-coop-v05';
+export const COOP_APP_ID = 'chokepoint-coop-v06';
 
 export interface LobbyMember {
   id: string;
@@ -189,7 +189,7 @@ function fortChanged(snap: Snapshot, prev: Snapshot | null): boolean {
   if (snap.barricades.some((b, i) => {
     const old = prev.barricades[i];
     return b.id !== old.id || b.hp !== old.hp || b.maxHp !== old.maxHp || b.tier !== old.tier ||
-      b.interior !== old.interior || b.wasDamaged !== old.wasDamaged || b.doorOpen !== old.doorOpen;
+      b.interior !== old.interior || b.wasDamaged !== old.wasDamaged || b.doorOpen !== old.doorOpen || b.leafHp !== old.leafHp;
   })) return true;
   if (snap.traps.some((t, i) => {
     const old = prev.traps[i];

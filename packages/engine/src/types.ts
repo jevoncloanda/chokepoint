@@ -258,7 +258,7 @@ export interface DoorwayBarricadeState {
   interior?: true;
   doubleDoor?: true;
   wasDamaged?: true;
-  /** Unbarricaded door leaf state: true = swung open, false = shut closed. */
+  /** Physical leaf position, independent of reinforcement. */
   doorOpen?: boolean;
   /** Light leaf HP when shut without a barricade (enemies can bash it open). */
   leafHp?: number;
@@ -317,7 +317,6 @@ export interface InteriorDoorState {
   hp: number;
   maxHp: number;
   swingDir: 1 | -1;
-  manualCloseTimer?: number;
 }
 
 export interface SupplyStationState {
@@ -594,7 +593,7 @@ export interface CheckpointData {
     salvage: number;
     kills: number;
   }>;
-  barricades: Array<{ id: string; hp: number; tier?: BarricadeTier; wasDamaged?: true; doorOpen?: boolean }>;
+  barricades: Array<{ id: string; hp: number; tier?: BarricadeTier; wasDamaged?: true; doorOpen?: boolean; leafHp?: number }>;
   windows?: Array<{ id: string; glassIntact: boolean; tier: WindowBarricadeTier; hp: number }>;
   traps: Array<{ id: string; built: boolean; hp: number; sprung?: true; ownerId?: string }>;
   worklamps?: Array<{ id: string; built: boolean; hp: number }>;

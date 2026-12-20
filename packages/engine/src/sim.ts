@@ -20,7 +20,7 @@ import { computeBotInputs } from './bot.js';
 import { createDeployableSlots, updateDeployableTriggers } from './deployables.js';
 import {
   applyWorkbenchBarricadeBonus,
-  autoKickInteriorDoors,
+  doorwayOccupied,
   getBarricadeMaxHp,
   processPlayerInteract,
   updateBarbedWire,
@@ -271,7 +271,7 @@ function updateProjectiles(
     const nextY = proj.y + proj.vy * dt;
     proj.ttl -= dt;
 
-    const wallHit = raycastWalls(proj.x, proj.y, nextX, nextY, map);
+    const wallHit = raycastWalls(proj.x, proj.y, nextX, nextY, map, state);
     if (wallHit.hit || proj.ttl <= 0) {
       const hitX = wallHit.hit ? wallHit.x : nextX;
       const hitY = wallHit.hit ? wallHit.y : nextY;
@@ -363,15 +363,16 @@ function transitionToNextPrep(
   spawnContainersForPrep(state, map);
   setSquadBots(state, state.botCount, map);
   for (const door of state.interiorDoors) {
-    door.status = 'closed';
+    const b = state.barricades.find((item) => item.interior && item.id === door.id);
+    const open = b && b.hp > 0 ? b.doorOpen !== false : doorwayOccupied(state, door);
+    door.status = open ? 'open' : 'closed';
     door.hp = door.maxHp;
     door.swingDir = 1;
-    door.manualCloseTimer = undefined;
+    if (b) b.doorOpen = open;
   }
   for (const b of state.barricades) {
     if (b.hp <= 0) {
       b.leafHp = INTERIOR_DOOR_MAX_HP;
-      if (b.interior) b.doorOpen = false;
     }
   }
 
@@ -435,13 +436,6 @@ export function stepSimulation(
   const resolvedMap = map ?? getMapById(state.mapId);
   const rng = createRng(state.rngState);
   state.tick += 1;
-
-  for (const door of state.interiorDoors) {
-    if ((door.manualCloseTimer ?? 0) > 0) {
-      door.manualCloseTimer = Math.max(0, door.manualCloseTimer! - DT);
-      if (door.manualCloseTimer <= 0) door.manualCloseTimer = undefined;
-    }
-  }
 
   const botInputs = state.botCount > 0 ? computeBotInputs(state, resolvedMap, true) : {};
   // 1. Update each player
@@ -536,14 +530,14 @@ export function stepSimulation(
     const startY = p.y;
     const maxSpeed = playerMoveSpeed(p.status, getActiveWeaponSlot(p).weaponId, p.stimTimer);
     if (
-      applyPlayerLocomotion(p, mx, my, justDash, p.aimAngle, p.status, maxSpeed, resolvedMap, state.barricades)
+      applyPlayerLocomotion(p, mx, my, justDash, p.aimAngle, p.status, maxSpeed, resolvedMap,
+        state.barricades, state.interiorDoors)
     ) {
       events.push({ type: 'dash', playerId: p.id, x: startX, y: startY });
     }
-    autoKickInteriorDoors(state, p, events);
-
     processAutoPickups(state, p, events);
-    processPlayerInteract(state, p, interact, justInteract, resolvedMap, DT, rng, events, botInput?.targetId);
+    const targetId = raw && 'targetId' in raw && typeof raw.targetId === 'string' ? raw.targetId : undefined;
+    processPlayerInteract(state, p, interact, justInteract, resolvedMap, DT, rng, events, targetId);
     if (p.isBot && p.status === 'alive' && state.phase === 'prep' && p.salvage >= BARRICADE_COST * 3) {
       const ally = state.playerOrder.map((id) => state.players[id]).find((player) => !player.isBot &&
         player.status === 'alive' && player.salvage < BARRICADE_COST && distSq(p.x, p.y, player.x, player.y) < 96 ** 2);
@@ -702,6 +696,7 @@ export function serializeCheckpoint(state: GameState): string {
       tier: b.tier,
       wasDamaged: b.wasDamaged,
       doorOpen: b.doorOpen,
+      leafHp: b.leafHp,
     })),
     windows: state.windows.map((w) => ({
       id: w.id,
@@ -801,6 +796,7 @@ export function restoreCheckpoint(
       b.wasDamaged = sb.wasDamaged === true ? true : undefined;
       if (typeof sb.doorOpen === 'boolean') b.doorOpen = sb.doorOpen;
       else b.doorOpen = b.hp === 0 && !b.interior;
+      if (typeof sb.leafHp === 'number' && Number.isFinite(sb.leafHp)) b.leafHp = clamp(sb.leafHp, 0, INTERIOR_DOOR_MAX_HP);
     }
   }
   for (const swin of data.windows ?? []) {
@@ -834,6 +830,11 @@ export function restoreCheckpoint(
       door.status = VALID_DOOR_STATUSES.includes(sd.status) ? sd.status : 'closed';
       door.hp = clamp(sd.hp, 0, door.maxHp);
     }
+  }
+  for (const door of state.interiorDoors) {
+    const b = state.barricades.find((item) => item.interior && item.id === door.id);
+    if (b && b.hp > 0) door.status = b.doorOpen === false ? 'closed' : 'open';
+    else if (b) b.doorOpen = door.status !== 'closed';
   }
 
   return state;

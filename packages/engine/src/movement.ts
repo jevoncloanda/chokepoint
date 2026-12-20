@@ -9,6 +9,7 @@ import {
   PLAYER_RADIUS,
   PLAYER_SPEED,
   type DoorwayBarricadeState,
+  type InteriorDoorState,
   type MapDef,
   type PlayerStatus,
   type WeaponId,
@@ -56,7 +57,8 @@ export function moveCircleWithSlide(
   radius: number,
   map: MapDef,
   barricades: readonly DoorwayBarricadeState[],
-  blockedByBarricades: boolean
+  blockedBySandbags: boolean,
+  interiorDoors?: readonly InteriorDoorState[],
 ): void {
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
   const dist = Math.max(Math.abs(dx), Math.abs(dy));
@@ -68,11 +70,11 @@ export function moveCircleWithSlide(
     const startY = pos.y;
     if (sx !== 0) {
       pos.x += sx;
-      resolveEntityCollisions(pos, radius, map, barricades, blockedByBarricades);
+      resolveEntityCollisions(pos, radius, map, barricades, blockedBySandbags, interiorDoors);
     }
     if (sy !== 0) {
       pos.y += sy;
-      resolveEntityCollisions(pos, radius, map, barricades, blockedByBarricades);
+      resolveEntityCollisions(pos, radius, map, barricades, blockedBySandbags, interiorDoors);
     }
     if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
       pos.x = startX;
@@ -96,7 +98,8 @@ export function applyPlayerLocomotion(
   status: PlayerStatus,
   maxSpeed: number,
   map: MapDef,
-  barricades: readonly DoorwayBarricadeState[]
+  barricades: readonly DoorwayBarricadeState[],
+  interiorDoors?: readonly InteriorDoorState[],
 ): boolean {
   let dashStarted = false;
   const mag = Math.hypot(mx, my);
@@ -139,7 +142,7 @@ export function applyPlayerLocomotion(
   }
 
   const pos = { x: body.x, y: body.y };
-  moveCircleWithSlide(pos, body.vx * DT, body.vy * DT, PLAYER_RADIUS, map, barricades, false);
+  moveCircleWithSlide(pos, body.vx * DT, body.vy * DT, PLAYER_RADIUS, map, barricades, false, interiorDoors);
   // Kill velocity into walls so releasing a key against a wall doesn't "stick" then lurch.
   const movedX = pos.x - body.x;
   const movedY = pos.y - body.y;

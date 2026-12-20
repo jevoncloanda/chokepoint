@@ -1,6 +1,6 @@
-import { getActiveWeaponSlot, WEAPONS, woodBarricadeHitT } from './combat.js';
-import { findBestInteractPrompt } from './fortify.js';
-import { circleIntersectsRect, dist, getMapById, isInsideCompound, raycastWalls } from './map.js';
+import { getActiveWeaponSlot, squadObstructionHitT, WEAPONS } from './combat.js';
+import { doorwayOccupied, findBestInteractPrompt } from './fortify.js';
+import { circleIntersectsRect, dist, getMapById, isInsideCompound, isInteriorDoorClosed, raycastWalls, rayRectT } from './map.js';
 import { navigationWaypoint } from './navigation.js';
 import {
   BARRICADE_COST,
@@ -9,10 +9,12 @@ import {
   PLAYER_RADIUS,
   PREP_DURATION_SEC,
   createNeutralInput,
+  DT,
   GameState,
   MapDef,
   PlayerInput,
   PlayerState,
+  Rect,
 } from './types.js';
 
 function moveToward(player: PlayerState, goalX: number, goalY: number, map: MapDef): { x: number; y: number } {
@@ -39,9 +41,64 @@ function actOnTarget(
   const prompt = findBestInteractPrompt(state, player, map, target.id);
   if (prompt) {
     input.interact = prompt.affordable !== false && (prompt.kind === 'container' || prompt.kind === 'revive' ||
-      prompt.kind === 'barricade' || prompt.kind === 'window' || !player.prevInteract);
+      player.interactTargetId === target.id || !player.prevInteract);
   } else {
     approach(input, player, target, map);
+  }
+}
+
+/** Insert a tap and release into the route before crossing the leaf. */
+function manageRouteDoor(input: BotInput, p: PlayerState, state: GameState, map: MapDef, claimed: Set<string>): void {
+  if (p.status !== 'alive' || input.interact || Math.hypot(input.moveX, input.moveY) < 0.1) return;
+  const tx = p.x + input.moveX * 75;
+  const ty = p.y + input.moveY * 75;
+  let door: (Rect & { id: string }) | undefined;
+  let first = 1;
+  for (const exterior of state.barricades) {
+    if (exterior.interior || exterior.doorOpen !== false) continue;
+    const t = rayRectT(p.x, p.y, tx, ty, exterior);
+    if (t !== null && t < first) {
+      first = t;
+      door = exterior;
+    }
+  }
+  for (const interior of state.interiorDoors) {
+    if (!isInteriorDoorClosed(interior, state.barricades)) continue;
+    const t = rayRectT(p.x, p.y, tx, ty, interior);
+    if (t !== null && t < first) {
+      first = t;
+      door = interior;
+    }
+  }
+  if (door && !claimed.has(door.id)) {
+    claimed.add(door.id);
+    input.targetId = door.id;
+    input.interact = !p.prevInteract;
+    input.moveX = 0;
+    input.moveY = 0;
+    input.dash = false;
+    return;
+  }
+  if (!p.isBot || state.phase !== 'wave' || !isInsideCompound(p.x, p.y, map)) return;
+
+  for (const exit of state.barricades) {
+    if (exit.interior || exit.doorOpen === false || claimed.has(exit.id)) continue;
+    const horizontal = exit.orientation === 'h';
+    const cross = horizontal ? p.x : p.y;
+    const start = horizontal ? exit.x : exit.y;
+    const span = horizontal ? exit.w : exit.h;
+    if (cross < start || cross > start + span) continue;
+    const depth = horizontal ? p.y - exit.y - exit.h / 2 : p.x - exit.x - exit.w / 2;
+    const velocity = horizontal ? p.vy : p.vx;
+    const intent = horizontal ? input.moveY : input.moveX;
+    const threshold = (horizontal ? exit.h : exit.w) / 2 + PLAYER_RADIUS + 4;
+    // Close as the bot clears the threshold heading into the compound.
+    if (Math.abs(depth) < threshold || Math.abs(depth - velocity * DT) >= threshold ||
+        depth * intent < 0 || doorwayOccupied(state, exit)) continue;
+    claimed.add(exit.id);
+    input.targetId = exit.id;
+    input.interact = !p.prevInteract;
+    return;
   }
 }
 
@@ -281,6 +338,7 @@ export function computeBotInputs(
           const d = dist(p.x, p.y, cx, cy);
           if (d < 78) {
             input.interact = true;
+            input.targetId = openDoor.id;
           } else {
             const mv = moveToward(p, cx, cy, map);
             input.moveX = mv.x;
@@ -356,7 +414,7 @@ export function computeBotInputs(
     for (const e of state.enemies) {
       const d = dist(p.x, p.y, e.x, e.y);
       const los = !raycastWalls(p.x, p.y, e.x, e.y, map).hit &&
-        woodBarricadeHitT(state, map, p.x, p.y, e.x, e.y) === 1;
+        squadObstructionHitT(state, p.x, p.y, e.x, e.y) === 1;
       const score = d + (los ? 0 : 450);
       if (score < bestScore) {
         bestScore = score;
@@ -370,7 +428,7 @@ export function computeBotInputs(
       const d = dist(p.x, p.y, bestEnemy.x, bestEnemy.y);
       input.aimAngle = Math.atan2(bestEnemy.y - p.y, bestEnemy.x - p.x);
       const hasLos = !raycastWalls(p.x, p.y, bestEnemy.x, bestEnemy.y, map).hit &&
-        woodBarricadeHitT(state, map, p.x, p.y, bestEnemy.x, bestEnemy.y) === 1;
+        squadObstructionHitT(state, p.x, p.y, bestEnemy.x, bestEnemy.y) === 1;
 
       if (hasLos && d <= activeDef.range * 0.96) {
         input.fire = true;
@@ -410,5 +468,8 @@ export function computeBotInputs(
     result[pid] = input;
   }
 
+  for (const id of state.playerOrder) {
+    if (result[id]) manageRouteDoor(result[id], state.players[id], state, map, claimed);
+  }
   return result;
 }

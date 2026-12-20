@@ -1,4 +1,4 @@
-import { distSq, raycastWalls, rayCircleT, rayRectT } from './map.js';
+import { closedDoorHitT, distSq, raycastWalls, rayCircleT, rayRectT } from './map.js';
 import { Rng } from './rng.js';
 import {
   GameState,
@@ -321,16 +321,10 @@ export function isFrontalShieldHit(
   return dot > 0.45;
 }
 
-export function woodBarricadeHitT(
-  state: GameState, map: MapDef, x: number, y: number, endX: number, endY: number,
+export function squadObstructionHitT(
+  state: GameState, x: number, y: number, endX: number, endY: number,
 ): number {
-  if (map.training) return 1;
-  let first = 1;
-  for (const door of state.barricades) {
-    if (door.tier !== 1 || door.hp <= 0) continue;
-    const t = rayRectT(x, y, endX, endY, door);
-    if (t !== null && t < first) first = t;
-  }
+  let first = closedDoorHitT(state, x, y, endX, endY, true);
   for (const win of state.windows) {
     // Tier 1 wood planks block shots; unboarded windows and Tier 2 Steel Bars allow bullets through!
     if (win.tier !== 1 || win.hp <= 0) continue;
@@ -377,8 +371,8 @@ export function fireWeapon(
     const wallHit = raycastWalls(startX, startY, maxEndX, maxEndY, map);
     let endX = wallHit.x;
     let endY = wallHit.y;
-    // Planks block a shot, while steel/spiked doors, unboarded windows, and Steel-Barred windows pass bullets.
-    const first = woodBarricadeHitT(state, map, player.x, player.y, endX, endY);
+    // Solid unreinforced leaves and wooden window boards stop squad shots.
+    const first = squadObstructionHitT(state, player.x, player.y, endX, endY);
     if (first < 1) {
       endX = player.x + (endX - player.x) * first;
       endY = player.y + (endY - player.y) * first;

@@ -30,6 +30,7 @@ import {
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
   PlayerState,
+  Rect,
   REVIVE_DURATION_SEC,
   SimEvent,
   WeaponId,
@@ -130,42 +131,16 @@ function distToRect(px: number, py: number, rx: number, ry: number, rw: number, 
   return Math.hypot(px - cx, py - cy);
 }
 
-/**
- * Players and AI squadmates smoothly auto-kick closed interior wooden doors open as they approach,
- * so they never snag on interior dividers (unless the player just manually tapped to shut it).
- */
-export function autoKickInteriorDoors(
-  state: GameState,
-  player: PlayerState,
-  events: SimEvent[],
-): void {
-  if (player.status !== 'alive') return;
-  for (const door of state.interiorDoors) {
-    if (door.status !== 'closed') continue;
-    const d = distToRect(player.x, player.y, door.x, door.y, door.w, door.h);
-    // Respect a brief manual-shut grace unless the player physically walks right into the leaf.
-    if ((door.manualCloseTimer ?? 0) > 0 && d > PLAYER_RADIUS + 4) continue;
-    if (d <= PLAYER_RADIUS + 26) {
-      door.status = 'open';
-      door.manualCloseTimer = undefined;
-      const bar = state.barricades.find((b) => b.interior && b.id === door.id);
-      if (bar && bar.hp <= 0) bar.doorOpen = true;
-      const cx = door.x + door.w * 0.5;
-      const cy = door.y + door.h * 0.5;
-      door.swingDir = door.orientation === 'h'
-        ? (player.y < cy ? 1 : -1)
-        : (player.x < cx ? 1 : -1);
-      events.push({ type: 'door_kicked', doorId: door.id, x: cx, y: cy });
-    }
-  }
+function isBarricadeDoorOpen(b: DoorwayBarricadeState): boolean {
+  return b.doorOpen !== false;
 }
 
-function isBarricadeDoorOpen(state: GameState, b: DoorwayBarricadeState): boolean {
-  if (b.interior) {
-    const interior = state.interiorDoors.find((d) => d.id === b.id);
-    if (interior) return interior.status === 'open';
+export function doorwayOccupied(state: GameState, door: Rect): boolean {
+  for (const id of state.playerOrder) {
+    const p = state.players[id];
+    if (p.status !== 'dead' && circleIntersectsRect(p.x, p.y, PLAYER_RADIUS, door)) return true;
   }
-  return b.doorOpen !== false;
+  return state.enemies.some((e) => circleIntersectsRect(e.x, e.y, e.radius, door));
 }
 
 /**
@@ -271,51 +246,30 @@ export function findBestInteractPrompt(
   let bestBarricadePrompt: InteractPrompt | null = null;
   for (const b of state.barricades) {
     if (targetId && targetId !== b.id) continue;
+    const d = distToRect(player.x, player.y, b.x, b.y, b.w, b.h);
+    if (d >= bestBarricadeDist) continue;
+    bestBarricadeDist = d;
     const upgradeTier = b.hp < b.maxHp ? undefined
       : b.tier === 1 && state.workbenchTier >= 2 ? 2
       : b.tier === 2 && state.workbenchTier >= 3 ? 3 : undefined;
-    if (b.hp >= b.maxHp && !upgradeTier) continue;
-    const d = distToRect(player.x, player.y, b.x, b.y, b.w, b.h);
-    if (d < bestBarricadeDist) {
-      bestBarricadeDist = d;
-      const isActiveHold = player.interactTargetKind === 'barricade' && player.interactTargetId === b.id;
-      if (upgradeTier) {
-        const cost = upgradeTier === 2 ? STEEL_BARRICADE_COST : SPIKED_BARRICADE_COST;
-        const action = upgradeTier === 2 ? 'Hold: Steel Plating' : 'Hold: Spiked Bulkhead';
-        bestBarricadePrompt = {
-          kind: 'barricade',
-          targetId: b.id,
-          label: `${action} (${cost})`,
-          cost,
-          affordable: player.salvage >= cost,
-          upgradeTier,
-          progress: isActiveHold ? player.interactProgress : undefined,
-        };
-      } else if (b.hp > 0) {
-        bestBarricadePrompt = {
-          kind: 'barricade',
-          targetId: b.id,
-          label: `Hold: Repair Barricade (${BARRICADE_COST})`,
-          cost: BARRICADE_COST,
-          affordable: player.salvage >= BARRICADE_COST,
-          progress: isActiveHold ? player.interactProgress : undefined,
-        };
-      } else {
-        const openNow = isBarricadeDoorOpen(state, b);
-        const toggleVerb = openNow ? 'Close' : 'Open';
-        const buildVerb = b.interior ? 'Reinforce' : 'Barricade';
-        bestBarricadePrompt = {
-          kind: 'barricade',
-          targetId: b.id,
-          label: `${toggleVerb} · Hold: ${buildVerb} (${BARRICADE_COST})`,
-          touchLabel: `Tap: ${toggleVerb} · Hold: ${buildVerb} (${BARRICADE_COST})`,
-          cost: BARRICADE_COST,
-          affordable: player.salvage >= BARRICADE_COST,
-          dualTapHold: true,
-          progress: isActiveHold ? player.interactProgress : undefined,
-        };
-      }
-    }
+    const cost = upgradeTier === 2 ? STEEL_BARRICADE_COST : upgradeTier === 3 ? SPIKED_BARRICADE_COST
+      : b.hp < b.maxHp ? BARRICADE_COST : undefined;
+    const action = upgradeTier === 2 ? 'Steel Plating' : upgradeTier === 3 ? 'Spiked Bulkhead'
+      : b.hp > 0 ? 'Repair Barricade' : b.interior ? 'Reinforce' : 'Barricade';
+    const toggle = isBarricadeDoorOpen(b) ? 'Close' : 'Open';
+    const hint = cost === undefined ? toggle + ' Door' : `${toggle} · Hold: ${action} (${cost})`;
+    bestBarricadePrompt = {
+      kind: 'barricade',
+      targetId: b.id,
+      label: hint,
+      touchLabel: `Tap: ${hint}`,
+      cost,
+      affordable: cost === undefined || player.salvage >= cost,
+      upgradeTier,
+      dualTapHold: true,
+      progress: cost !== undefined && player.interactTargetKind === 'barricade' && player.interactTargetId === b.id
+        ? player.interactProgress : undefined,
+    };
   }
 
   // 4b. Exterior compound windows: Hold to Board (Wood T1) -> Steel Bars (T2) / Repair
@@ -552,43 +506,36 @@ export function findBestInteractPrompt(
   return null;
 }
 
-function toggleUnbarricadedDoor(
-  state: GameState,
-  player: PlayerState,
-  b: DoorwayBarricadeState,
-  map: MapDef,
-  events: SimEvent[],
+function setDoorPosition(
+  state: GameState, player: PlayerState, b: DoorwayBarricadeState, open: boolean,
 ): void {
-  const cx = b.x + b.w * 0.5;
-  const cy = b.y + b.h * 0.5;
-  const nextOpen = !isBarricadeDoorOpen(state, b);
-  b.doorOpen = nextOpen;
-  if (!nextOpen) b.leafHp = INTERIOR_DOOR_MAX_HP;
-
-  if (b.interior) {
-    const interior = state.interiorDoors.find((d) => d.id === b.id);
-    if (interior) {
-      interior.status = nextOpen ? 'open' : 'closed';
-      interior.hp = interior.maxHp;
-      if (nextOpen) {
-        interior.manualCloseTimer = undefined;
-        interior.swingDir = interior.orientation === 'h'
-          ? (player.y < cy ? 1 : -1)
-          : (player.x < cx ? 1 : -1);
-      } else {
-        interior.manualCloseTimer = 1.4;
-      }
-    }
+  b.doorOpen = open;
+  if (!open && b.leafHp === 0) b.leafHp = INTERIOR_DOOR_MAX_HP;
+  if (!b.interior) return;
+  const door = state.interiorDoors.find((d) => d.id === b.id);
+  if (!door) return;
+  door.status = open ? 'open' : 'closed';
+  if (door.hp <= 0) door.hp = door.maxHp;
+  if (open) {
+    door.swingDir = door.orientation === 'h'
+      ? (player.y < door.y + door.h / 2 ? 1 : -1)
+      : (player.x < door.x + door.w / 2 ? 1 : -1);
   }
+}
 
-  const material: 'wood' | 'steel' = b.interior || map.id === 'safehouse' ? 'wood' : 'steel';
+function toggleBarricadeDoor(
+  state: GameState, player: PlayerState, b: DoorwayBarricadeState, map: MapDef, events: SimEvent[],
+): void {
+  const open = !isBarricadeDoorOpen(b);
+  if (!open && doorwayOccupied(state, b)) return;
+  setDoorPosition(state, player, b, open);
   events.push({
     type: 'door_toggled',
     doorId: b.id,
-    open: nextOpen,
-    x: cx,
-    y: cy,
-    material,
+    open,
+    x: b.x + b.w / 2,
+    y: b.y + b.h / 2,
+    material: b.interior || map.id === 'safehouse' ? 'wood' : 'steel',
   });
 }
 
@@ -605,18 +552,19 @@ export function processPlayerInteract(
 ): void {
   if (player.status !== 'alive' || !holdingInteract ||
       (targetId && player.interactTargetId && targetId !== player.interactTargetId)) {
-    // Release of a short tap (< 0.42s) on an unbarricaded doorway toggles it open/closed for FREE!
+    // Releasing a tap swings the leaf without changing the reinforcement.
     if (
       player.status === 'alive' &&
       !holdingInteract &&
       player.interactTargetKind === 'barricade' &&
       player.interactTargetId &&
+      (!targetId || targetId === player.interactTargetId) &&
       player.interactProgress > 0 &&
       player.interactProgress < 1
     ) {
       const b = state.barricades.find((it) => it.id === player.interactTargetId);
-      if (b && b.hp === 0 && distToRect(player.x, player.y, b.x, b.y, b.w, b.h) <= INTERACT_RADIUS + 26) {
-        toggleUnbarricadedDoor(state, player, b, map, events);
+      if (b && distToRect(player.x, player.y, b.x, b.y, b.w, b.h) <= INTERACT_RADIUS + 18) {
+        toggleBarricadeDoor(state, player, b, map, events);
       }
     }
     // Release any active container/revive progress held by this player
@@ -656,107 +604,36 @@ export function processPlayerInteract(
     player.interactTargetKind = null;
   }
 
-  // Hold interactions on Barricades:
-  // - Unbarricaded (hp === 0): short tap (<0.42s) toggles free open/close on release; holding >=0.42s builds Wood barricade.
-  // - Damaged (0 < hp < maxHp): hold 0.42s to repair.
-  // - Full HP + higher tier unlocked: hold 0.6s to upgrade to Steel / Spiked Bulkhead.
   if (prompt.kind === 'barricade') {
     const b = state.barricades.find((door) => door.id === prompt.targetId);
-    if (!b) return;
+    if (!b || (!justPressedInteract && player.interactTargetId !== b.id)) return;
 
+    const duration = prompt.upgradeTier ? BARRICADE_UPGRADE_SEC : BARRICADE_BUILD_HOLD_SEC;
+    player.interactTargetId = b.id;
+    player.interactTargetKind = 'barricade';
+    player.interactProgress = Math.min(1, player.interactProgress + dt / duration);
+    if (player.interactProgress + 1e-9 < 1 || prompt.cost === undefined || !prompt.affordable) return;
+    if (isBarricadeDoorOpen(b) && doorwayOccupied(state, b)) return;
+
+    player.salvage -= prompt.cost;
+    setDoorPosition(state, player, b, false);
     if (prompt.upgradeTier) {
-      if (!prompt.affordable) {
-        player.interactProgress = 0;
-        player.interactTargetId = null;
-        player.interactTargetKind = null;
-        return;
-      }
-      if (!justPressedInteract && player.interactTargetId !== prompt.targetId) return;
-      if (player.interactTargetId !== prompt.targetId) player.interactProgress = 0;
-      player.interactTargetId = prompt.targetId;
-      player.interactTargetKind = 'barricade';
-      player.interactProgress += dt / BARRICADE_UPGRADE_SEC;
-      if (player.interactProgress + 1e-9 < 1) return;
-      player.salvage -= prompt.cost!;
       b.tier = prompt.upgradeTier;
-      b.doorOpen = false;
       b.maxHp = getBarricadeMaxHp(state.workbenchTier, b.tier);
       b.hp = b.maxHp;
-      events.push({ type: 'barricade_built', barricadeId: b.id, tier: b.tier, x: b.x + b.w / 2, y: b.y + b.h / 2, hp: b.hp });
-      player.interactProgress = 0;
-      player.interactTargetId = null;
-      player.interactTargetKind = null;
-      return;
-    }
-
-    if (b.hp === 0) {
-      // Allow starting the press even with 0 salvage so a quick tap still opens/closes the door for free.
-      if (!justPressedInteract && player.interactTargetId !== prompt.targetId) return;
-      if (player.interactTargetId !== prompt.targetId) player.interactProgress = 0;
-      player.interactTargetId = prompt.targetId;
-      player.interactTargetKind = 'barricade';
-      player.interactProgress += dt / BARRICADE_BUILD_HOLD_SEC;
-      if (!prompt.affordable) {
-        // Cap progress below 1 so releasing triggers a free toggle instead of building.
-        player.interactProgress = Math.min(0.85, player.interactProgress);
-        return;
-      }
-      if (player.interactProgress + 1e-9 < 1) return;
-      player.salvage -= BARRICADE_COST;
-      b.doorOpen = false;
-      b.hp = !map.training ? b.maxHp : Math.min(b.maxHp, Math.round(b.maxHp * 0.5));
-      if (b.hp > b.maxHp - 15) b.hp = b.maxHp;
-      if (b.interior) {
-        const interior = state.interiorDoors.find((d) => d.id === b.id);
-        if (interior) {
-          interior.status = 'closed';
-          interior.hp = interior.maxHp;
-        }
-      }
-      state.barricadesBuilt += 1;
-      events.push({
-        type: 'barricade_built',
-        barricadeId: b.id,
-        tier: b.tier,
-        x: b.x + b.w * 0.5,
-        y: b.y + b.h * 0.5,
-        hp: b.hp,
-      });
-      player.interactProgress = 0;
-      player.interactTargetId = null;
-      player.interactTargetKind = null;
-      return;
-    }
-
-    // Repair an existing damaged barricade (hold 0.42s; continuous hold smoothly finishes multi-chunk repairs)
-    if (b.hp < b.maxHp) {
-      if (!prompt.affordable) {
-        player.interactProgress = 0;
-        player.interactTargetId = null;
-        player.interactTargetKind = null;
-        return;
-      }
-      if (player.interactTargetId !== prompt.targetId) player.interactProgress = 0;
-      player.interactTargetId = prompt.targetId;
-      player.interactTargetKind = 'barricade';
-      player.interactProgress += dt / BARRICADE_BUILD_HOLD_SEC;
-      if (player.interactProgress + 1e-9 < 1) return;
-      player.salvage -= BARRICADE_COST;
-      b.hp = Math.min(b.maxHp, b.hp + Math.round(b.maxHp * 0.5));
+    } else {
+      b.hp = b.hp === 0 && !map.training ? b.maxHp : Math.min(b.maxHp, b.hp + Math.round(b.maxHp * 0.5));
       if (b.hp > b.maxHp - 15) b.hp = b.maxHp;
       state.barricadesBuilt += 1;
-      events.push({
-        type: 'barricade_built',
-        barricadeId: b.id,
-        tier: b.tier,
-        x: b.x + b.w * 0.5,
-        y: b.y + b.h * 0.5,
-        hp: b.hp,
-      });
-      player.interactProgress = 0;
+    }
+    events.push({
+      type: 'barricade_built', barricadeId: b.id, tier: b.tier,
+      x: b.x + b.w / 2, y: b.y + b.h / 2, hp: b.hp,
+    });
+    player.interactProgress = 0;
+    if (b.hp >= b.maxHp) {
       player.interactTargetId = null;
       player.interactTargetKind = null;
-      return;
     }
     return;
   }
@@ -895,8 +772,13 @@ export function processPlayerInteract(
     const door = state.interiorDoors.find((it) => it.id === prompt.targetId);
     if (door && door.status !== 'broken') {
       const nextOpen = door.status !== 'open';
+      if (!nextOpen && doorwayOccupied(state, door)) return;
       door.status = nextOpen ? 'open' : 'closed';
-      door.manualCloseTimer = nextOpen ? undefined : 1.4;
+      if (nextOpen) {
+        door.swingDir = door.orientation === 'h'
+          ? (player.y < door.y + door.h / 2 ? 1 : -1)
+          : (player.x < door.x + door.w / 2 ? 1 : -1);
+      }
       events.push({
         type: 'door_toggled',
         doorId: door.id,
