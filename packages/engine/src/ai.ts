@@ -1,4 +1,5 @@
 import { applyDamageToPlayer, killEnemyAtIndex } from './combat.js';
+import { bashBarricade } from './fortify.js';
 import {
   circleIntersectsRect,
   clamp,
@@ -24,6 +25,7 @@ import {
   PlayerState,
   Rect,
   SimEvent,
+  TrapSlotState,
 } from './types.js';
 
 export interface EnemyArchetypeConfig {
@@ -227,7 +229,7 @@ export function spawnSpecificEnemy(
     : 1 + (state.wave - 1) * 0.12;
 
   const pos = { x: spawn.x, y: spawn.y };
-  resolveEntityCollisions(pos, cfg.radius, map, state.barricades, true);
+  resolveEntityCollisions(pos, cfg.radius, map, state.barricades, true, state.interiorDoors, state.traps);
 
   const maxHp = Math.round(cfg.hp * waveHpScale);
   const enemy: EnemyState = {
@@ -308,6 +310,12 @@ function distToBarricade(px: number, py: number, b: Rect): number {
   return Math.hypot(px - cx, py - cy);
 }
 
+function bashSandbag(trap: TrapSlotState, damage: number, events: SimEvent[]): void {
+  trap.hp = Math.max(0, trap.hp - damage);
+  if (trap.hp === 0) trap.built = false;
+  events.push({ type: 'sandbag_hit', x: trap.x, y: trap.y, broken: !trap.built });
+}
+
 export function updateEnemies(
   state: GameState,
   map: MapDef,
@@ -325,6 +333,13 @@ export function updateEnemies(
     if (e.slowTimer > 0) e.slowTimer = Math.max(0, e.slowTimer - dt);
     if (e.chargeCooldown && e.chargeCooldown > 0) {
       e.chargeCooldown = Math.max(0, e.chargeCooldown - dt);
+    }
+    if ((e.rootTimer ?? 0) > 0) {
+      e.rootTimer = Math.max(0, e.rootTimer! - dt);
+      if (e.rootTimer < 1e-8) e.rootTimer = undefined;
+      e.vx = 0;
+      e.vy = 0;
+      continue;
     }
 
     const target = findNearestTargetPlayer(state, e.x, e.y);
@@ -362,17 +377,21 @@ export function updateEnemies(
 
         const nextPos = { x: e.x + e.vx * dt, y: e.y + e.vy * dt };
 
-        // Smash straight through any barricade, closed interior door, or worklamp in the charge lane
+        // A charge can break wood but stops at fortifications that survive the hit.
         for (const b of state.barricades) {
           if (b.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, b)) {
-            b.hp = 0;
-            events.push({
-              type: 'barricade_broken',
-              barricadeId: b.id,
-              x: b.x + b.w * 0.5,
-              y: b.y + b.h * 0.5,
-            });
+            bashBarricade(state, b, e, cfg.barricadeDamage, events);
+            if (b.hp > 0) e.chargeTimer = 0;
+            break;
           }
+        }
+        if (e.hp <= 0) continue;
+        for (const trap of state.traps) {
+          if (trap.kind !== 'sandbag' || !trap.built || !trap.bounds ||
+              !circleIntersectsRect(nextPos.x, nextPos.y, e.radius, trap.bounds)) continue;
+          bashSandbag(trap, cfg.barricadeDamage, events);
+          if (trap.built) e.chargeTimer = 0;
+          break;
         }
         for (const d of state.interiorDoors) {
           if (d.status === 'closed' && d.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, d)) {
@@ -396,7 +415,7 @@ export function updateEnemies(
 
         // Resolve walls & cover (barricades & interior doors already smashed)
         const wallCheck = raycastWalls(e.x, e.y, nextPos.x, nextPos.y, map);
-        resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true, state.interiorDoors);
+        resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true, state.interiorDoors, state.traps);
         e.x = nextPos.x;
         e.y = nextPos.y;
         if (wallCheck.hit) {
@@ -443,6 +462,10 @@ export function updateEnemies(
       b.hp > 0 && distToBarricade(e.x, e.y, b) <= e.radius + 26 &&
       rayRectT(e.x, e.y, goal.x, goal.y, b) !== null
     );
+    const blockingSandbag = !blockingBarricade && state.traps.find((trap) =>
+      trap.kind === 'sandbag' && trap.built && trap.bounds &&
+      distToBarricade(e.x, e.y, trap.bounds) <= e.radius + 22 &&
+      rayRectT(e.x, e.y, goal.x, goal.y, trap.bounds) !== null);
     const blockingDoor = !blockingBarricade
       ? state.interiorDoors.find((d) =>
           d.status === 'closed' && d.hp > 0 && distToBarricade(e.x, e.y, d) <= e.radius + 26 &&
@@ -472,22 +495,18 @@ export function updateEnemies(
       e.vy = 0;
       if (e.attackCooldown <= 0) {
         e.attackCooldown = cfg.attackIntervalSec;
-        blockingBarricade.hp = Math.max(0, blockingBarricade.hp - cfg.barricadeDamage);
-        events.push({
-          type: 'barricade_damaged',
-          barricadeId: blockingBarricade.id,
-          x: bx,
-          y: by,
-          hp: blockingBarricade.hp,
-        });
-        if (blockingBarricade.hp <= 0) {
-          events.push({
-            type: 'barricade_broken',
-            barricadeId: blockingBarricade.id,
-            x: bx,
-            y: by,
-          });
-        }
+        bashBarricade(state, blockingBarricade, e, cfg.barricadeDamage, events);
+      }
+      continue;
+    }
+
+    if (blockingSandbag) {
+      e.angle = Math.atan2(blockingSandbag.y - e.y, blockingSandbag.x - e.x);
+      e.vx = 0;
+      e.vy = 0;
+      if (e.attackCooldown <= 0) {
+        e.attackCooldown = cfg.attackIntervalSec;
+        bashSandbag(blockingSandbag, cfg.barricadeDamage, events);
       }
       continue;
     }
@@ -738,7 +757,7 @@ export function updateEnemies(
     }
 
     const nextPos = { x: e.x + e.vx * dt, y: e.y + e.vy * dt };
-    resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true, state.interiorDoors);
+    resolveEntityCollisions(nextPos, e.radius, map, state.barricades, true, state.interiorDoors, state.traps);
     e.x = nextPos.x;
     e.y = nextPos.y;
   }

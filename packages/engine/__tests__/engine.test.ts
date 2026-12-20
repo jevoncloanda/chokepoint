@@ -5,6 +5,12 @@ import {
   BARRICADE_COST,
   BARRICADE_MAX_HP,
   BARRICADE_T3_HP_MUL,
+  BARRICADE_UPGRADE_SEC,
+  BEAR_TRAP_DAMAGE,
+  BEAR_TRAP_REARM_COST,
+  BEAR_TRAP_ROOT_SEC,
+  BULKHEAD_THORNS_DAMAGE,
+  DT,
   BENCH_FRAG_COST,
   BENCH_STIM_COST,
   BENCH_T2_WEAPON_COST,
@@ -15,6 +21,7 @@ import {
   distanceFromCompound,
   ENEMY_SPAWN_PLAYER_CLEARANCE,
   findBestInteractPrompt,
+  fireWeapon,
   createGameState,
   createRng,
   createSnapshot,
@@ -35,6 +42,8 @@ import {
   raycastWalls,
   spawnSpecificEnemy,
   restoreCheckpoint,
+  STEEL_BARRICADE_COST,
+  SPIKED_BARRICADE_COST,
   rollNightTwist,
   serializeCheckpoint,
   STANDARD_MAX_WAVE,
@@ -45,6 +54,7 @@ import {
   WORKLAMP_COST,
   WORKLAMP_MAX_COUNT,
   WORKLAMP_REPAIR_COST,
+  WOOD_BREAKER_MULTIPLIER,
   type GameState,
   type MapDef,
   type MapId,
@@ -73,14 +83,19 @@ function assertStateHealthy(state: GameState): void {
     expect(Number.isFinite(p.aimAngle)).toBe(true);
     if (p.status !== 'dead') assertActor(p, PLAYER_RADIUS);
   }
-  for (const e of state.enemies) assertActor(e, e.radius);
+  for (const e of state.enemies) {
+    assertActor(e, e.radius);
+    const cover = state.traps.find((trap) => trap.kind === 'sandbag' && trap.built && trap.bounds &&
+      circleIntersectsRect(e.x, e.y, e.radius - 1, trap.bounds));
+    expect(cover, `${e.id} overlaps a sandbag on tick ${state.tick}`).toBeUndefined();
+  }
 }
 
 function overlapsRect(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
-function assertMapInvariants(map: MapDef): void {
+function assertMapInvariants(map: MapDef, extraTargets: Array<{ x: number; y: number }> = []): void {
   const solids = [...map.walls, ...map.lowCover];
 
   for (const door of map.doorways) {
@@ -159,6 +174,7 @@ function assertMapInvariants(map: MapDef): void {
 
   const targets = [
     ...map.playerSpawns, ...map.enemySpawns, ...map.containerSpawns, ...map.supplyStations,
+    ...extraTargets,
     ...map.worklampSlots,
     ...map.doorways.map((d) => ({ x: d.x + d.w / 2, y: d.y + d.h / 2 })),
   ];
@@ -319,9 +335,10 @@ describe('CHOKEPOINT pure co-op engine', () => {
   it('takes a solo trainee from movement and salvage to a deterministic six-enemy clear', () => {
     const map = MAPS.tutorial;
     const training = map.training!;
-    const run = () => {
+    const run = (requestedPlayers: number) => {
       const state = createGameState({ mapId: map.id, seed: 892, botCount: 3, mode: 'marathon',
-        players: [{ id: 'p', name: 'Trainee' }, { id: 'extra', name: 'Extra' }] });
+        players: [{ id: 'p', name: 'Trainee' }, ...Array.from({ length: requestedPlayers - 1 },
+          (_, i) => ({ id: `extra_${i}`, name: 'Extra' }))] });
       const p = state.players.p;
       const events: SimEvent[] = [];
       expect(state.playerOrder).toEqual(['p']);
@@ -387,7 +404,9 @@ describe('CHOKEPOINT pure co-op engine', () => {
       expect(state.totalKills).toBe(6);
       return { snapshot: createSnapshot(state), events };
     };
-    expect(run()).toEqual(run());
+    const solo = run(1);
+    expect(run(4)).toEqual(solo);
+    expect(run(6)).toEqual(solo);
   });
 
   it('is 100% deterministic for identical seed and inputs', () => {
@@ -792,6 +811,196 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(northDoor.hp).toBe(0);
   });
 
+  it('holds to plate and spike a healthy doorway, repairs first, and shoots through steel tiers', () => {
+    const state = createGameState({ seed: 31, players: [{ id: 'p', name: 'Builder' }] });
+    const p = state.players.p;
+    const map = MAPS.safehouse;
+    const door = state.barricades.find((b) => b.id === 'door_n')!;
+    Object.assign(p, { x: door.x + door.w / 2, y: door.y + door.h + 64, salvage: 150 });
+    const hold = (seconds: number) => {
+      stepSimulation(state, {});
+      for (let i = 0; i < Math.ceil(seconds / DT); i++) {
+        stepSimulation(state, { p: { ...createNeutralInput(state.tick + 1), interact: true } });
+      }
+    };
+    hold(DT);
+    expect([door.tier, door.hp, p.salvage]).toEqual([1, 120, 150 - BARRICADE_COST]);
+    expect(findBestInteractPrompt(state, p, map, door.id)).toBeNull();
+    expect(door.tier).toBe(1);
+    state.workbenchTier = 2;
+    door.hp -= 12;
+    expect(findBestInteractPrompt(state, p, map)?.label).toContain('Repair');
+    hold(1);
+    expect([door.tier, door.hp]).toEqual([1, 120]);
+    hold(BARRICADE_UPGRADE_SEC - 2 * DT);
+    expect(door.tier).toBe(1);
+    hold(BARRICADE_UPGRADE_SEC + DT);
+    expect([door.tier, door.hp, p.salvage]).toEqual([2, 240, 150 - 2 * BARRICADE_COST - STEEL_BARRICADE_COST]);
+    expect(findBestInteractPrompt(state, p, map, door.id)).toBeNull();
+    state.workbenchTier = 3;
+    expect(findBestInteractPrompt(state, p, map)).toMatchObject({ upgradeTier: 3, cost: SPIKED_BARRICADE_COST });
+    hold(BARRICADE_UPGRADE_SEC + DT);
+    expect([door.tier, door.hp, p.salvage]).toEqual([3, 450,
+      150 - 2 * BARRICADE_COST - STEEL_BARRICADE_COST - SPIKED_BARRICADE_COST]);
+
+    for (const tier of [1, 2, 3] as const) {
+      door.tier = tier;
+      const enemy = spawnSpecificEnemy(state, 'brute', map, createRng(3), { x: p.x, y: door.y - 30 })!;
+      p.aimAngle = -Math.PI / 2;
+      p.fireCooldown = 0;
+      const before = enemy.hp;
+      fireWeapon(state, p, map, createRng(2), []);
+      expect(before - enemy.hp).toBe(tier === 1 ? 0 : WEAPONS.glock17.damage);
+      state.enemies.length = 0;
+    }
+  });
+
+  it('stops attackers at the doorway, rewards wood-breakers, and returns spiked thorns', () => {
+    for (const kind of ['brute', 'breacher'] as const) {
+      for (const tier of [1, 2, 3] as const) {
+        const state = createGameState({ seed: 12, players: [{ id: 'p', name: 'Guard' }] });
+        state.phase = 'wave';
+        const door = state.barricades.find((b) => b.id === 'door_n')!;
+        Object.assign(door, { tier, hp: 120 * tier, maxHp: 120 * tier });
+        const x = door.x + door.w / 2;
+        Object.assign(state.players.p, { x, y: door.y + door.h + 60 });
+        const enemy = spawnSpecificEnemy(state, kind, MAPS.safehouse, createRng(1), {
+          x, y: door.y - ENEMY_CONFIGS[kind].radius - 3,
+        })!;
+        enemy.attackCooldown = 0;
+        enemy.chargeCooldown = 4;
+        const hp = enemy.hp;
+        const events = stepSimulation(state, {});
+        expect(events).toContainEqual(expect.objectContaining({ type: 'barricade_damaged', tier }));
+        expect(door.hp).toBe(Math.max(0, 120 * tier -
+          ENEMY_CONFIGS[kind].barricadeDamage * (tier === 1 ? WOOD_BREAKER_MULTIPLIER : 1)));
+        expect(enemy.hp).toBe(hp - (tier === 3 ? BULKHEAD_THORNS_DAMAGE : 0));
+        expect(circleIntersectsRect(enemy.x, enemy.y, enemy.radius - 1, door)).toBe(false);
+      }
+    }
+  });
+
+  it('keeps fortified rooms reachable with every sandbag installed and exposes each build spot', () => {
+    for (const map of [MAPS.safehouse, MAPS.precinct, MAPS.clinic]) {
+      const state = createGameState({ mapId: map.id, players: [{ id: 'p', name: 'Builder' }] });
+      const sites = state.traps.filter((slot) => slot.bounds);
+      expect(state.barricades.some((door) => door.interior), map.id).toBe(true);
+      expect(sites.filter((slot) => slot.kind === 'bear_trap'), map.id).toHaveLength(6);
+      const sandbags = sites.filter((slot) => slot.kind === 'sandbag');
+      expect(sandbags, map.id).toHaveLength(4);
+      expect(sites.filter((slot) => slot.kind === 'tripwire'), map.id).toHaveLength(3);
+      const p = state.players.p;
+      p.salvage = 100;
+      for (const site of sites) {
+        Object.assign(p, { x: site.x, y: site.y });
+        expect(findBestInteractPrompt(state, p, map), `${map.id} ${site.id}`).toMatchObject({
+          targetId: site.id, affordable: site.kind !== 'tripwire',
+        });
+      }
+      assertMapInvariants({
+        ...map, lowCover: [...map.lowCover, ...sandbags.map((slot) => ({ ...slot.bounds!, kind: 'crate' as const }))],
+      }, sites.filter((slot) => slot.kind !== 'sandbag'));
+    }
+  });
+
+  it('springs and re-arms bear traps, lets bullets skim sandbags, and detonates mines with knockback', () => {
+    const state = createGameState({ seed: 42, players: [{ id: 'p', name: 'Builder' }] });
+    const map = MAPS.safehouse;
+    const p = state.players.p;
+    const [bear, sandbag, mine] = (['bear_trap', 'sandbag', 'tripwire'] as const)
+      .map((kind) => state.traps.find((trap) => trap.kind === kind)!);
+    const press = () => {
+      stepSimulation(state, {});
+      return stepSimulation(state, { p: { ...createNeutralInput(state.tick + 1), interact: true } });
+    };
+    p.salvage = 150;
+    Object.assign(p, { x: bear.x, y: bear.y });
+    press();
+    expect([bear.built, p.salvage]).toEqual([true, 135]);
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 1;
+    state.spawnTimer = 120;
+    const rooted = spawnSpecificEnemy(state, 'breacher', map, createRng(2), { x: bear.x, y: bear.y })!;
+    rooted.chargeTimer = 0.5;
+    rooted.chargeDirX = 1;
+    rooted.chargeDirY = 0;
+    const events = stepSimulation(state, {});
+    expect(events).toContainEqual(expect.objectContaining({ type: 'trap_sprung', trapId: bear.id }));
+    expect([bear.sprung, rooted.rootTimer, rooted.hp, rooted.chargeTimer])
+      .toEqual([true, BEAR_TRAP_ROOT_SEC, rooted.maxHp - BEAR_TRAP_DAMAGE, 0]);
+    const locked = { x: rooted.x, y: rooted.y };
+    for (let i = 0; i < BEAR_TRAP_ROOT_SEC / DT; i++) stepSimulation(state, {});
+    expect(rooted).toMatchObject(locked);
+    expect(rooted.rootTimer).toBeUndefined();
+    state.enemies.length = 0;
+    press();
+    expect([bear.sprung, p.salvage]).toEqual([undefined, 135 - BEAR_TRAP_REARM_COST]);
+
+    Object.assign(p, { x: sandbag.x, y: sandbag.y });
+    press();
+    expect([sandbag.built, sandbag.hp, p.salvage]).toEqual([true, 180, 135 - BEAR_TRAP_REARM_COST - 20]);
+    Object.assign(p, { x: sandbag.x, y: sandbag.y + 80, aimAngle: -Math.PI / 2 });
+    const br = spawnSpecificEnemy(state, 'brute', map, createRng(1), { x: sandbag.x, y: sandbag.y - 72 })!;
+    fireWeapon(state, p, map, createRng(3), []);
+    expect(br.hp).toBe(br.maxHp - WEAPONS.glock17.damage);
+    for (let i = 0; i < 32 && sandbag.hp === 180; i++) {
+      stepSimulation(state, {});
+      expect(circleIntersectsRect(br.x, br.y, br.radius - 1, sandbag.bounds!)).toBe(false);
+      assertStateHealthy(state);
+    }
+    expect(sandbag.hp).toBeLessThan(180);
+    state.enemies.length = 0;
+
+    Object.assign(p, { x: mine.x, y: mine.y });
+    const before = p.salvage;
+    press();
+    expect([mine.built, p.salvage]).toEqual([false, before]);
+    state.workbenchTier = 2;
+    press();
+    expect([mine.built, p.salvage]).toEqual([true, before - 30]);
+    const vertical = mine.bounds!.h > mine.bounds!.w;
+    const victim = spawnSpecificEnemy(state, 'brute', map, createRng(2),
+      { x: mine.x + (vertical ? 15 : 0), y: mine.y + (vertical ? 0 : 15) })!;
+    const nearby = spawnSpecificEnemy(state, 'brute', map, createRng(3), { x: mine.x + 47, y: mine.y + 47 })!;
+    const blast = stepSimulation(state, {});
+    expect(blast).toContainEqual(expect.objectContaining({ type: 'explosion', x: mine.x, y: mine.y }));
+    expect(mine.built).toBe(false);
+    expect(victim.hp).toBeLessThan(victim.maxHp);
+    expect(nearby.hp).toBeLessThan(nearby.maxHp);
+    expect(Math.hypot(nearby.x - mine.x, nearby.y - mine.y)).toBeGreaterThan(80);
+    assertStateHealthy(state);
+  });
+
+  it('lets squadmates upgrade damaged-traffic doors and re-arm traps, and restores all fortifications', () => {
+    const map = MAPS.safehouse;
+    const state = createGameState({ seed: 5, botCount: 1, players: [{ id: 'p', name: 'Lead' }] });
+    const bot = state.players['bot:voss'];
+    const door = state.barricades.find((item) => item.id === 'door_n')!;
+    Object.assign(door, { hp: door.maxHp, wasDamaged: true });
+    Object.assign(bot, { x: door.x + door.w / 2, y: door.y + door.h + 45, salvage: 70 });
+    state.workbenchTier = 2;
+    for (let i = 0; i < 24 && door.tier === 1; i++) stepSimulation(state, {});
+    expect([door.tier, door.hp, bot.salvage]).toEqual([2, 240, 70 - STEEL_BARRICADE_COST]);
+    const bear = state.traps.find((t) => t.kind === 'bear_trap')!;
+    Object.assign(bear, { built: true, hp: 1, sprung: true, ownerId: 'p' });
+    Object.assign(bot, { x: bear.x, y: bear.y });
+    for (let i = 0; i < 5 && bear.sprung; i++) stepSimulation(state, {});
+    expect([bear.sprung, bot.salvage]).toEqual([undefined, 70 - STEEL_BARRICADE_COST - BEAR_TRAP_REARM_COST]);
+
+    const inner = state.barricades.find((item) => item.interior)!;
+    state.workbenchTier = 3;
+    Object.assign(inner, { tier: 3, hp: 284, maxHp: 450 });
+    Object.assign(door, { hp: 200, maxHp: 300 });
+    bear.sprung = true;
+    const sandbag = state.traps.find((t) => t.kind === 'sandbag')!;
+    const tripwire = state.traps.find((t) => t.kind === 'tripwire')!;
+    Object.assign(sandbag, { built: true, hp: 133, ownerId: 'p' });
+    Object.assign(tripwire, { built: true, hp: 1, ownerId: 'p' });
+    const restored = restoreCheckpoint(serializeCheckpoint(state), map);
+    for (const fort of [door, inner]) expect(restored.barricades.find((item) => item.id === fort.id)).toEqual(fort);
+    for (const trap of [bear, sandbag, tripwire]) expect(restored.traps.find((item) => item.id === trap.id)).toEqual(trap);
+  });
+
   it('handles downed state, sidearm shooting while downed, and 3.0s teammate revive to 40% HP', () => {
     const state = createGameState({
       seed: 123,
@@ -1039,6 +1248,12 @@ describe('CHOKEPOINT pure co-op engine', () => {
         }));
         const run = (checkCollisions: boolean) => {
           const state = createGameState({ seed: 2026 + count * 17, mapId, players });
+          state.workbenchTier = 3;
+          const front = state.barricades.find((door) => door.id === 'door_n')!;
+          Object.assign(front, { tier: 2, hp: 300, maxHp: 300 });
+          for (const slot of state.traps) {
+            if (slot.bounds) Object.assign(slot, { built: true, hp: slot.maxHp });
+          }
           const maxTicks = count === 1 ? 2400 : 2800;
           for (let t = 0; t < maxTicks; t++) {
             const events = stepSimulation(state, computeBotInputs(state));
@@ -1256,7 +1471,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     tapInteract('p1');
     tapInteract('p1');
     expect(doorN.hp).toBe(BARRICADE_MAX_HP);
-    expect(state.barricadesBuilt).toBe(2);
+    expect(state.barricadesBuilt).toBe(1);
 
     // Upgrade Workbench Tier 2 -> Tier 3 (110 Salvage)
     p1.x = bench.x;
@@ -1300,7 +1515,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(restored.mapId).toBe('clinic');
     expect(restored.workbenchTier).toBe(3);
     expect(restored.workbenchProgress).toBe(0);
-    expect(restored.barricadesBuilt).toBe(2);
+    expect(restored.barricadesBuilt).toBe(1);
     expect(restored.barricades.find((b) => b.id === 'door_n')?.maxHp).toBe(
       Math.round(BARRICADE_MAX_HP * BARRICADE_T3_HP_MUL)
     );

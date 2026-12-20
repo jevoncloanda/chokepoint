@@ -1,5 +1,30 @@
 # CHOKEPOINT — Implementation Progress
 
+## Tiered Barricades, Deployables, and Squad Reinforcement
+
+| Fortification | Salvage | Workbench | Durability and effect |
+|---|---:|---:|---|
+| Wooden planks | 15 | T1 | 120 HP, or 150 with the T3 bench bonus. Brutes, Breachers, and bosses deal 1.5× bash damage to wood. |
+| Steel plating | +25 | T2 | 240 HP, or 300 with the T3 bench bonus. Player and squadmate shots pass through the firing ports. |
+| Spiked bulkhead | +40 | T3 | 450 HP with the bench bonus. Firing ports stay open and each bash returns 18 damage to the attacker. |
+| Bear trap | 15 | T1 | Six build spots per survival compound. The first contact deals 42 damage and roots the target for 2.5 seconds. Re-arm for 5 Salvage. |
+| Sandbag cover | 20 | T1 | Four build spots per survival compound. The 180 HP cover blocks enemy movement and can be bashed. Squadmates can cross it and fire over it. |
+| Tripwire mine | 30 | T2 | Three build spots per survival compound. Crossing the wire triggers a flash, frag damage, and knockback for nearby survivors. |
+
+Holding the existing interaction upgrades a healthy barricade. Damaged barricades offer repair first. Eligible interior double doors use the same tiers and keep their original hinges and leaf lengths. Wood and steel have distinct impact sounds and debris. The new deployables use marked build spots, world prompts, and matching action-pad icons. Training Yard keeps its solo progression and original fortification rules.
+
+During Prep, AI squadmates keep a Salvage reserve and prioritize steel plating on high-traffic or previously damaged doors. They also re-arm nearby bear traps when the area is clear. Checkpoints retain tiers, interior reinforcements, damage, and deployable state. The v04 co-op protocol sends fortification data when `fortTick` changes.
+
+### Verification
+
+- `npm run typecheck` and all 41 engine tests passed. Survival maps cleared deterministic 1-, 4-, and 6-bot runs with deployables built. Geometry checks covered all four maps, and the Training Yard stayed solo when given larger rosters.
+- `npm run build` produced 28 client files totaling 522,857 bytes (588 KiB on disk).
+- The audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- All 12 Playwright specs passed without screenshots. The new touch flow deployed a tripwire and upgraded a door through steel and spiked tiers at landscape and portrait sizes.
+- A wire-format probe verified movement-only frames omit fortifications and tier and trap changes advance `fortTick`. A 301-frame headless Chromium sample at 844×390 DPR 2 during Wave 5 measured 2.3 ms at the 95th percentile for the render callback.
+
+---
+
 ## Proportional Doors, Concertina Wire, Centered Loadout, and Training Yard
 
 - Openings wider than 140 world units draw two mirrored leaves. Each leaf stays exactly half the opening span and pivots from its jamb while it opens or closes. Narrow openings use one full-span leaf. The new 9-unit profiles show hinge pins, handle bars, weathered trim, and damage. Refined drain grates, benches, loot cases, counters, gurneys, and drums use smaller details and silhouettes.

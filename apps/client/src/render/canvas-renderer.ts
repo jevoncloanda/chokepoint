@@ -17,7 +17,7 @@ import {
 } from '@chokepoint/engine';
 import { ActorPainter, SQUAD_COLORS } from './actors';
 import { DecalPool } from './decals';
-import { drawConcertinaWire, drawHingedDoor } from './fortification-art';
+import { drawConcertinaWire, drawDeployable, drawHingedDoor } from './fortification-art';
 import type { SnapshotInterpolator } from './interp';
 import { CHUNK_BLEED, CHUNK_SIZE, MapChunkCache } from './map-chunks';
 import { drawNightWeather } from './night-weather';
@@ -356,21 +356,25 @@ export class CutawayRenderer {
           maxAge: 1.0,
         });
       } else if (ev.type === 'barricade_built') {
-        this.spawnParticles(ev.x, ev.y, 'wood', 6, -Math.PI / 2);
+        this.spawnParticles(ev.x, ev.y, ev.tier > 1 ? 'metal' : 'wood', 6, -Math.PI / 2);
         this.texts.push({
           x: ev.x,
           y: ev.y - 14,
-          text: 'FORTIFIED',
+          text: ev.tier === 3 ? 'SPIKED BULKHEAD' : ev.tier === 2 ? 'STEEL PLATING' : 'FORTIFIED',
           color: '#fbbf24',
           age: 0,
           maxAge: 0.75,
         });
       } else if (ev.type === 'barricade_damaged') {
-        this.spawnParticles(ev.x, ev.y, 'wood', 5, 0);
+        this.spawnParticles(ev.x, ev.y, ev.tier > 1 ? 'metal' : 'wood', 5, 0);
         this.lampFlickerTimer = Math.max(this.lampFlickerTimer, 0.75);
       } else if (ev.type === 'barricade_broken') {
-        this.spawnParticles(ev.x, ev.y, 'wood', 12, 0);
+        this.spawnParticles(ev.x, ev.y, ev.tier > 1 ? 'metal' : 'wood', 12, 0);
         this.lampFlickerTimer = Math.max(this.lampFlickerTimer, 1.4);
+      } else if (ev.type === 'trap_sprung') {
+        this.spawnParticles(ev.x, ev.y, 'metal', 9, -Math.PI / 2);
+      } else if (ev.type === 'sandbag_hit') {
+        this.spawnParticles(ev.x, ev.y, 'wall', ev.broken ? 10 : 4, 0);
       } else if (ev.type === 'worklamp_placed') {
         this.spawnParticles(ev.x, ev.y, 'metal', 6, -Math.PI / 2);
         this.texts.push({
@@ -634,7 +638,7 @@ export class CutawayRenderer {
     if (snap) {
       this.trackAcidSplats(snap);
       this.decals.draw(ctx, left, top, right, bottom);
-      this.drawTraps(ctx, snap);
+      this.drawTraps(ctx, snap, halfW, halfH);
       this.drawWorklamps(ctx, snap);
       this.drawDoors(ctx, snap, dtSec);
       this.drawWorkbenchOverlay(ctx, snap);
@@ -730,8 +734,13 @@ export class CutawayRenderer {
     }
   }
 
-  private drawTraps(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
+  private drawTraps(ctx: CanvasRenderingContext2D, snap: Snapshot, halfW: number, halfH: number): void {
     for (const tr of snap.traps) {
+      if (Math.abs(tr.x - this.camX) > halfW + 90 || Math.abs(tr.y - this.camY) > halfH + 90) continue;
+      if (tr.kind !== 'wire' && tr.kind !== 'barrel') {
+        if (tr.built || Math.hypot(tr.x - this.camX, tr.y - this.camY) < 185) drawDeployable(ctx, tr);
+        continue;
+      }
       if (!tr.built) {
         ctx.save();
         ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
@@ -777,14 +786,24 @@ export class CutawayRenderer {
     const swing = Math.PI * 0.48;
     const easing = 1 - Math.exp(-15 * dtSec);
     for (const door of snap.barricades) {
+      if (door.interior && door.hp <= 0) continue;
       const direction = door.orientation === 'h'
         ? Math.sign(door.y - (bounds.y + bounds.h / 2))
         : Math.sign(bounds.x + bounds.w / 2 - door.x);
       const target = door.hp > 0 ? 0 : (direction || 1) * swing;
       const angle = this.easeDoor(door.id, target, easing);
-      drawHingedDoor(ctx, door, angle, outerMaterial, door.hp > 0 ? 1 - door.hp / door.maxHp : 0, door.hp > 0);
+      drawHingedDoor(ctx, door, angle, door.interior ? 'wood' : outerMaterial,
+        door.hp > 0 ? 1 - door.hp / door.maxHp : 0, door.hp > 0, false, door.tier);
     }
     for (const door of snap.interiorDoors) {
+      let reinforced = false;
+      for (const barricade of snap.barricades) {
+        if (barricade.interior && barricade.id === door.id && barricade.hp > 0) {
+          reinforced = true;
+          break;
+        }
+      }
+      if (reinforced) continue;
       const direction = door.orientation === 'h' ? door.swingDir : -door.swingDir;
       const angle = this.easeDoor(door.id, door.status === 'open' ? direction * swing : 0, easing);
       drawHingedDoor(ctx, door, angle, 'wood', 1 - door.hp / door.maxHp, false, door.status === 'broken');

@@ -20,6 +20,11 @@ const paths = {
   sparkOff: '<path d="m12 2 2.5 7.5L22 12l-4.5 1.5M14 17l-2 5-2.5-7.5L2 12l5-2M3 3l18 18"/>',
   exit: '<path d="M10 21H4V3h9v4m0 10v4h-3m0-9h11m-4-4 4 4-4 4"/>',
   door: '<path d="M3 21h18M5 21V4h14v17M8 21V3l8 2v16m-3-9h1"/>',
+  steel: '<path d="M4 4h16v16H4zM8 11h8v2H8zM7 7h.1M17 7h.1M7 17h.1M17 17h.1"/>',
+  spiked: '<path d="M4 9h16v11H4zM4 9l3-5 3 5 3-5 3 5 3-5 1 5M6 18l12-7m-12 0 12 7"/>',
+  bearTrap: '<path d="M3 7c2-5 16-5 18 0M3 17c2 5 16 5 18 0M3 7l3 4 3-4 3 4 3-4 3 4 3-4M3 17l3-4 3 4 3-4 3 4 3-4 3 4"/>',
+  sandbag: '<path d="M3 15h8v5H3zM13 15h8v5h-8zM6 9h12v4H6zM8 4h8v3H8z"/>',
+  tripwire: '<path d="M4 5v14m16-14v14M4 11h5l3 3 3-3h5m-9 6h2"/>',
 } as const;
 
 export type IconName = keyof typeof paths;
@@ -29,6 +34,10 @@ export function icon(name: IconName): string {
 }
 
 export function actionIcon(prompt: InteractPrompt | null, weaponDrop = false): IconName {
+  if (prompt?.upgradeTier) return prompt.upgradeTier === 2 ? 'steel' : 'spiked';
+  if (prompt?.deployable === 'bear_trap') return 'bearTrap';
+  if (prompt?.deployable === 'sandbag') return 'sandbag';
+  if (prompt?.deployable === 'tripwire') return 'tripwire';
   switch (prompt?.kind) {
     case 'barricade':
     case 'trap': return 'hammer';

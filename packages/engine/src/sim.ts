@@ -17,9 +17,11 @@ import {
   usePlayerUtility,
 } from './combat.js';
 import { computeBotInputs } from './bot.js';
+import { createDeployableSlots, updateDeployableTriggers } from './deployables.js';
 import {
   applyWorkbenchBarricadeBonus,
   autoKickInteriorDoors,
+  getBarricadeMaxHp,
   processPlayerInteract,
   updateBarbedWire,
 } from './fortify.js';
@@ -163,7 +165,7 @@ export function createGameState(options: CreateGameOptions): GameState {
     enemies: [],
     projectiles: [],
     barricades: createInitialBarricades(map),
-    traps: createInitialTraps(map),
+    traps: [...createInitialTraps(map), ...createDeployableSlots(map)],
     worklamps: createInitialWorklamps(map),
     interiorDoors: createInitialInteriorDoors(map),
     workbenchTier: 1,
@@ -577,6 +579,7 @@ export function stepSimulation(
     }
 
     updateEnemies(state, resolvedMap, DT, events);
+    updateDeployableTriggers(state, resolvedMap, events);
 
     let aliveCount = 0;
     let downedCount = 0;
@@ -668,8 +671,8 @@ export function serializeCheckpoint(state: GameState): string {
         salvage: p.salvage,
         kills: p.kills,
       })),
-    barricades: state.barricades.map((b) => ({ id: b.id, hp: b.hp })),
-    traps: state.traps.map((t) => ({ id: t.id, built: t.built, hp: t.hp })),
+    barricades: state.barricades.map((b) => ({ id: b.id, hp: b.hp, tier: b.tier, wasDamaged: b.wasDamaged })),
+    traps: state.traps.map((t) => ({ id: t.id, built: t.built, hp: t.hp, sprung: t.sprung, ownerId: t.ownerId })),
     worklamps: state.worklamps.map((w) => ({ id: w.id, built: w.built, hp: w.hp })),
     interiorDoors: state.interiorDoors.map((d) => ({ id: d.id, status: d.status, hp: d.hp })),
   };
@@ -754,13 +757,20 @@ export function restoreCheckpoint(
 
   for (const sb of data.barricades) {
     const b = state.barricades.find((it) => it.id === sb.id);
-    if (b) b.hp = clamp(sb.hp, 0, b.maxHp);
+    if (b) {
+      b.tier = sb.tier === 2 || sb.tier === 3 ? sb.tier : 1;
+      b.maxHp = getBarricadeMaxHp(state.workbenchTier, b.tier);
+      b.hp = clamp(sb.hp, 0, b.maxHp);
+      b.wasDamaged = sb.wasDamaged === true ? true : undefined;
+    }
   }
   for (const st of data.traps) {
     const t = state.traps.find((it) => it.id === st.id);
     if (t) {
       t.built = Boolean(st.built);
       t.hp = clamp(st.hp, 0, t.maxHp);
+      t.sprung = t.kind === 'bear_trap' && t.built && st.sprung === true ? true : undefined;
+      t.ownerId = typeof st.ownerId === 'string' ? st.ownerId : undefined;
     }
   }
   for (const sw of data.worklamps ?? []) {

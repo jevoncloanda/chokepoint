@@ -1,4 +1,4 @@
-import { distSq, raycastWalls, rayCircleT } from './map.js';
+import { distSq, raycastWalls, rayCircleT, rayRectT } from './map.js';
 import { Rng } from './rng.js';
 import {
   GameState,
@@ -211,8 +211,12 @@ export function triggerExplosion(
   const r2 = radius * radius;
 
   // Damage enemies in blast radius (bypasses Shielder frontal shield)
-  for (let i = state.enemies.length - 1; i >= 0; i--) {
-    const enemy = state.enemies[i];
+  // Bomber kills can detonate recursively and remove other enemies from the live list.
+  const targets = state.enemies.slice();
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const enemy = targets[i];
+    const liveIndex = state.enemies.indexOf(enemy);
+    if (liveIndex < 0) continue;
     const hitR = radius + enemy.radius;
     const d2 = distSq(x, y, enemy.x, enemy.y);
     if (d2 <= hitR * hitR) {
@@ -221,7 +225,7 @@ export function triggerExplosion(
       enemy.hp -= dmg;
       events.push({ type: 'enemy_hit', enemyId: enemy.id, x: enemy.x, y: enemy.y, damage: dmg });
       if (enemy.hp <= 0) {
-        killEnemyAtIndex(state, i, ownerId, events);
+        killEnemyAtIndex(state, liveIndex, ownerId, events);
       }
     }
   }
@@ -317,6 +321,19 @@ export function isFrontalShieldHit(
   return dot > 0.45;
 }
 
+export function woodBarricadeHitT(
+  state: GameState, map: MapDef, x: number, y: number, endX: number, endY: number,
+): number {
+  if (map.training) return 1;
+  let first = 1;
+  for (const door of state.barricades) {
+    if (door.tier !== 1 || door.hp <= 0) continue;
+    const t = rayRectT(x, y, endX, endY, door);
+    if (t !== null && t < first) first = t;
+  }
+  return first;
+}
+
 export function fireWeapon(
   state: GameState,
   player: PlayerState,
@@ -354,6 +371,12 @@ export function fireWeapon(
     const wallHit = raycastWalls(startX, startY, maxEndX, maxEndY, map);
     let endX = wallHit.x;
     let endY = wallHit.y;
+    // Planks block a shot, while steel and spiked leaves have firing ports.
+    const first = woodBarricadeHitT(state, map, player.x, player.y, endX, endY);
+    if (first < 1) {
+      endX = player.x + (endX - player.x) * first;
+      endY = player.y + (endY - player.y) * first;
+    }
 
     // 2. Find closest built explosive barrel along wall-clipped segment
     let barrelT = 1.01;
@@ -381,7 +404,7 @@ export function fireWeapon(
 
     let remainingPierce = Math.max(1, def.pierce);
     let anyEnemyHit = false;
-    let lastSurface: SurfaceMaterial | undefined = wallHit.hit ? 'wall' : undefined;
+    let lastSurface: SurfaceMaterial | undefined = first < 1 ? 'wood' : wallHit.hit ? 'wall' : undefined;
     let stoppedByShield = false;
     let finalT = 1.0;
 

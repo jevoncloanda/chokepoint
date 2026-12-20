@@ -1,14 +1,13 @@
 import type { PlayerInput, SimEvent, Snapshot } from '@chokepoint/engine';
 import { joinRoom, selfId, type Room } from 'trystero/nostr';
 import {
+  COOP_APP_ID,
   fetchIceServers,
   type LobbyUpdate,
   type NetConnectOptions,
   type NetTransport,
   type WireSnapshot,
 } from './transport';
-
-const APP_ID = 'chokepoint-coop-v03';
 
 /**
  * Remote peer client transport connecting to a Trystero Host-as-Server room.
@@ -55,7 +54,7 @@ export class TrysteroPeerTransport implements NetTransport {
     const iceServers = await fetchIceServers();
     const room = joinRoom(
       {
-        appId: APP_ID,
+        appId: COOP_APP_ID,
         password: options.password?.trim() || undefined,
         rtcConfig: { iceServers },
       },

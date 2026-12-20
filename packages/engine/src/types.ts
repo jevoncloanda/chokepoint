@@ -19,6 +19,14 @@ export const BREACHER_CHARGE_SEC = 0.55;
 export const BARRICADE_COST = 15;
 export const BARRICADE_MAX_HP = 120;
 export const BARRICADE_T3_HP_MUL = 1.25;
+export const STEEL_BARRICADE_COST = 25;
+export const SPIKED_BARRICADE_COST = 40;
+export const BARRICADE_UPGRADE_SEC = 0.6;
+export const WOOD_BREAKER_MULTIPLIER = 1.5;
+export const BULKHEAD_THORNS_DAMAGE = 18;
+export const BEAR_TRAP_ROOT_SEC = 2.5;
+export const BEAR_TRAP_REARM_COST = 5;
+export const BEAR_TRAP_DAMAGE = 42;
 export const WIRE_COST = 20;
 export const BARREL_COST = 25;
 export const WORKLAMP_COST = 20;
@@ -51,6 +59,8 @@ export type SurvivalMapId = 'safehouse' | 'precinct' | 'clinic';
 export type MapId = SurvivalMapId | 'tutorial';
 export type TutorialStep = 0 | 1 | 2 | 3 | 4 | 5;
 export type WorkbenchTier = 1 | 2 | 3;
+export type BarricadeTier = 1 | 2 | 3;
+export type DeployableKind = 'bear_trap' | 'sandbag' | 'tripwire';
 export type InteriorDoorStatus = 'closed' | 'open' | 'broken';
 export type GameMode = 'standard' | 'marathon';
 export type WeaponId = 'glock17' | 'm870' | 'mp5' | 'ak47' | 'm24' | 'm249';
@@ -159,7 +169,7 @@ export interface PlayerState {
   dashDirY: number;
   interactProgress: number;
   interactTargetId: string | null;
-  interactTargetKind: 'container' | 'revive' | null;
+  interactTargetKind: 'container' | 'revive' | 'barricade' | null;
   ready: boolean;
   lastProcessedSeq: number;
   kills: number;
@@ -186,6 +196,7 @@ export interface EnemyState {
   speed: number;
   attackCooldown: number;
   slowTimer: number;
+  rootTimer?: number;
   /** Marksman laser lock state (0..MARKSMAN_LOCK_SEC). */
   aimTimer?: number;
   aimTargetX?: number;
@@ -222,13 +233,16 @@ export interface DoorwayBarricadeState {
   w: number;
   h: number;
   orientation: 'h' | 'v';
+  tier: BarricadeTier;
+  interior?: true;
+  wasDamaged?: true;
   hp: number;
   maxHp: number;
 }
 
 export interface TrapSlotState {
   id: string;
-  kind: 'wire' | 'barrel';
+  kind: 'wire' | 'barrel' | DeployableKind;
   x: number;
   y: number;
   radius: number;
@@ -236,6 +250,9 @@ export interface TrapSlotState {
   maxHp: number;
   built: boolean;
   cost: number;
+  bounds?: Rect;
+  sprung?: true;
+  ownerId?: string;
 }
 
 export interface WorklampState {
@@ -416,10 +433,12 @@ export type SimEvent =
   | { type: 'dash'; playerId: string; x: number; y: number }
   | { type: 'container_opened'; containerId: string; kind: LootContainerState['kind']; x: number; y: number }
   | { type: 'pickup'; playerId: string; kind: FloorDropState['kind']; label: string; x: number; y: number }
-  | { type: 'barricade_built'; barricadeId: string; x: number; y: number; hp: number }
-  | { type: 'barricade_damaged'; barricadeId: string; x: number; y: number; hp: number }
-  | { type: 'barricade_broken'; barricadeId: string; x: number; y: number }
-  | { type: 'trap_placed'; trapId: string; kind: 'wire' | 'barrel'; x: number; y: number }
+  | { type: 'barricade_built'; barricadeId: string; tier: BarricadeTier; x: number; y: number; hp: number }
+  | { type: 'barricade_damaged'; barricadeId: string; tier: BarricadeTier; x: number; y: number; hp: number }
+  | { type: 'barricade_broken'; barricadeId: string; tier: BarricadeTier; x: number; y: number }
+  | { type: 'trap_placed'; trapId: string; kind: TrapSlotState['kind']; x: number; y: number }
+  | { type: 'trap_sprung'; trapId: string; x: number; y: number }
+  | { type: 'sandbag_hit'; x: number; y: number; broken: boolean }
   | { type: 'worklamp_placed'; worklampId: string; x: number; y: number; hp: number }
   | { type: 'worklamp_damaged'; worklampId: string; x: number; y: number; hp: number }
   | { type: 'worklamp_broken'; worklampId: string; x: number; y: number }
@@ -525,8 +544,8 @@ export interface CheckpointData {
     salvage: number;
     kills: number;
   }>;
-  barricades: Array<{ id: string; hp: number }>;
-  traps: Array<{ id: string; built: boolean; hp: number }>;
+  barricades: Array<{ id: string; hp: number; tier?: BarricadeTier; wasDamaged?: true }>;
+  traps: Array<{ id: string; built: boolean; hp: number; sprung?: true; ownerId?: string }>;
   worklamps?: Array<{ id: string; built: boolean; hp: number }>;
   interiorDoors?: Array<{ id: string; status: InteriorDoorStatus; hp: number }>;
 }
@@ -538,4 +557,6 @@ export interface InteractPrompt {
   kind: 'revive' | 'container' | 'drop' | 'barricade' | 'trap' | 'worklamp' | 'bench' | 'interior_door';
   targetId: string;
   progress?: number;
+  upgradeTier?: 2 | 3;
+  deployable?: DeployableKind;
 }

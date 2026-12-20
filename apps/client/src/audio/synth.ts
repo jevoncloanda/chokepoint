@@ -228,7 +228,8 @@ export class TacticalAudio {
           if (ev.playerId === localPlayerId) this.playReloadDone(ev.weaponId);
           break;
         case 'barricade_built':
-          this.playHammering(3);
+          if (ev.tier > 1) this.playClack(ev.tier === 3 ? 890 : 630, 0.35);
+          else this.playHammering(3);
           break;
         case 'barricade_damaged':
         case 'barricade_broken':
@@ -239,9 +240,14 @@ export class TacticalAudio {
           const broken = ev.type === 'barricade_broken' || ev.type === 'door_broken';
           const gain = (broken ? 0.68 : 0.44) * Math.max(0, 1 - distance / 1250) ** 2;
           if (gain < 0.015) break;
-          this.playToneSweep(102, 46, 0.2, 'sine', gain);
-          this.playNoiseBurst(0.16, 460, gain * 0.78);
-          this.playNoiseBurst(0.065, 1720, gain * 0.32, 'bandpass', 0.025);
+          if ('tier' in ev && ev.tier > 1) {
+            this.playToneSweep(ev.tier === 3 ? 670 : 940, 220, 0.19, 'triangle', gain);
+            this.playNoiseBurst(0.10, 3400, gain * 0.72, 'highpass');
+          } else {
+            this.playToneSweep(102, 46, 0.2, 'sine', gain);
+            this.playNoiseBurst(0.16, 460, gain * 0.78);
+            this.playNoiseBurst(0.065, 1720, gain * 0.32, 'bandpass', 0.025);
+          }
           hitsPlayed += 1;
           break;
         }
@@ -284,6 +290,20 @@ export class TacticalAudio {
         case 'trap_placed':
           this.playHammering(2);
           break;
+        case 'trap_sprung':
+        case 'sandbag_hit': {
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 400;
+          const gain = Math.max(0, 1 - distance / 1100) ** 2;
+          if (gain < 0.02 || hitsPlayed >= 3) break;
+          if (ev.type === 'trap_sprung') {
+            this.playToneSweep(1450, 440, 0.12, 'triangle', gain * 0.53);
+            this.playNoiseBurst(0.07, 3600, gain * 0.58, 'highpass');
+          } else {
+            this.playNoiseBurst(ev.broken ? 0.20 : 0.09, 280, gain * 0.42);
+          }
+          hitsPlayed++;
+          break;
+        }
         case 'explosion':
           this.playExplosion();
           break;

@@ -18,7 +18,8 @@ interface DebugSnap {
     sidearm: { mag: number };
     primary: { weaponId: string; mag: number } | null;
   }>;
-  barricades: Array<{ id: string; x: number; y: number; w: number; h: number; hp: number }>;
+  barricades: Array<{ id: string; x: number; y: number; w: number; h: number; hp: number; tier: number }>;
+  traps: Array<{ id: string; kind: string; x: number; y: number; built: boolean }>;
   containers: Array<{ id: string; x: number; y: number; opened: boolean }>;
   interiorDoors?: Array<{ id: string; status: string }>;
   worklamps?: Array<{ id: string; built: boolean }>;
@@ -798,5 +799,76 @@ test('Tutorial opens directly and fits the first objective on desktop and touch'
     } finally {
       await context.close();
     }
+  }
+});
+
+test('Touch builds a tripwire and holds for steel and spiked doorway upgrades', async ({ browser, baseURL }) => {
+  const { createGameState, serializeCheckpoint } = await import('../../../packages/engine/dist/index.js');
+  const state = createGameState({ seed: 19, players: [{ id: 'lead', name: 'Lead' }] });
+  const north = state.barricades.find((door) => door.id === 'door_n')!;
+  const x = north.x + north.w / 2;
+  const mine = state.traps.find((trap) => trap.kind === 'tripwire' && trap.x === x && trap.y > north.y)!;
+  expect(mine).toBeDefined();
+  state.players.lead.salvage = 150;
+  state.workbenchTier = 3;
+  north.hp = 150;
+  const context = await browser.newContext({ baseURL, viewport: { width: 844, height: 390 }, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    const missing: string[] = [];
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('response', (response) => { if (response.status() === 404) missing.push(response.url()); });
+    await page.goto('/');
+    await page.evaluate((checkpoint) => localStorage.setItem('chokepoint_wave_checkpoint_v1', checkpoint),
+      serializeCheckpoint(state));
+    await page.reload();
+    await page.getByTestId('btn-resume-solo').tap();
+    await expect(page.getByTestId('hud-layer')).toBeVisible();
+
+    const use = page.getByTestId('touch-use');
+    const prompt = page.getByTestId('interact-prompt');
+    const touch = await context.newCDPSession(page);
+    async function holdUse(ms: number): Promise<void> {
+      const box = (await use.boundingBox())!;
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+      await page.waitForTimeout(ms);
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    }
+    const iconVisible = async (name: string) => {
+      await expect(prompt.locator(`svg[data-icon="${name}"]`)).toBeVisible();
+      await expect(use.locator(`svg[data-icon="${name}"]`)).toBeVisible();
+      await expect(prompt.getByTestId('prompt-key')).toBeHidden();
+      await assertBottomHudSpacing(page, true);
+    };
+
+    await walkToward(page, mine.x, mine.y, 23);
+    await expect(prompt).toContainText('Place Tripwire Mine');
+    await iconVisible('tripwire');
+    await holdUse(170);
+    await expect.poll(async () => (await getSnap(page))?.traps.find((trap) => trap.id === mine.id)?.built).toBe(true);
+
+    await walkToward(page, x, north.y + north.h + 35, 22);
+    await expect(prompt).toContainText('Steel Plating');
+    await iconVisible('steel');
+    await holdUse(760);
+    await expect.poll(async () => (await getSnap(page))?.barricades.find((door) => door.id === north.id)?.tier).toBe(2);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId('btn-dismiss-rotate').tap();
+    await expect(prompt).toContainText('Spiked Bulkhead');
+    await iconVisible('spiked');
+    await holdUse(760);
+    await expect.poll(async () => (await getSnap(page))?.barricades.find((door) => door.id === north.id)?.tier).toBe(3);
+    await assertHudNoOverlap(page);
+    await assertNoOverflow(page);
+    expect(errors).toEqual([]);
+    expect(missing).toEqual([]);
+  } finally {
+    await context.close();
   }
 });

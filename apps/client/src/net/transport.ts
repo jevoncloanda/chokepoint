@@ -1,5 +1,7 @@
 import { parseMapId, type GameMode, type MapId, type PlayerInput, type SimEvent, type Snapshot } from '@chokepoint/engine';
 
+export const COOP_APP_ID = 'chokepoint-coop-v04';
+
 export interface LobbyMember {
   id: string;
   name: string;
@@ -169,7 +171,7 @@ function lootChanged(snap: Snapshot, prev: Snapshot | null): boolean {
 }
 
 function fortChanged(snap: Snapshot, prev: Snapshot | null): boolean {
-  if (!prev || snap.wave !== prev.wave) return true;
+  if (!prev) return true;
   if (
     snap.workbenchTier !== prev.workbenchTier ||
     snap.workbenchProgress !== prev.workbenchProgress ||
@@ -181,8 +183,15 @@ function fortChanged(snap: Snapshot, prev: Snapshot | null): boolean {
     snap.worklamps.length !== prev.worklamps.length ||
     snap.interiorDoors.length !== prev.interiorDoors.length
   ) return true;
-  if (snap.barricades.some((b, i) => b.hp !== prev.barricades[i].hp || b.maxHp !== prev.barricades[i].maxHp)) return true;
-  if (snap.traps.some((t, i) => t.built !== prev.traps[i].built || t.hp !== prev.traps[i].hp)) return true;
+  if (snap.barricades.some((b, i) => {
+    const old = prev.barricades[i];
+    return b.id !== old.id || b.hp !== old.hp || b.maxHp !== old.maxHp || b.tier !== old.tier ||
+      b.interior !== old.interior || b.wasDamaged !== old.wasDamaged;
+  })) return true;
+  if (snap.traps.some((t, i) => {
+    const old = prev.traps[i];
+    return t.id !== old.id || t.built !== old.built || t.hp !== old.hp || t.sprung !== old.sprung || t.ownerId !== old.ownerId;
+  })) return true;
   if (snap.worklamps.some((w, i) => w.built !== prev.worklamps[i].built || w.hp !== prev.worklamps[i].hp)) return true;
   return snap.interiorDoors.some((d, i) => {
     const old = prev.interiorDoors[i];
