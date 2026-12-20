@@ -1,9 +1,11 @@
-import { getActiveWeaponSlot, WEAPONS } from './combat.js';
+import { getActiveWeaponSlot, WEAPONS, woodBarricadeHitT } from './combat.js';
 import { findBestInteractPrompt } from './fortify.js';
 import { circleIntersectsRect, dist, getMapById, isInsideCompound, raycastWalls } from './map.js';
 import { navigationWaypoint } from './navigation.js';
 import {
   BARRICADE_COST,
+  BEAR_TRAP_REARM_COST,
+  STEEL_BARRICADE_COST,
   PLAYER_RADIUS,
   PREP_DURATION_SEC,
   createNeutralInput,
@@ -36,7 +38,8 @@ function actOnTarget(
   input.targetId = target.id;
   const prompt = findBestInteractPrompt(state, player, map, target.id);
   if (prompt) {
-    input.interact = prompt.kind === 'container' || prompt.kind === 'revive' || !player.prevInteract;
+    input.interact = prompt.affordable !== false && (prompt.kind === 'container' || prompt.kind === 'revive' ||
+      (prompt.upgradeTier !== undefined && player.interactTargetId === target.id) || !player.prevInteract);
   } else {
     approach(input, player, target, map);
   }
@@ -94,6 +97,36 @@ function prepareSquadmate(
     claimed.add(supplies.id);
     approach(input, player, supplies, map);
     return;
+  }
+
+  if (player.salvage >= BEAR_TRAP_REARM_COST + BARRICADE_COST && state.enemies.length === 0) {
+    const trap = state.traps.find((t) => t.kind === 'bear_trap' && t.built && t.sprung &&
+      !claimed.has(t.id) && dist(t.x, t.y, player.x, player.y) <= 150);
+    if (trap) {
+      claimed.add(trap.id);
+      actOnTarget(input, player, state, map, trap);
+      return;
+    }
+  }
+
+  if (state.workbenchTier >= 2 && player.salvage >= STEEL_BARRICADE_COST + BARRICADE_COST) {
+    let best = null;
+    let bestCost = Infinity;
+    for (const door of state.barricades) {
+      if (door.tier !== 1 || door.hp !== door.maxHp || claimed.has(door.id) ||
+          (!door.wasDamaged && !DEFENSE_IDS.includes(door.id))) continue;
+      const d = dist(player.x, player.y, door.x + door.w / 2, door.y + door.h / 2);
+      const cost = d - (door.wasDamaged ? 250 : 0) - (player.interactTargetId === door.id ? 1000 : 0);
+      if (cost < bestCost && d / 155 + 2 < state.phaseTimer - 10) {
+        best = door;
+        bestCost = cost;
+      }
+    }
+    if (best) {
+      claimed.add(best.id);
+      actOnTarget(input, player, state, map, { id: best.id, x: best.x + best.w / 2, y: best.y + best.h / 2 });
+      return;
+    }
   }
 
   const doors = state.barricades.filter((door) => (DEFENSE_IDS.includes(door.id) || door.id === 'courtyard_gate') &&
@@ -322,7 +355,8 @@ export function computeBotInputs(
     let bestScore = Infinity;
     for (const e of state.enemies) {
       const d = dist(p.x, p.y, e.x, e.y);
-      const los = !raycastWalls(p.x, p.y, e.x, e.y, map).hit;
+      const los = !raycastWalls(p.x, p.y, e.x, e.y, map).hit &&
+        woodBarricadeHitT(state, map, p.x, p.y, e.x, e.y) === 1;
       const score = d + (los ? 0 : 450);
       if (score < bestScore) {
         bestScore = score;
@@ -335,7 +369,8 @@ export function computeBotInputs(
     if (bestEnemy) {
       const d = dist(p.x, p.y, bestEnemy.x, bestEnemy.y);
       input.aimAngle = Math.atan2(bestEnemy.y - p.y, bestEnemy.x - p.x);
-      const hasLos = !raycastWalls(p.x, p.y, bestEnemy.x, bestEnemy.y, map).hit;
+      const hasLos = !raycastWalls(p.x, p.y, bestEnemy.x, bestEnemy.y, map).hit &&
+        woodBarricadeHitT(state, map, p.x, p.y, bestEnemy.x, bestEnemy.y) === 1;
 
       if (hasLos && d <= activeDef.range * 0.96) {
         input.fire = true;

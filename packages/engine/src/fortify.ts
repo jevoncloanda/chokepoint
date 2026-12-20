@@ -1,17 +1,26 @@
 import { createWeaponSlot, killEnemyAtIndex, WEAPONS } from './combat.js';
+import { DEPLOYABLES, isDeployable } from './deployables.js';
 import { CONTAINER_PROMPTS, openContainer, pickupInteractiveDrop } from './loot.js';
-import { clamp, dist, distSq } from './map.js';
+import { circleIntersectsRect, clamp, dist, distSq } from './map.js';
 import { Rng } from './rng.js';
 import {
   BARRICADE_COST,
   BARRICADE_MAX_HP,
   BARRICADE_T3_HP_MUL,
+  BARRICADE_UPGRADE_SEC,
+  BEAR_TRAP_REARM_COST,
+  BULKHEAD_THORNS_DAMAGE,
+  STEEL_BARRICADE_COST,
+  SPIKED_BARRICADE_COST,
   BENCH_AMMO_AMOUNT,
   BENCH_FRAG_COST,
   BENCH_STIM_COST,
   BENCH_T2_WEAPON_COST,
   BENCH_T3_WEAPON_COST,
   CONTAINER_OPEN_SEC,
+  BarricadeTier,
+  DoorwayBarricadeState,
+  EnemyState,
   GameState,
   INTERACT_RADIUS,
   InteractPrompt,
@@ -27,13 +36,14 @@ import {
   WorkbenchTier,
   WORKLAMP_MAX_COUNT,
   WORKLAMP_REPAIR_COST,
+  WOOD_BREAKER_MULTIPLIER,
 } from './types.js';
 
 const T2_CRAFT_WEAPONS: readonly WeaponId[] = ['m870', 'mp5', 'ak47'];
 const T3_CRAFT_WEAPONS: readonly WeaponId[] = ['m24', 'm249'];
 
-export function getBarricadeMaxHp(tier: WorkbenchTier): number {
-  return tier >= 3 ? Math.round(BARRICADE_MAX_HP * BARRICADE_T3_HP_MUL) : BARRICADE_MAX_HP;
+export function getBarricadeMaxHp(bench: WorkbenchTier, tier: BarricadeTier = 1): number {
+  return Math.round(BARRICADE_MAX_HP * tier * (bench === 3 ? BARRICADE_T3_HP_MUL : 1));
 }
 
 export function getWorkbenchUpgradeCost(tier: WorkbenchTier): number | null {
@@ -49,8 +59,8 @@ export function getWorkbenchCraftWeapon(tier: WorkbenchTier, craftIdx: number): 
 }
 
 export function applyWorkbenchBarricadeBonus(state: GameState): void {
-  const newMax = getBarricadeMaxHp(state.workbenchTier);
   for (const b of state.barricades) {
+    const newMax = getBarricadeMaxHp(state.workbenchTier, b.tier);
     if (b.maxHp !== newMax) {
       const ratio = b.maxHp > 0 ? b.hp / b.maxHp : 0;
       b.maxHp = newMax;
@@ -58,6 +68,26 @@ export function applyWorkbenchBarricadeBonus(state: GameState): void {
         b.hp = Math.min(newMax, Math.max(b.hp, Math.round(newMax * ratio)));
       }
     }
+  }
+}
+
+export function bashBarricade(
+  state: GameState, door: DoorwayBarricadeState, enemy: EnemyState, damage: number, events: SimEvent[],
+): void {
+  const { tier, id, x, y, w, h } = door;
+  const woodBreaker = tier === 1 && (enemy.kind === 'brute' || enemy.kind === 'breacher' || enemy.isBoss);
+  door.hp = Math.max(0, door.hp - damage * (woodBreaker ? WOOD_BREAKER_MULTIPLIER : 1));
+  door.wasDamaged = true;
+  events.push({ type: 'barricade_damaged', barricadeId: id, tier, x: x + w / 2, y: y + h / 2, hp: door.hp });
+  if (door.hp === 0) {
+    events.push({ type: 'barricade_broken', barricadeId: id, tier, x: x + w / 2, y: y + h / 2 });
+    door.tier = 1;
+    door.maxHp = getBarricadeMaxHp(state.workbenchTier);
+  }
+  if (tier === 3) {
+    enemy.hp -= BULKHEAD_THORNS_DAMAGE;
+    events.push({ type: 'enemy_hit', enemyId: enemy.id, x: enemy.x, y: enemy.y, damage: BULKHEAD_THORNS_DAMAGE });
+    if (enemy.hp <= 0) killEnemyAtIndex(state, state.enemies.indexOf(enemy), '', events);
   }
 }
 
@@ -189,21 +219,29 @@ export function findBestInteractPrompt(
   }
   if (bestDropPrompt) return bestDropPrompt;
 
-  // 4. Compound doorway barricade (build or repair)
+  // 4. Compound doorway barricade (build, repair, or hold to upgrade).
   let bestBarricadeDist = INTERACT_RADIUS + 18;
   let bestBarricadePrompt: InteractPrompt | null = null;
   for (const b of state.barricades) {
     if (targetId && targetId !== b.id) continue;
-    if (b.hp >= b.maxHp) continue;
+    const upgradeTier = b.hp < b.maxHp ? undefined
+      : b.tier === 1 && state.workbenchTier >= 2 ? 2
+      : b.tier === 2 && state.workbenchTier >= 3 ? 3 : undefined;
+    if (b.hp >= b.maxHp && !upgradeTier) continue;
     const d = distToRect(player.x, player.y, b.x, b.y, b.w, b.h);
     if (d < bestBarricadeDist) {
       bestBarricadeDist = d;
+      const cost = upgradeTier === 2 ? STEEL_BARRICADE_COST : upgradeTier === 3 ? SPIKED_BARRICADE_COST : BARRICADE_COST;
+      const action = upgradeTier === 2 ? 'Hold for Steel Plating' : upgradeTier === 3 ? 'Hold for Spiked Bulkhead'
+        : b.hp > 0 ? 'Repair Barricade' : b.interior ? 'Reinforce Interior Door' : 'Barricade';
       bestBarricadePrompt = {
         kind: 'barricade',
         targetId: b.id,
-        label: b.hp > 0 ? `Repair Barricade (${BARRICADE_COST})` : `Barricade (${BARRICADE_COST})`,
-        cost: BARRICADE_COST,
-        affordable: player.salvage >= BARRICADE_COST,
+        label: `${action} (${cost})`,
+        cost,
+        affordable: player.salvage >= cost,
+        upgradeTier,
+        progress: upgradeTier && player.interactTargetId === b.id ? player.interactProgress : undefined,
       };
     }
   }
@@ -214,20 +252,30 @@ export function findBestInteractPrompt(
   let bestTrapPrompt: InteractPrompt | null = null;
   for (const tr of state.traps) {
     if (targetId && targetId !== tr.id) continue;
-    if (tr.built) continue;
+    const rearm = tr.kind === 'bear_trap' && tr.built && tr.sprung;
+    if (tr.built && !rearm) continue;
     const d = dist(player.x, player.y, tr.x, tr.y);
     if (d < bestTrapDist) {
       bestTrapDist = d;
+      const deployable = isDeployable(tr.kind) ? tr.kind : undefined;
+      const spec = deployable ? DEPLOYABLES[deployable] : undefined;
+      const cost = rearm ? BEAR_TRAP_REARM_COST : tr.cost;
+      const name = rearm ? 'Re-arm Bear Trap' : spec ? `Place ${spec.name}`
+        : tr.kind === 'wire' ? 'Barbed Wire' : 'Explosive Barrel';
+      const locked = !!spec && state.workbenchTier < spec.tier;
+      const occupied = tr.kind === 'sandbag' && !!tr.bounds && state.enemies.some((enemy) =>
+        circleIntersectsRect(enemy.x, enemy.y, enemy.radius, tr.bounds!));
       bestTrapPrompt = {
         kind: 'trap',
         targetId: tr.id,
-        label: tr.kind === 'wire' ? `Barbed Wire (${tr.cost})` : `Explosive Barrel (${tr.cost})`,
-        cost: tr.cost,
-        affordable: player.salvage >= tr.cost,
+        label: locked ? `${name} · Needs Bench T${spec!.tier}` : occupied ? `${name} · Occupied` : `${name} (${cost})`,
+        cost,
+        affordable: !locked && !occupied && player.salvage >= cost,
+        deployable,
       };
     }
   }
-  if (bestTrapPrompt) return bestTrapPrompt;
+  if (bestTrapPrompt && !bestTrapPrompt.deployable) return bestTrapPrompt;
 
   // 5b. Placeable / repairable Tactical Worklamps (unlocked at Workbench Tier 2, capped at 4)
   let bestLampDist = INTERACT_RADIUS;
@@ -268,7 +316,7 @@ export function findBestInteractPrompt(
       };
     }
   }
-  if (bestLampPrompt) return bestLampPrompt;
+  if (bestLampPrompt && bestLampDist <= bestTrapDist) return bestLampPrompt;
 
   // 6. Compound Supply Benches & Upgradeable Workbench
   let bestBenchDist = INTERACT_RADIUS;
@@ -366,7 +414,8 @@ export function findBestInteractPrompt(
       }
     }
   }
-  if (bestBenchPrompt) return bestBenchPrompt;
+  if (bestBenchPrompt && bestBenchDist <= bestTrapDist) return bestBenchPrompt;
+  if (bestTrapPrompt) return bestTrapPrompt;
 
   // 7. Shut an open interior wooden door (only when standing clear of the auto-kick zone)
   for (const door of state.interiorDoors) {
@@ -420,6 +469,37 @@ export function processPlayerInteract(
 
   const prompt = findBestInteractPrompt(state, player, map, targetId);
   if (!prompt) {
+    player.interactProgress = 0;
+    player.interactTargetId = null;
+    player.interactTargetKind = null;
+    return;
+  }
+
+  if (player.interactTargetKind === 'barricade' &&
+      (prompt.targetId !== player.interactTargetId || !prompt.upgradeTier)) {
+    player.interactProgress = 0;
+    player.interactTargetId = null;
+    player.interactTargetKind = null;
+  }
+  if (prompt.kind === 'barricade' && prompt.upgradeTier) {
+    if (!prompt.affordable) {
+      player.interactProgress = 0;
+      player.interactTargetId = null;
+      player.interactTargetKind = null;
+      return;
+    }
+    if (!justPressedInteract && player.interactTargetId !== prompt.targetId) return;
+    if (player.interactTargetId !== prompt.targetId) player.interactProgress = 0;
+    player.interactTargetId = prompt.targetId;
+    player.interactTargetKind = 'barricade';
+    player.interactProgress += dt / BARRICADE_UPGRADE_SEC;
+    if (player.interactProgress + 1e-9 < 1) return;
+    const b = state.barricades.find((door) => door.id === prompt.targetId)!;
+    player.salvage -= prompt.cost!;
+    b.tier = prompt.upgradeTier;
+    b.maxHp = getBarricadeMaxHp(state.workbenchTier, b.tier);
+    b.hp = b.maxHp;
+    events.push({ type: 'barricade_built', barricadeId: b.id, tier: b.tier, x: b.x + b.w / 2, y: b.y + b.h / 2, hp: b.hp });
     player.interactProgress = 0;
     player.interactTargetId = null;
     player.interactTargetKind = null;
@@ -487,12 +567,13 @@ export function processPlayerInteract(
     const b = state.barricades.find((it) => it.id === prompt.targetId);
     if (!b || b.hp >= b.maxHp || player.salvage < BARRICADE_COST) return;
     player.salvage -= BARRICADE_COST;
-    b.hp = Math.min(b.maxHp, b.hp + Math.round(b.maxHp * 0.5));
+    b.hp = b.hp === 0 && !map.training ? b.maxHp : Math.min(b.maxHp, b.hp + Math.round(b.maxHp * 0.5));
     if (b.hp > b.maxHp - 15) b.hp = b.maxHp;
     state.barricadesBuilt += 1;
     events.push({
       type: 'barricade_built',
       barricadeId: b.id,
+      tier: b.tier,
       x: b.x + b.w * 0.5,
       y: b.y + b.h * 0.5,
       hp: b.hp,
@@ -502,10 +583,12 @@ export function processPlayerInteract(
 
   if (prompt.kind === 'trap') {
     const tr = state.traps.find((it) => it.id === prompt.targetId);
-    if (!tr || tr.built || player.salvage < tr.cost) return;
-    player.salvage -= tr.cost;
+    if (!tr || !prompt.affordable || prompt.cost === undefined) return;
+    player.salvage -= prompt.cost;
     tr.built = true;
     tr.hp = tr.maxHp;
+    tr.sprung = undefined;
+    if (isDeployable(tr.kind)) tr.ownerId = player.id;
     events.push({
       type: 'trap_placed',
       trapId: tr.id,

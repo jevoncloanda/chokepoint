@@ -1,10 +1,10 @@
-import type { Rect } from '@chokepoint/engine';
+import type { BarricadeTier, Rect, TrapSlotState } from '@chokepoint/engine';
 
 type Doorway = Rect & { orientation: 'h' | 'v' };
 
 export function drawHingedDoor(
   ctx: CanvasRenderingContext2D, door: Doorway, angle: number, material: 'wood' | 'steel',
-  damage: number, boarded: boolean, broken = false,
+  damage: number, boarded: boolean, broken = false, tier: BarricadeTier = 1,
 ): void {
   const horizontal = door.orientation === 'h';
   const span = horizontal ? door.w : door.h;
@@ -17,7 +17,7 @@ export function drawHingedDoor(
     ctx.save();
     ctx.translate(leaf * span, 0);
     ctx.rotate(leaf ? Math.PI - angle : angle);
-    drawLeaf(ctx, length, material, damage, boarded, broken);
+    drawLeaf(ctx, length, material, damage, boarded, broken, tier);
     ctx.restore();
   }
   ctx.restore();
@@ -25,7 +25,7 @@ export function drawHingedDoor(
 
 function drawLeaf(
   ctx: CanvasRenderingContext2D, length: number, material: 'wood' | 'steel', damage: number,
-  boarded: boolean, broken: boolean,
+  boarded: boolean, broken: boolean, tier: BarricadeTier,
 ): void {
   const steel = material === 'steel';
   const thick = 9;
@@ -49,7 +49,9 @@ function drawLeaf(
     ctx.fillRect(5, -3.5, length - 10, 1.2);
     ctx.fillStyle = steel ? '#303a39' : '#4a3120';
     ctx.fillRect(9, 2, length - 20, 1.5);
-    if (boarded) {
+    if (boarded && tier > 1) {
+      drawSteelPlate(ctx, length, tier === 3);
+    } else if (boarded) {
       ctx.fillStyle = '#3f2b1b';
       ctx.fillRect(5, -3, length - 21, 6);
       ctx.fillStyle = '#8f643a';
@@ -72,6 +74,133 @@ function drawLeaf(
   ctx.fillRect(-3, -4, 6, 8);
   ctx.fillStyle = '#a29e8b';
   ctx.fillRect(-1, -3, 2, 6);
+}
+
+function drawSteelPlate(ctx: CanvasRenderingContext2D, length: number, spiked: boolean): void {
+  const slit = Math.min(28, length * 0.36);
+  const start = (length - slit) / 2;
+  ctx.fillStyle = spiked ? '#535956' : '#737a73';
+  ctx.fillRect(5, -4, length - 10, 8);
+  ctx.fillStyle = '#48504d';
+  ctx.fillRect(5, 2.5, length - 10, 1.4);
+  ctx.fillStyle = '#262a25';
+  if (spiked) {
+    for (let x = 13; x < length - 10; x += 16) {
+      ctx.beginPath();
+      ctx.moveTo(x - 3, -4);
+      ctx.lineTo(x + 2, -11);
+      ctx.lineTo(x + 4, -4);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillRect(8, -4, length - 16, 1.7);
+    ctx.strokeStyle = '#303633';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(8, 3);
+    ctx.lineTo(start - 3, -3);
+    ctx.moveTo(8, -3);
+    ctx.lineTo(start - 3, 3);
+    ctx.moveTo(start + slit + 3, 3);
+    ctx.lineTo(length - 8, -3);
+    ctx.moveTo(start + slit + 3, -3);
+    ctx.lineTo(length - 8, 3);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#131814';
+  ctx.fillRect(start, -1.5, slit, 3.4);
+  ctx.fillStyle = '#a8aea0';
+  ctx.fillRect(start, 2, slit, 0.9);
+  for (let x = 9; x < length - 6; x += 12) {
+    ctx.fillRect(x, -2.9, 1.4, 1.4);
+    ctx.fillRect(x + 1, 2.5, 1.4, 1.4);
+  }
+}
+
+export function drawDeployable(ctx: CanvasRenderingContext2D, trap: TrapSlotState): void {
+  ctx.save();
+  ctx.translate(trap.x, trap.y);
+  if (!trap.built) {
+    ctx.strokeStyle = '#b59a5e8c';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-6, -6);
+    ctx.lineTo(6, 6);
+    ctx.moveTo(6, -6);
+    ctx.lineTo(-6, 6);
+    ctx.stroke();
+  } else if (trap.kind === 'bear_trap') {
+    drawBearTrap(ctx, trap.sprung === true);
+  } else if (trap.kind === 'sandbag') {
+    if (trap.bounds && trap.bounds.h > trap.bounds.w) ctx.rotate(Math.PI / 2);
+    drawSandbags(ctx, trap.hp / trap.maxHp);
+  } else if (trap.kind === 'tripwire' && trap.bounds) {
+    if (trap.bounds.h > trap.bounds.w) ctx.rotate(Math.PI / 2);
+    const half = trap.radius;
+    ctx.fillStyle = '#1815118a';
+    ctx.fillRect(-half - 2, -1, 2 * half + 6, 4);
+    ctx.strokeStyle = '#aaa68a';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-half, 0);
+    ctx.lineTo(half, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#614735';
+    ctx.fillRect(-half - 3, -5, 6, 10);
+    ctx.fillRect(half - 3, -5, 6, 10);
+    ctx.fillStyle = '#bc5344';
+    ctx.fillRect(-half + 2, -1, 5, 2);
+  }
+  ctx.restore();
+}
+
+function drawBearTrap(ctx: CanvasRenderingContext2D, sprung: boolean): void {
+  const jaw = sprung ? 4 : 14;
+  ctx.fillStyle = '#1716108c';
+  ctx.beginPath();
+  ctx.ellipse(2, 3, 21, 17, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#252622';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 17, jaw, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = sprung ? '#8d5141' : '#8c958c';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  ctx.fillStyle = sprung ? '#532922' : '#5e5544';
+  ctx.fillRect(-6, -4, 12, 8);
+  ctx.strokeStyle = '#c2b9a0';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  for (let x = -10; x <= 10; x += 5) {
+    const y = jaw * Math.sqrt(1 - (x / 17) ** 2);
+    ctx.moveTo(x, -y);
+    ctx.lineTo(x + 2, -y + 3);
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 2, y - 3);
+  }
+  ctx.stroke();
+}
+
+function drawSandbags(ctx: CanvasRenderingContext2D, health: number): void {
+  ctx.fillStyle = '#16171290';
+  ctx.beginPath();
+  ctx.ellipse(3, 4, 38, 14, 0, 0, Math.PI * 2);
+  ctx.fill();
+  for (let i = 0; i < 4; i++) {
+    const x = i * 17 - 35;
+    const y = i === 0 || i === 3 ? 1 : -6;
+    ctx.fillStyle = i % 2 ? '#726747' : '#857957';
+    ctx.strokeStyle = '#322c20';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x, y - 6, 18, 15, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = health < 0.5 ? '#4f4230' : '#aa9870';
+    ctx.fillRect(x + 4, y - 3, 10, 1.4);
+  }
 }
 
 const wirePaths = new Map<number, { coils: Path2D; rust: Path2D; barbs: Path2D; glints: Path2D }>();

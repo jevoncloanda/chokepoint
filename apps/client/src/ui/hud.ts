@@ -349,8 +349,9 @@ export class HudView {
       button.setAttribute('aria-label', prompt.label);
       button.tabIndex = touch ? 0 : -1;
       this.promptKey.hidden = touch;
-      this.promptIcon.hidden = !touch;
-      if (touch && this.promptIcon.dataset.icon !== action) {
+      const showIcon = touch || prompt.deployable !== undefined || prompt.upgradeTier !== undefined;
+      this.promptIcon.hidden = !showIcon;
+      if (showIcon && this.promptIcon.dataset.icon !== action) {
         this.promptIcon.dataset.icon = action;
         this.promptIcon.innerHTML = icon(action);
       }

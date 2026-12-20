@@ -21,6 +21,7 @@ import {
 } from '@chokepoint/engine';
 import { joinRoom, selfId, type Room } from 'trystero/nostr';
 import {
+  COOP_APP_ID,
   fetchIceServers,
   generateRoomCode,
   saveCheckpointLocal,
@@ -30,8 +31,6 @@ import {
   type NetConnectOptions,
   type NetTransport,
 } from './transport';
-
-const APP_ID = 'chokepoint-coop-v03';
 
 /**
  * Host-as-Server NetTransport over Trystero (Nostr signaling + Cloudflare TURN).
@@ -95,7 +94,7 @@ export class TrysteroHostTransport implements NetTransport {
     const iceServers = await fetchIceServers();
     const room = joinRoom(
       {
-        appId: APP_ID,
+        appId: COOP_APP_ID,
         password: options.password?.trim() || undefined,
         rtcConfig: { iceServers },
       },

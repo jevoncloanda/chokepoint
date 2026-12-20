@@ -619,7 +619,8 @@ export const DEFAULT_MAP: MapDef = MAPS.safehouse;
 
 export function createInitialBarricades(map: MapDef): DoorwayBarricadeState[] {
   return map.doorways
-    .filter((d) => !d.interiorDoor)
+    .filter((d) => !d.interiorDoor || (!map.training &&
+      isInsideCompound(d.x + d.w / 2, d.y + d.h / 2, map)))
     .map((d) => ({
       id: d.id,
       label: d.label,
@@ -628,6 +629,8 @@ export function createInitialBarricades(map: MapDef): DoorwayBarricadeState[] {
       w: d.w,
       h: d.h,
       orientation: d.orientation,
+      tier: 1,
+      ...(d.interiorDoor ? { interior: true as const } : {}),
       hp: 0,
       maxHp: BARRICADE_MAX_HP,
     }));
@@ -752,6 +755,7 @@ export function resolveEntityCollisions(
   barricades: readonly DoorwayBarricadeState[],
   blockedByBarricades: boolean,
   interiorDoors?: readonly InteriorDoorState[],
+  traps?: readonly TrapSlotState[],
 ): void {
   // A push off one leg of a corner can overlap the other leg.
   for (let pass = 0; pass < 8; pass++) {
@@ -776,6 +780,11 @@ export function resolveEntityCollisions(
           if (d.status === 'closed' && d.hp > 0) {
             resolveCircleRect(pos, radius, d);
           }
+        }
+      }
+      if (traps) {
+        for (const trap of traps) {
+          if (trap.kind === 'sandbag' && trap.built && trap.bounds) resolveCircleRect(pos, radius, trap.bounds);
         }
       }
     }
