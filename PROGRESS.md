@@ -1,5 +1,37 @@
 # CHOKEPOINT — Implementation Progress
 
+## Tap-to-Close Single Doors, Crawlable Windows, Zombie Animations, Organic Acid FX & Prop Realism Audit
+
+- **Tap-to-Open/Close Doors & Realistic Single Doors:**
+  - Unbarricaded compound doorways now split cleanly into **Quick Tap (`< 0.42s`)** to open or shut the door leaf for **FREE** (emitting `door_toggled` with distinct wood/steel latch cues and smooth hinged swing) and **Hold (`0.42s`)** to build/repair Wood barricades (`15 Salvage`), with `0.6s` hold upgrading healthy doors to Steel Plating (`25`) and Spiked Bulkheads (`40`).
+  - World-anchored prompts communicate both actions cleanly without adding controls: PC displays `[E] Close · Hold: Barricade · 15` and Touch displays an icon-only badge (`Tap: Close · Hold: Barricade · 15`) with no `[E]` keycap.
+  - Standard room and side entrances across `Safehouse`, `Precinct`, `Clinic`, and `Tutorial` now use grounded single-leaf dimensions (`112–116` world units wide, invariant `>= 104`), while architectural vehicle/lobby bays (`Safehouse Garage`, `Precinct Lobby/Sally Port/Gates`, `Clinic Ambulance Bay/Parking Deck Gate`) remain double-leaf (`196–220` units, invariant `>= 180`), preserving fixed leaf lengths and clean Breacher clearance.
+- **Shootable, Crawlable & Reinforceable Exterior Windows:**
+  - Added 4 recessed exterior compound windows (`100` units wide) across each survival map (`Safehouse`, `Precinct`, `Clinic`) with intact glass panes, diagonal reflections, and baked wall-jamb framing.
+  - Player and AI shots pass cleanly through unboarded windows, shattering intact glass on first crossing (`window_shattered` + pooled glass-shard particles, floor glass decals, and high-pass glass-crash audio).
+  - Standard zombies (`swarmer`, `spitter`, `bomber`) route to unboarded windows as higher-cost breach paths, shatter glass, and scramble across in `1.5s` (`animState: 'crawl'`, fully shootable mid-climb); `brute`, `breacher`, `juggernaut`, `shielder`, and `marksman` units continue bashing doors instead.
+  - Holding `E` / Action icon (`0.42s`) reinforces windows: **Tier 1 Wood Planks** (`12 Salvage`, Workbench T1, `90 HP`, blocks crawling & bullets) and **Tier 2 Steel Bars / Mesh** (`20 Salvage`, Workbench T2, `190 HP`, blocks crawling while letting squad bullets shoot cleanly OUT).
+  - Window state (`glassIntact`, `tier`, `hp`) and `doorOpen` sync strictly via `fortTick` deltas (protocol bumped to `chokepoint-coop-v05`) and round-trip through `serializeCheckpoint` / `restoreCheckpoint`.
+- **Zombie Action Animations (`bash`, `attack`, `crawl`, `spit`):**
+  - Exposed lightweight engine-driven `animState: 'move' | 'attack' | 'bash' | 'crawl' | 'spit'` + `animTimer`/`animPhase`/`animSwing` in snapshots.
+  - Bound the Riley Gombart `zombie_attack.png` 5-frame sprite strip directly to `attack` and `bash` states in `actors.ts`, layered with zero-allocation procedural motion: `bash` wind-up & slam lunge + alternating shoulder twist + door/window recoil shudder; `attack` forward lunge + crimson 3-claw arc slash; `crawl` compressed scramble sway; and `spit` pull-back recoil & forward heave.
+- **Organic Acid / Bile Projectiles & Splatters:**
+  - Replaced the flat green Spitter circle with a velocity-aligned wobbling teardrop/blob (`drawOrganicAcidGlobule` in `effects.ts`: `#1c2e14` necrotic outline, `#4d8b28` translucent body, `#b6e84b` bioluminescent core + pulsing bubbles), emitting 2–3 pooled trailing acid droplets in flight and bursting into a wet multi-lobe sizzling acid puddle decal + mist puffs (`acid_splat`) on impact.
+- **Strict Prop Realism Audit (Option B — Zero Unfinished Props):**
+  - Replaced the placeholder 6-square `shelf` and flat `rack` strips in `map-chunks.ts` with detailed weathered dark-timber shelves (cylindrical supply tins, glass bottles, stacked manila ledgers, cloth packs) and bolted steel warehouse racks (taped supply cartons, red fuel jerrycans, coiled cable/hose).
+  - Overhauled closed and opened loot containers in `canvas-renderer.ts` with iron-strapped corners, latch clasps, recessed dark slatted/foam/tray interiors, twin hinge knuckles, and cleanly folded hinged lids (zero floating lid rectangles).
+  - Upgraded beds, cell bunks, gurneys (caster wheels, wrinkled linen, rails), desks (manila folders, desk lamps, 5-spoke swivel chairs), counters (double sink/faucet, cutting board, mug), and vehicles (hood V-creases, windshield wipers, roof racks, cruiser lightbar housing, detailed van cab/headlights) with consistent `#101210`–`#181a18` ink contours and top-left shading.
+
+### Verification
+
+- `npm run typecheck` passed cleanly across `@chokepoint/engine`, `@chokepoint/client`, and `@chokepoint/worker`.
+- `npm test` passed all **44 / 44** Vitest unit & deterministic bot-sim tests (including single-door `>= 104` / double-door `>= 180` & window invariants, 1-/4-/6-player headless bot sims across all maps, tap-to-close vs hold-to-barricade, shootable/crawlable/boardable windows + Steel Bars + checkpoint round-trip, and zombie `animState` transitions `bash`/`attack`/`crawl`/`spit`).
+- `npm run build` produced **28** client files totaling **554,652 bytes** (`620K` on disk; main JS bundle `313.41 kB` / `96.86 kB` gzip).
+- Purity & renderer audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`, with `apps/client/public/assets/pack/`, `package.json`, `package-lock.json`, and `wrangler.jsonc` untouched.
+- `npm run test:e2e` passed all **12 / 12** Playwright specs without screenshots (verifying tap-to-close/open doors, hold-to-barricade, exterior windows on all survival maps, DPR 1–3 compositing, zero 404s/console/page errors, and zero HUD overlap across `1280×720`, `844×390`, and `390×844`).
+
+---
+
 ## Tiered Barricades, Deployables, and Squad Reinforcement
 
 | Fortification | Salvage | Workbench | Durability and effect |

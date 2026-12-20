@@ -25,6 +25,7 @@ const paths = {
   bearTrap: '<path d="M3 7c2-5 16-5 18 0M3 17c2 5 16 5 18 0M3 7l3 4 3-4 3 4 3-4 3 4 3-4M3 17l3-4 3 4 3-4 3 4 3-4 3 4"/>',
   sandbag: '<path d="M3 15h8v5H3zM13 15h8v5h-8zM6 9h12v4H6zM8 4h8v3H8z"/>',
   tripwire: '<path d="M4 5v14m16-14v14M4 11h5l3 3 3-3h5m-9 6h2"/>',
+  window: '<path d="M4 5h16v14H4zM12 5v14M4 12h16M7 8l2 2M15 14l2 2"/>',
 } as const;
 
 export type IconName = keyof typeof paths;
@@ -41,6 +42,7 @@ export function actionIcon(prompt: InteractPrompt | null, weaponDrop = false): I
   switch (prompt?.kind) {
     case 'barricade':
     case 'trap': return 'hammer';
+    case 'window': return 'window';
     case 'container': return 'crate';
     case 'revive': return 'revive';
     case 'bench': return 'wrench';

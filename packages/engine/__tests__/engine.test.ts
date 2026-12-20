@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addPlayerToState,
   applyDamageToPlayer,
+  BARRICADE_BUILD_HOLD_SEC,
   BARRICADE_COST,
   BARRICADE_MAX_HP,
   BARRICADE_T3_HP_MUL,
@@ -49,6 +50,12 @@ import {
   STANDARD_MAX_WAVE,
   stepSimulation,
   WEAPONS,
+  WINDOW_CRAWL_SEC,
+  WINDOW_HOLD_SEC,
+  WINDOW_STEEL_COST,
+  WINDOW_STEEL_HP,
+  WINDOW_WOOD_COST,
+  WINDOW_WOOD_HP,
   WORKBENCH_T2_COST,
   WORKBENCH_T3_COST,
   WORKLAMP_COST,
@@ -100,8 +107,20 @@ function assertMapInvariants(map: MapDef, extraTargets: Array<{ x: number; y: nu
 
   for (const door of map.doorways) {
     const span = door.orientation === 'h' ? door.w : door.h;
-    expect(span, door.label).toBeGreaterThanOrEqual(180);
+    if (door.doubleDoor) {
+      expect(span, `${map.id} ${door.label} double door`).toBeGreaterThanOrEqual(180);
+    } else {
+      expect(span, `${map.id} ${door.label} single door`).toBeGreaterThanOrEqual(104);
+      expect(span, `${map.id} ${door.label} single door`).toBeLessThanOrEqual(140);
+    }
     expect(solids.some((solid) => overlapsRect(door, solid)), door.label).toBe(false);
+  }
+
+  for (const win of map.windows) {
+    const span = win.orientation === 'h' ? win.w : win.h;
+    expect(span, `${map.id} ${win.label}`).toBeGreaterThanOrEqual(96);
+    expect(span, `${map.id} ${win.label}`).toBeLessThanOrEqual(108);
+    expect(solids.some((solid) => overlapsRect(win, solid)), `${map.id} ${win.label}`).toBe(false);
   }
 
   // Inspect the widest continuous clear lane in every cross-section that has
@@ -151,10 +170,11 @@ function assertMapInvariants(map: MapDef, extraTargets: Array<{ x: number; y: nu
   const rows = Math.floor(map.height / step);
   const index = (x: number, y: number) => Math.floor(y / step) * cols + Math.floor(x / step);
   const blocked = new Uint8Array(cols * rows);
+  const navSolids = [...solids, ...map.windows];
   for (let i = 0; i < blocked.length; i++) {
     const x = (i % cols + 0.5) * step;
     const y = (Math.floor(i / cols) + 0.5) * step;
-    if (solids.some((r) => circleIntersectsRect(x, y, radius, r))) blocked[i] = 1;
+    if (navSolids.some((r) => circleIntersectsRect(x, y, radius, r))) blocked[i] = 1;
   }
 
   const visited = new Uint8Array(blocked.length);
@@ -386,7 +406,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
 
       walk(training.moveZone);
       walk({ x: 1000, y: 650 });
-      tick({ interact: true });
+      for (let i = 0; i < Math.ceil(BARRICADE_BUILD_HOLD_SEC / DT) + 1; i++) tick({ interact: true });
+      tick();
       expect(state.barricades.find((door) => door.id === training.barricadeId)?.hp).toBeGreaterThan(0);
       expect(state.tutorialStep).toBe(3);
       tick({ ready: true });
@@ -759,21 +780,24 @@ describe('CHOKEPOINT pure co-op engine', () => {
     p.x = northDoor.x + northDoor.w * 0.5;
     p.y = northDoor.y + northDoor.h + 26;
 
-    const press1 = createNeutralInput(1);
-    press1.interact = true;
-    expect(stepSimulation(state, { p1: press1 }).some((e) => e.type === 'barricade_built')).toBe(
-      true
-    );
+    const holdBuild = () => {
+      const evs: SimEvent[] = [];
+      for (let i = 0; i < Math.ceil(BARRICADE_BUILD_HOLD_SEC / DT) + 1; i++) {
+        const inp = createNeutralInput(state.tick + 1);
+        inp.interact = true;
+        evs.push(...stepSimulation(state, { p1: inp }));
+      }
+      stepSimulation(state, { p1: createNeutralInput(state.tick + 1) });
+      return evs;
+    };
+    expect(holdBuild().some((e) => e.type === 'barricade_built')).toBe(true);
     expect(northDoor.hp).toBeGreaterThan(0);
 
-    stepSimulation(state, { p1: createNeutralInput(2) });
-    const press2 = createNeutralInput(3);
-    press2.interact = true;
-    stepSimulation(state, { p1: press2 });
+    holdBuild();
     expect(northDoor.hp).toBe(northDoor.maxHp);
 
     for (let t = 4; t <= 24; t++) {
-      const moveNorth = createNeutralInput(t);
+      const moveNorth = createNeutralInput(state.tick + 1);
       moveNorth.moveY = -1;
       stepSimulation(state, { p1: moveNorth });
     }
@@ -801,7 +825,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
 
     let broken = false;
     for (let t = 30; t <= 160; t++) {
-      const evs = stepSimulation(state, { p1: createNeutralInput(t) });
+      const evs = stepSimulation(state, { p1: createNeutralInput(state.tick + 1) });
       if (evs.some((e) => e.type === 'barricade_broken')) {
         broken = true;
         break;
@@ -823,7 +847,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
         stepSimulation(state, { p: { ...createNeutralInput(state.tick + 1), interact: true } });
       }
     };
-    hold(DT);
+    hold(BARRICADE_BUILD_HOLD_SEC + DT);
     expect([door.tier, door.hp, p.salvage]).toEqual([1, 120, 150 - BARRICADE_COST]);
     expect(findBestInteractPrompt(state, p, map, door.id)).toBeNull();
     expect(door.tier).toBe(1);
@@ -1468,8 +1492,12 @@ describe('CHOKEPOINT pure co-op engine', () => {
     p1.salvage = 400;
     p1.x = doorN.x + doorN.w * 0.5;
     p1.y = doorN.y + doorN.h + 10;
-    tapInteract('p1');
-    tapInteract('p1');
+    for (let i = 0; i < Math.ceil(BARRICADE_BUILD_HOLD_SEC / DT) + 1; i++) {
+      const inp = createNeutralInput(state.tick + 1);
+      inp.interact = true;
+      stepSimulation(state, { p1: inp });
+    }
+    stepSimulation(state, {});
     expect(doorN.hp).toBe(BARRICADE_MAX_HP);
     expect(state.barricadesBuilt).toBe(1);
 
@@ -1522,5 +1550,224 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(restored.worklamps.find((w) => w.id === lamp0.id)?.built).toBe(true);
     expect(restored.interiorDoors.every((d) => d.status === 'closed' && d.hp === d.maxHp)).toBe(true);
     expect(WORKBENCH_T3_COST).toBe(110);
+  });
+
+  it('quick-tapping unbarricaded doors toggles open/close for free while holding ~0.42s builds wood barricades', () => {
+    const state = createGameState({ seed: 221, mapId: 'safehouse', players: [{ id: 'p1', name: 'Lead' }] });
+    const map = MAPS.safehouse;
+    const p = state.players.p1;
+    const door = state.barricades.find((b) => b.id === 'door_n')!;
+    Object.assign(p, { x: door.x + door.w * 0.5, y: door.y + door.h + 28, salvage: 0 });
+    expect(door.doorOpen).not.toBe(false);
+    expect(door.hp).toBe(0);
+
+    // Prompt advertises Tap Close + Hold Barricade cleanly on PC and Touch
+    const openPrompt = findBestInteractPrompt(state, p, map, door.id);
+    expect(openPrompt).toMatchObject({ kind: 'barricade', dualTapHold: true, cost: BARRICADE_COST });
+    expect(openPrompt?.label).toContain('Close');
+    expect(openPrompt?.touchLabel).toContain('Tap: Close');
+
+    // Quick tap (2 ticks held, then released) closes the door for FREE even with 0 salvage
+    const tapEvs: SimEvent[] = [];
+    for (let i = 0; i < 2; i++) {
+      tapEvs.push(...stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } }));
+    }
+    tapEvs.push(...stepSimulation(state, { p1: createNeutralInput(state.tick + 1) }));
+    expect(tapEvs).toContainEqual(expect.objectContaining({ type: 'door_toggled', doorId: door.id, open: false }));
+    expect(door.doorOpen).toBe(false);
+    expect(door.hp).toBe(0);
+    expect(p.salvage).toBe(0);
+
+    const closedPrompt = findBestInteractPrompt(state, p, map, door.id);
+    expect(closedPrompt?.label).toContain('Open');
+    expect(closedPrompt?.touchLabel).toContain('Tap: Open');
+
+    // Quick tap again re-opens the door for free
+    const reopenEvs: SimEvent[] = [];
+    reopenEvs.push(...stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } }));
+    reopenEvs.push(...stepSimulation(state, { p1: createNeutralInput(state.tick + 1) }));
+    expect(reopenEvs).toContainEqual(expect.objectContaining({ type: 'door_toggled', doorId: door.id, open: true }));
+    expect(door.doorOpen).toBe(true);
+
+    // Holding >= BARRICADE_BUILD_HOLD_SEC with salvage builds Tier 1 Wood barricade
+    p.salvage = BARRICADE_COST;
+    const holdEvs: SimEvent[] = [];
+    for (let i = 0; i < Math.ceil(BARRICADE_BUILD_HOLD_SEC / DT) + 1; i++) {
+      holdEvs.push(...stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } }));
+    }
+    expect(holdEvs).toContainEqual(expect.objectContaining({ type: 'barricade_built', barricadeId: door.id, tier: 1 }));
+    expect(door.hp).toBe(BARRICADE_MAX_HP);
+    expect(door.doorOpen).toBe(false);
+    expect(p.salvage).toBe(0);
+  });
+
+  it('windows shatter on shots, let standard zombies crawl in ~1.5s, block crawling when boarded, pass bullets through Steel Bars, and round-trip checkpoints', () => {
+    for (const mapId of ['safehouse', 'precinct', 'clinic'] as const) {
+      expect(MAPS[mapId].windows.length, mapId).toBeGreaterThanOrEqual(4);
+    }
+
+    const state = createGameState({ seed: 303, mapId: 'safehouse', players: [{ id: 'p1', name: 'Defender' }] });
+    const map = MAPS.safehouse;
+    const p = state.players.p1;
+    const win = state.windows.find((w) => w.orientation === 'h')!;
+    expect(win.glassIntact).toBe(true);
+    expect(win.tier).toBe(0);
+
+    const cx = win.x + win.w * 0.5;
+    const cy = win.y + win.h * 0.5;
+    // Determine inside vs outside normal for this horizontal exterior window
+    const northInside = isInsideCompound(cx, win.y - 36, map);
+    const inDir = northInside ? -1 : 1;
+    const outDir = -inDir;
+
+    // 1. Bullets pass through intact window, hit enemy outside, and shatter glass
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 1;
+    state.spawnTimer = 999;
+    p.x = cx;
+    p.y = cy + inDir * 56;
+    p.aimAngle = outDir > 0 ? Math.PI / 2 : -Math.PI / 2;
+    const outsideTarget = spawnSpecificEnemy(state, 'brute', map, createRng(1), { x: cx, y: cy + outDir * 60 })!;
+    const hpBefore = outsideTarget.hp;
+    const shotEvs: SimEvent[] = [];
+    fireWeapon(state, p, map, createRng(2), shotEvs);
+    expect(outsideTarget.hp).toBe(hpBefore - WEAPONS.glock17.damage);
+    expect(win.glassIntact).toBe(false);
+    expect(shotEvs).toContainEqual(expect.objectContaining({ type: 'window_shattered', windowId: win.id }));
+    state.enemies.length = 0;
+
+    // 2. Standard zombie (swarmer) crawls over unboarded window in ~1.5s and is shootable mid-crawl
+    // Board all doors so the swarmer chooses the unboarded window route cleanly
+    for (const b of state.barricades) b.hp = b.maxHp;
+    const crawler = spawnSpecificEnemy(state, 'swarmer', map, createRng(3), { x: cx, y: cy + outDir * 30 })!;
+    let enteredCrawl = false;
+    let midCrawlShotHit = false;
+    let ticks = 0;
+    for (let t = 0; t < 75; t++) {
+      ticks++;
+      stepSimulation(state, { p1: createNeutralInput(state.tick + 1) });
+      if (crawler.animState === 'crawl') {
+        enteredCrawl = true;
+        if (!midCrawlShotHit) {
+          const hpMid = crawler.hp;
+          p.aimAngle = Math.atan2(crawler.y - p.y, crawler.x - p.x);
+          p.fireCooldown = 0;
+          fireWeapon(state, p, map, createRng(4), []);
+          midCrawlShotHit = crawler.hp < hpMid;
+        }
+      }
+      if (enteredCrawl && !crawler.crawlWindowId) break;
+    }
+    expect(enteredCrawl).toBe(true);
+    expect(midCrawlShotHit).toBe(true);
+    expect(ticks).toBeGreaterThanOrEqual(Math.floor(WINDOW_CRAWL_SEC / DT) - 2);
+    expect(isInsideCompound(crawler.x, crawler.y, map)).toBe(true);
+    state.enemies.length = 0;
+
+    // 3. Brutes never crawl through narrow windows
+    const brute = spawnSpecificEnemy(state, 'brute', map, createRng(5), { x: cx, y: cy + outDir * 32 })!;
+    for (let t = 0; t < 30; t++) stepSimulation(state, { p1: createNeutralInput(state.tick + 1) });
+    expect(brute.crawlWindowId).toBeUndefined();
+    expect(brute.animState).not.toBe('crawl');
+    state.enemies.length = 0;
+
+    // 4. Reinforce Window Tier 1 (Wood Planks, 12 Salvage, 90 HP) -> blocks bullets & crawling
+    p.salvage = 100;
+    p.x = cx;
+    p.y = cy + inDir * 44;
+    const holdWin = () => {
+      const evs: SimEvent[] = [];
+      for (let i = 0; i < Math.ceil(WINDOW_HOLD_SEC / DT) + 1; i++) {
+        evs.push(...stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } }));
+      }
+      stepSimulation(state, { p1: createNeutralInput(state.tick + 1) });
+      return evs;
+    };
+    const woodEvs = holdWin();
+    expect(woodEvs).toContainEqual(expect.objectContaining({ type: 'window_barricaded', windowId: win.id, tier: 1 }));
+    expect([win.tier, win.hp, p.salvage]).toEqual([1, WINDOW_WOOD_HP, 100 - WINDOW_WOOD_COST]);
+
+    const blockedEnemy = spawnSpecificEnemy(state, 'swarmer', map, createRng(6), { x: cx, y: cy + outDir * 56 })!;
+    p.aimAngle = outDir > 0 ? Math.PI / 2 : -Math.PI / 2;
+    p.fireCooldown = 0;
+    const hpWoodBefore = blockedEnemy.hp;
+    fireWeapon(state, p, map, createRng(7), []);
+    expect(blockedEnemy.hp).toBe(hpWoodBefore); // Tier 1 wood blocks bullets
+    state.enemies.length = 0;
+
+    // 5. Upgrade Window Tier 2 (Steel Bars, 20 Salvage, Workbench T2, 190 HP) -> blocks crawl, lets bullets OUT
+    state.workbenchTier = 2;
+    const steelEvs = holdWin();
+    expect(steelEvs).toContainEqual(expect.objectContaining({ type: 'window_barricaded', windowId: win.id, tier: 2 }));
+    expect([win.tier, win.hp, p.salvage]).toEqual([2, WINDOW_STEEL_HP, 100 - WINDOW_WOOD_COST - WINDOW_STEEL_COST]);
+
+    const steelTarget = spawnSpecificEnemy(state, 'brute', map, createRng(8), { x: cx, y: cy + outDir * 56 })!;
+    p.aimAngle = outDir > 0 ? Math.PI / 2 : -Math.PI / 2;
+    p.fireCooldown = 0;
+    const hpSteelBefore = steelTarget.hp;
+    fireWeapon(state, p, map, createRng(9), []);
+    expect(steelTarget.hp).toBe(hpSteelBefore - WEAPONS.glock17.damage); // Steel bars allow bullets cleanly OUT
+
+    // 6. Checkpoint round-trip preserves window glass, tier, and HP
+    win.hp = 140;
+    const restored = restoreCheckpoint(serializeCheckpoint(state), map);
+    const restoredWin = restored.windows.find((w) => w.id === win.id)!;
+    expect(restoredWin).toMatchObject({ glassIntact: false, tier: 2, hp: 140, maxHp: WINDOW_STEEL_HP });
+  });
+
+  it('transitions zombie animState cleanly through bash, attack, crawl, and spit', () => {
+    const state = createGameState({ seed: 414, mapId: 'safehouse', players: [{ id: 'p1', name: 'Tester' }] });
+    const map = MAPS.safehouse;
+    const p = state.players.p1;
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 0;
+
+    // 1. bash: brute hitting a barricaded door
+    const door = state.barricades.find((b) => b.id === 'door_n')!;
+    door.hp = door.maxHp;
+    Object.assign(p, { x: door.x + door.w * 0.5, y: door.y + door.h + 70 });
+    const basher = spawnSpecificEnemy(state, 'brute', map, createRng(1), {
+      x: door.x + door.w * 0.5, y: door.y - ENEMY_CONFIGS.brute.radius - 2,
+    })!;
+    basher.attackCooldown = 0;
+    stepSimulation(state, {});
+    expect(basher.animState).toBe('bash');
+    expect(createSnapshot(state).enemies.find((e) => e.id === basher.id)?.animState).toBe('bash');
+    state.enemies.length = 0;
+
+    // 2. attack: swarmer punching a player in melee range
+    const attacker = spawnSpecificEnemy(state, 'swarmer', map, createRng(2), { x: p.x + 24, y: p.y })!;
+    attacker.attackCooldown = 0;
+    stepSimulation(state, {});
+    expect(attacker.animState).toBe('attack');
+    state.enemies.length = 0;
+
+    // 3. spit: spitter firing acid at clear LOS target + acid_splat on hit
+    const spitter = spawnSpecificEnemy(state, 'spitter', map, createRng(3), { x: p.x + 150, y: p.y })!;
+    spitter.attackCooldown = 0;
+    stepSimulation(state, {});
+    expect(spitter.animState).toBe('spit');
+    expect(state.projectiles.some((pr) => pr.kind === 'acid')).toBe(true);
+    let splatted = false;
+    for (let t = 0; t < 40 && !splatted; t++) {
+      const evs = stepSimulation(state, {});
+      if (evs.some((e) => e.type === 'acid_splat')) splatted = true;
+    }
+    expect(splatted).toBe(true);
+    state.enemies.length = 0;
+
+    // 4. crawl: swarmer climbing over an unboarded window
+    const win = state.windows[0];
+    const cx = win.x + win.w * 0.5;
+    const cy = win.y + win.h * 0.5;
+    const outX = win.orientation === 'v' ? (isInsideCompound(win.x - 36, cy, map) ? win.x + win.w + 26 : win.x - 26) : cx;
+    const outY = win.orientation === 'h' ? (isInsideCompound(cx, win.y - 36, map) ? win.y + win.h + 26 : win.y - 26) : cy;
+    const crawler = spawnSpecificEnemy(state, 'swarmer', map, createRng(4), { x: outX, y: outY })!;
+    let sawCrawl = false;
+    for (let t = 0; t < 25 && !sawCrawl; t++) {
+      stepSimulation(state, {});
+      if (crawler.animState === 'crawl') sawCrawl = true;
+    }
+    expect(sawCrawl).toBe(true);
   });
 });

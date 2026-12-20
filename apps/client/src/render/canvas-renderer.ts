@@ -17,6 +17,7 @@ import {
 } from '@chokepoint/engine';
 import { ActorPainter, SQUAD_COLORS } from './actors';
 import { DecalPool } from './decals';
+import { drawOrganicAcidGlobule, drawWindowUnit } from './effects';
 import { drawConcertinaWire, drawDeployable, drawHingedDoor } from './fortification-art';
 import type { SnapshotInterpolator } from './interp';
 import { CHUNK_BLEED, CHUNK_SIZE, MapChunkCache } from './map-chunks';
@@ -70,6 +71,8 @@ interface FloatingTextFx {
   maxAge: number;
 }
 
+type ParticleMaterial = SurfaceMaterial | 'acid' | 'glass';
+
 interface ImpactParticle {
   active: boolean;
   x: number;
@@ -80,10 +83,10 @@ interface ImpactParticle {
   age: number;
   maxAge: number;
   color: string;
-  material: SurfaceMaterial;
+  material: ParticleMaterial;
 }
 
-const MAX_PARTICLES = 140;
+const MAX_PARTICLES = 160;
 
 /**
  * Darkwood-inspired gritty cutaway 2D Canvas renderer.
@@ -117,12 +120,14 @@ export class CutawayRenderer {
   private decals = new DecalPool();
   private acidLast = new Map<string, { x: number; y: number }>();
   private acidSeen = new Set<string>();
+  private acidDropTimer = 0;
   private eventBatch = 0;
   private camFrameMs = -1;
   private offX = 0;
   private offY = 0;
   private lastShotKey = '';
   private readonly doorAngles = new Map<string, number>();
+  private readonly impactShudder = new Map<string, number>();
 
   // Smooth Day-Prep <-> Night-Siege lighting transition & lamp damage flicker
   private currentDarkness = 0;
@@ -175,6 +180,7 @@ export class CutawayRenderer {
     this.map = nextMap;
     this.chunks.setMap(nextMap);
     this.doorAngles.clear();
+    this.impactShudder.clear();
   }
 
   setMinimapAnchor(top: number, right: number): void {
@@ -189,7 +195,7 @@ export class CutawayRenderer {
   private spawnParticles(
     x: number,
     y: number,
-    material: SurfaceMaterial,
+    material: ParticleMaterial,
     count: number,
     baseAngle: number
   ): void {
@@ -202,9 +208,13 @@ export class CutawayRenderer {
       const speed =
         material === 'metal'
           ? 120 + ((k * 47) % 110)
-          : material === 'wood'
-            ? 75 + ((k * 37) % 90)
-            : 55 + ((k * 29) % 75);
+          : material === 'glass'
+            ? 85 + ((k * 53) % 105)
+            : material === 'acid'
+              ? 38 + ((k * 23) % 58)
+              : material === 'wood'
+                ? 75 + ((k * 37) % 90)
+                : 55 + ((k * 29) % 75);
 
       p.active = true;
       p.x = x;
@@ -218,6 +228,14 @@ export class CutawayRenderer {
         p.size = 2.6;
         p.maxAge = 0.24;
         p.color = k % 2 === 0 ? '#fef08a' : '#f59e0b';
+      } else if (material === 'glass') {
+        p.size = 3.2;
+        p.maxAge = 0.36;
+        p.color = k % 2 === 0 ? '#d8f1f5' : '#96c8d2';
+      } else if (material === 'acid') {
+        p.size = k % 3 === 0 ? 3.8 : 2.2;
+        p.maxAge = k % 3 === 0 ? 0.52 : 0.34;
+        p.color = k % 3 === 0 ? 'rgba(182, 232, 75, 0.55)' : k % 2 === 0 ? '#b6e84b' : '#4d8b28';
       } else if (material === 'wood') {
         p.size = 3.5;
         p.maxAge = 0.34;
@@ -366,9 +384,11 @@ export class CutawayRenderer {
           maxAge: 0.75,
         });
       } else if (ev.type === 'barricade_damaged') {
+        this.impactShudder.set(ev.barricadeId, 1);
         this.spawnParticles(ev.x, ev.y, ev.tier > 1 ? 'metal' : 'wood', 5, 0);
         this.lampFlickerTimer = Math.max(this.lampFlickerTimer, 0.75);
       } else if (ev.type === 'barricade_broken') {
+        this.impactShudder.set(ev.barricadeId, 1);
         this.spawnParticles(ev.x, ev.y, ev.tier > 1 ? 'metal' : 'wood', 12, 0);
         this.lampFlickerTimer = Math.max(this.lampFlickerTimer, 1.4);
       } else if (ev.type === 'trap_sprung') {
@@ -398,11 +418,47 @@ export class CutawayRenderer {
           maxAge: 0.9,
         });
       } else if (ev.type === 'door_kicked') {
+        this.impactShudder.set(ev.doorId, 0.7);
         this.spawnParticles(ev.x, ev.y, 'wood', 4, 0);
       } else if (ev.type === 'door_damaged') {
+        this.impactShudder.set(ev.doorId, 1);
         this.spawnParticles(ev.x, ev.y, 'wood', 6, 0);
       } else if (ev.type === 'door_broken') {
+        this.impactShudder.set(ev.doorId, 1);
         this.spawnParticles(ev.x, ev.y, 'wood', 11, 0);
+      } else if (ev.type === 'door_toggled') {
+        this.impactShudder.set(ev.doorId, 0.35);
+      } else if (ev.type === 'window_shattered') {
+        this.impactShudder.set(ev.windowId, 0.9);
+        this.spawnParticles(ev.x, ev.y, 'glass', 11, 0);
+        this.decals.add('glass', ev.x - 10, ev.y + 4, (ev.x * 0.13) % 6.28, 0.9);
+        this.decals.add('glass', ev.x + 12, ev.y - 5, (ev.y * 0.19) % 6.28, 0.8);
+      } else if (ev.type === 'window_barricaded') {
+        this.spawnParticles(ev.x, ev.y, ev.tier === 2 ? 'metal' : 'wood', 7, -Math.PI / 2);
+        this.texts.push({
+          x: ev.x,
+          y: ev.y - 14,
+          text: ev.tier === 2 ? 'STEEL BARS' : 'BOARDED',
+          color: '#fbbf24',
+          age: 0,
+          maxAge: 0.75,
+        });
+      } else if (ev.type === 'window_damaged') {
+        this.impactShudder.set(ev.windowId, 1);
+        this.spawnParticles(ev.x, ev.y, ev.tier === 2 ? 'metal' : 'wood', 6, 0);
+      } else if (ev.type === 'window_broken') {
+        this.impactShudder.set(ev.windowId, 1);
+        this.spawnParticles(ev.x, ev.y, ev.tier === 2 ? 'metal' : 'wood', 12, 0);
+      } else if (ev.type === 'acid_splat') {
+        this.decals.add('acid', ev.x, ev.y, (ev.x * 0.23 + ev.y * 0.17) % 6.28, 1.05);
+        this.spawnParticles(ev.x, ev.y, 'acid', 7, 0);
+        // Remove matching tracked projectile so trackAcidSplats does not double-decal
+        for (const [id, pos] of this.acidLast) {
+          if (Math.hypot(pos.x - ev.x, pos.y - ev.y) < 42) {
+            this.acidLast.delete(id);
+            break;
+          }
+        }
       } else if (ev.type === 'workbench_upgraded') {
         this.spawnParticles(ev.x, ev.y, 'metal', 10, -Math.PI / 2);
         this.texts.push({
@@ -600,6 +656,30 @@ export class CutawayRenderer {
     this.actors.update(dtSec);
     this.decals.update(dtSec);
     if (this.lampFlickerTimer > 0) this.lampFlickerTimer = Math.max(0, this.lampFlickerTimer - dtSec);
+    for (const [id, v] of this.impactShudder) {
+      const next = v - dtSec * 3.8;
+      if (next <= 0) this.impactShudder.delete(id);
+      else this.impactShudder.set(id, next);
+    }
+
+    // Emit 2-3 tiny pooled trailing acid droplets off flying Spitter bile globules
+    if (snap) {
+      this.acidDropTimer += dtSec;
+      if (this.acidDropTimer >= 0.055) {
+        this.acidDropTimer = 0;
+        for (const pr of snap.projectiles) {
+          if (pr.kind !== 'acid') continue;
+          const back = Math.atan2(-pr.vy, -pr.vx);
+          this.spawnParticles(
+            pr.x + Math.cos(back) * (pr.radius * 1.15),
+            pr.y + Math.sin(back) * (pr.radius * 1.15),
+            'acid',
+            2,
+            back,
+          );
+        }
+      }
+    }
 
     // Micro screen-shake (visual only; aim math uses the unshaken camera)
     this.shake = Math.max(0, this.shake - dtSec * 22);
@@ -646,7 +726,7 @@ export class CutawayRenderer {
       this.drawDrops(ctx, snap);
       this.actors.drawEnemies(ctx, snap, interpolator, dtSec, nowMs);
       this.actors.drawPlayers(ctx, snap, interpolator, localPlayerId, localAimAngle);
-      this.drawProjectiles(ctx, snap);
+      this.drawProjectiles(ctx, snap, nowMs);
       this.drawEffects(ctx);
     }
 
@@ -790,10 +870,18 @@ export class CutawayRenderer {
       const direction = door.orientation === 'h'
         ? Math.sign(door.y - (bounds.y + bounds.h / 2))
         : Math.sign(bounds.x + bounds.w / 2 - door.x);
-      const target = door.hp > 0 ? 0 : (direction || 1) * swing;
+      const isClosed = door.hp > 0 || door.doorOpen === false;
+      const target = isClosed ? 0 : (direction || 1) * swing;
       const angle = this.easeDoor(door.id, target, easing);
+      const shudder = this.impactShudder.get(door.id) ?? 0;
+      const jitter = shudder > 0 ? Math.sin(shudder * 76) * shudder * 2.8 : 0;
+      if (jitter !== 0) {
+        ctx.save();
+        ctx.translate(door.orientation === 'h' ? 0 : jitter, door.orientation === 'h' ? jitter : 0);
+      }
       drawHingedDoor(ctx, door, angle, door.interior ? 'wood' : outerMaterial,
         door.hp > 0 ? 1 - door.hp / door.maxHp : 0, door.hp > 0, false, door.tier);
+      if (jitter !== 0) ctx.restore();
     }
     for (const door of snap.interiorDoors) {
       let reinforced = false;
@@ -806,7 +894,17 @@ export class CutawayRenderer {
       if (reinforced) continue;
       const direction = door.orientation === 'h' ? door.swingDir : -door.swingDir;
       const angle = this.easeDoor(door.id, door.status === 'open' ? direction * swing : 0, easing);
+      const shudder = this.impactShudder.get(door.id) ?? 0;
+      const jitter = shudder > 0 ? Math.sin(shudder * 76) * shudder * 2.6 : 0;
+      if (jitter !== 0) {
+        ctx.save();
+        ctx.translate(door.orientation === 'h' ? 0 : jitter, door.orientation === 'h' ? jitter : 0);
+      }
       drawHingedDoor(ctx, door, angle, 'wood', 1 - door.hp / door.maxHp, false, door.status === 'broken');
+      if (jitter !== 0) ctx.restore();
+    }
+    for (const win of snap.windows ?? []) {
+      drawWindowUnit(ctx, win, this.impactShudder.get(win.id) ?? 0, outerMaterial);
     }
   }
 
@@ -937,79 +1035,238 @@ export class CutawayRenderer {
     for (const c of snap.containers) {
       if (Math.abs(c.x - this.camX) > halfW + 90 || Math.abs(c.y - this.camY) > halfH + 90) continue;
       const art = CONTAINER_ART[c.kind];
-      const x = c.x - art.w * art.scale / 2;
-      const y = c.y - art.h * art.scale / 2;
+      const w = art.w;
+      const h = art.h;
+      const x = c.x - (w * art.scale) / 2;
+      const y = c.y - (h * art.scale) / 2;
       ctx.save();
       ctx.translate(x, y);
       ctx.scale(art.scale, art.scale);
-      ctx.fillStyle = '#11141299';
+
+      // Grounded drop shadow
+      ctx.fillStyle = 'rgba(8, 10, 12, 0.52)';
       ctx.beginPath();
-      ctx.roundRect(5, 6, art.w, art.h, art.corner);
+      ctx.roundRect(5, 6, w, h, art.corner);
       ctx.fill();
+
+      // Main crate body shell with crisp dark ink outline
       ctx.fillStyle = art.body;
-      ctx.strokeStyle = '#151412';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#121412';
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.roundRect(0, 0, art.w, art.h, art.corner);
+      ctx.roundRect(0, 0, w, h, art.corner);
       ctx.fill();
       ctx.stroke();
 
       if (c.opened) {
-        ctx.fillStyle = '#151512';
-        ctx.fillRect(4, 4, art.w - 8, art.h - 8);
-        ctx.translate(art.w / 2, -2);
-        ctx.rotate(-0.19);
+        // Recessed interior cavity with visible floor planks / foam tray & inner lip shading
+        ctx.fillStyle = '#161512';
+        ctx.fillRect(4, 4, w - 8, h - 8);
+        // Inner wall depth shading (top-left darker shadow inside cavity)
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        ctx.fillRect(4, 4, w - 8, 4);
+        ctx.fillRect(4, 4, 4, h - 8);
+
+        if (c.kind === 'supply_crate') {
+          // Visible wooden interior floorboards + wood shavings
+          ctx.fillStyle = '#382a1c';
+          ctx.fillRect(6, 7, w - 12, h - 13);
+          ctx.fillStyle = '#1b140d';
+          for (let py = 12; py < h - 7; py += 6) ctx.fillRect(6, py, w - 12, 1.2);
+          ctx.fillStyle = '#8b6f47';
+          ctx.fillRect(10, 14, 7, 2);
+          ctx.fillRect(w - 19, h - 12, 6, 2);
+        } else if (c.kind === 'weapon_case') {
+          // Charcoal cut-foam rifle silhouette insert inside opened hard case
+          ctx.fillStyle = '#242724';
+          ctx.fillRect(6, 6, w - 12, h - 12);
+          ctx.fillStyle = '#121412';
+          ctx.fillRect(10, 9, w - 22, 5);
+          ctx.fillRect(18, 13, 8, 4);
+        } else if (c.kind === 'med_cabinet') {
+          // Divided steel interior tray with empty vial slots
+          ctx.fillStyle = '#3a4240';
+          ctx.fillRect(6, 7, w - 12, h - 13);
+          ctx.fillStyle = '#1c2220';
+          ctx.fillRect(6, h * 0.5, w - 12, 2);
+          ctx.fillStyle = '#b4b2a4';
+          ctx.fillRect(8, 10, 5, 4);
+        } else if (c.kind === 'tool_cache') {
+          // Empty steel tool tray dividers
+          ctx.fillStyle = '#382621';
+          ctx.fillRect(6, 7, w - 12, h - 13);
+          ctx.fillStyle = '#181412';
+          ctx.fillRect(6, 15, w - 12, 2);
+          ctx.fillRect(w * 0.5, 7, 2, 8);
+        } else {
+          // Patrol trunk carpeted interior well + spare tire outline
+          ctx.fillStyle = '#252b2e';
+          ctx.fillRect(6, 7, w - 12, h - 13);
+          ctx.strokeStyle = '#141718';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(w * 0.5, h * 0.52, Math.min(w, h) * 0.28, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Inner rim bevel around open mouth
+        ctx.strokeStyle = '#101210';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(4, 4, w - 8, h - 8);
+
+        // Hinged lid folded back cleanly along the top edge (anchored by 2 brass/iron hinges)
+        const lidH = Math.max(8, Math.min(13, h * 0.36));
+        ctx.fillStyle = 'rgba(8, 10, 12, 0.42)';
+        ctx.fillRect(3, -lidH - 1, w - 2, lidH + 2);
+
         ctx.fillStyle = art.body;
-        ctx.fillRect(-art.w / 2, -art.h * 0.5, art.w, art.h * 0.46);
-        ctx.strokeRect(-art.w / 2, -art.h * 0.5, art.w, art.h * 0.46);
+        ctx.fillRect(1, -lidH - 2, w - 2, lidH);
+        // Underside rim shadow of flipped lid
+        ctx.fillStyle = 'rgba(12, 14, 12, 0.38)';
+        ctx.fillRect(3, -lidH, w - 6, lidH - 4);
+        // Top highlight edge of flipped lid
+        ctx.fillStyle = 'rgba(220, 214, 195, 0.2)';
+        ctx.fillRect(2, -lidH - 1, w - 4, 2);
+        ctx.strokeStyle = '#121412';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(1, -lidH - 2, w - 2, lidH);
+
+        // Twin iron/brass hinge knuckles connecting lid to crate body
+        ctx.fillStyle = '#8b8572';
+        ctx.fillRect(7, -3.5, 6, 5);
+        ctx.fillRect(w - 13, -3.5, 6, 5);
+        ctx.strokeStyle = '#121412';
+        ctx.lineWidth = 1.1;
+        ctx.strokeRect(7, -3.5, 6, 5);
+        ctx.strokeRect(w - 13, -3.5, 6, 5);
+
         ctx.restore();
         continue;
       }
 
-      ctx.fillStyle = '#d9cba628';
-      ctx.fillRect(5, 4, art.w - 10, 3);
-      ctx.fillStyle = '#1f201b70';
-      ctx.fillRect(8, art.h - 6, art.w - 15, 2);
-      ctx.fillRect(14, 8, 8, 1);
+      // Closed container: top-left bevel highlight + bottom-right shade
+      ctx.fillStyle = 'rgba(228, 220, 196, 0.2)';
+      ctx.fillRect(3, 2.5, w - 6, 2.5);
+      ctx.fillRect(2.5, 3, 2.5, h - 6);
+      ctx.fillStyle = 'rgba(10, 12, 12, 0.32)';
+      ctx.fillRect(3, h - 4.5, w - 6, 2.5);
+      ctx.fillRect(w - 4.5, 3, 2.5, h - 6);
 
       switch (c.kind) {
         case 'weapon_case':
-          ctx.fillStyle = '#8d9581';
-          ctx.fillRect(8, art.h - 6, 7, 7);
-          ctx.fillRect(art.w - 15, art.h - 6, 7, 7);
-          ctx.fillStyle = '#171d15';
-          ctx.fillRect(23, art.h - 1, 14, 4);
+          // Molded tactical Pelican-style ribs + recessed latch clasps + front carry handle
+          ctx.fillStyle = 'rgba(16, 22, 14, 0.42)';
+          for (let rx = 12; rx <= w - 14; rx += 9) ctx.fillRect(rx, 4, 3, h - 8);
+          ctx.fillStyle = 'rgba(182, 194, 165, 0.16)';
+          for (let rx = 15; rx <= w - 14; rx += 9) ctx.fillRect(rx, 4, 1.5, h - 8);
+          // Corner bumper pads
+          ctx.fillStyle = '#252b22';
+          ctx.fillRect(1, 1, 6, 6);
+          ctx.fillRect(w - 7, 1, 6, 6);
+          ctx.fillRect(1, h - 7, 6, 6);
+          ctx.fillRect(w - 7, h - 7, 6, 6);
+          // Twin metal clamp latches + center handle
+          ctx.fillStyle = '#9aa08e';
+          ctx.fillRect(9, h - 5, 7, 6);
+          ctx.fillRect(w - 16, h - 5, 7, 6);
+          ctx.strokeStyle = '#121412';
+          ctx.lineWidth = 1.1;
+          ctx.strokeRect(9, h - 5, 7, 6);
+          ctx.strokeRect(w - 16, h - 5, 7, 6);
+          ctx.fillStyle = '#181c16';
+          ctx.fillRect(w * 0.5 - 8, h - 1, 16, 4);
           break;
         case 'med_cabinet':
-          ctx.fillStyle = '#8f3931';
-          ctx.fillRect(13, 9, 5, 19);
-          ctx.fillRect(6, 16, 19, 5);
-          ctx.fillStyle = '#383b36';
-          ctx.fillRect(23, 28, 6, 3);
+          // Enamel wall/field trauma box with beveled seam, distressed red cross, latch & top handle
+          ctx.strokeStyle = 'rgba(42, 46, 44, 0.35)';
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(4, 4, w - 8, h - 8);
+          // Subtle scuff grime
+          ctx.fillStyle = 'rgba(45, 42, 36, 0.16)';
+          ctx.fillRect(4, h - 14, w - 8, 10);
+          ctx.fillStyle = '#9b2c24';
+          ctx.fillRect(13, 10, 5, 19);
+          ctx.fillRect(6, 17, 19, 5);
+          ctx.strokeStyle = '#471512';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(13, 10, 5, 19);
+          // Steel latch clasp + hinges
+          ctx.fillStyle = '#383d3a';
+          ctx.fillRect(w - 4, 15, 4, 10);
+          ctx.fillStyle = '#6c726e';
+          ctx.fillRect(0, 8, 3, 5);
+          ctx.fillRect(0, h - 13, 3, 5);
           break;
         case 'patrol_trunk':
-          ctx.fillStyle = '#adaca0';
-          ctx.fillRect(6, 8, art.w - 12, 6);
-          ctx.fillStyle = '#933e35';
-          ctx.fillRect(3, art.h - 8, 7, 5);
-          ctx.fillRect(art.w - 10, art.h - 8, 7, 5);
-          ctx.fillStyle = '#b6a064';
-          ctx.fillRect(22, art.h - 5, 12, 4);
+          // Cruiser trunk lid seam, rear window edge, taillights, badge & chrome keyhole
+          ctx.fillStyle = '#9ca298';
+          ctx.fillRect(5, 5, w - 10, 6);
+          ctx.fillStyle = '#252f34';
+          ctx.fillRect(6, 13, w - 12, 2);
+          // Taillight clusters
+          ctx.fillStyle = '#992c24';
+          ctx.fillRect(3, h - 8, 9, 5);
+          ctx.fillRect(w - 12, h - 8, 9, 5);
+          ctx.fillStyle = '#d49a3a';
+          ctx.fillRect(10, h - 8, 3, 5);
+          ctx.fillRect(w - 13, h - 8, 3, 5);
+          // License plate + keyhole
+          ctx.fillStyle = '#c4c0ae';
+          ctx.fillRect(w * 0.5 - 7, h - 6, 14, 5);
+          ctx.fillStyle = '#181a18';
+          ctx.fillRect(w * 0.5 - 1.5, h - 11, 3, 3);
           break;
         case 'tool_cache':
-          for (let i = 8; i < art.h - 2; i += 8) {
-            ctx.fillStyle = '#4a2d26';
-            ctx.fillRect(2, i, art.w - 4, 2);
-            ctx.fillStyle = '#93918a';
-            ctx.fillRect(art.w / 2 - 7, i + 2, 14, 2);
-          }
+          // Weathered red steel mechanic's toolbox with recessed lid seam, clasp & tubular handle
+          ctx.fillStyle = '#5a2d24';
+          ctx.fillRect(3, 5, w - 6, 2);
+          ctx.fillRect(3, h - 7, w - 6, 2);
+          // Drawer/lid seam + brushed steel bar handle
+          ctx.fillStyle = '#2c1915';
+          ctx.fillRect(2, h * 0.5 - 1, w - 4, 2.5);
+          ctx.fillStyle = '#9ca098';
+          ctx.fillRect(w * 0.5 - 9, h * 0.5 - 3, 18, 4.5);
+          ctx.strokeStyle = '#141414';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(w * 0.5 - 9, h * 0.5 - 3, 18, 4.5);
+          // Corner rivets + brass latch
+          ctx.fillStyle = '#c49d56';
+          ctx.fillRect(w * 0.5 - 3, h - 4, 6, 5);
+          ctx.fillStyle = '#8b8e88';
+          ctx.fillRect(4, 4, 2, 2);
+          ctx.fillRect(w - 6, 4, 2, 2);
+          ctx.fillRect(4, h - 6, 2, 2);
+          ctx.fillRect(w - 6, h - 6, 2, 2);
           break;
         case 'supply_crate':
-          ctx.fillStyle = '#4e3927';
-          for (let i = 8; i < art.h - 2; i += 8) ctx.fillRect(1, i, art.w - 2, 1);
-          ctx.fillStyle = '#333530';
-          ctx.fillRect(6, 1, 4, art.h - 2);
-          ctx.fillRect(art.w - 10, 1, 4, art.h - 2);
+          // Beveled iron-strapped timber supply crate with wood plank seams, corner brackets & clasp
+          ctx.fillStyle = '#473321';
+          for (let py = 8; py < h - 4; py += 7) ctx.fillRect(3, py, w - 6, 1.4);
+          // Inner frame miter rails
+          ctx.strokeStyle = '#3c2a1b';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(4, 4, w - 8, h - 8);
+          // Twin riveted dark iron straps
+          ctx.fillStyle = '#292c2a';
+          ctx.fillRect(6, 1, 4.5, h - 2);
+          ctx.fillRect(w - 10.5, 1, 4.5, h - 2);
+          // Corner L-brackets
+          ctx.fillStyle = '#1e2220';
+          ctx.fillRect(1, 1, 6, 6);
+          ctx.fillRect(w - 7, 1, 6, 6);
+          ctx.fillRect(1, h - 7, 6, 6);
+          ctx.fillRect(w - 7, h - 7, 6, 6);
+          // Rivets + front iron clasp
+          ctx.fillStyle = '#9aa09a';
+          ctx.fillRect(7.2, 4, 2, 2);
+          ctx.fillRect(w - 9.2, 4, 2, 2);
+          ctx.fillRect(7.2, h - 6, 2, 2);
+          ctx.fillRect(w - 9.2, h - 6, 2, 2);
+          ctx.fillStyle = '#c2a668';
+          ctx.fillRect(w * 0.5 - 3.5, h - 4, 7, 4.5);
+          ctx.strokeStyle = '#121412';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(w * 0.5 - 3.5, h - 4, 7, 4.5);
           break;
       }
       ctx.restore();
@@ -1018,7 +1275,7 @@ export class CutawayRenderer {
         ctx.strokeStyle = art.dot;
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, Math.max(20, art.w * art.scale / 2 + 6), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * c.openProgress);
+        ctx.arc(c.x, c.y, Math.max(20, (w * art.scale) / 2 + 6), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * c.openProgress);
         ctx.stroke();
       }
       if (player?.status === 'alive' && Math.hypot(c.x - player.x, c.y - player.y) < 110) {
@@ -1136,13 +1393,10 @@ export class CutawayRenderer {
     }
   }
 
-  private drawProjectiles(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
+  private drawProjectiles(ctx: CanvasRenderingContext2D, snap: Snapshot, nowMs: number): void {
     for (const pr of snap.projectiles) {
       if (pr.kind === 'acid') {
-        ctx.fillStyle = '#a3e635';
-        ctx.beginPath();
-        ctx.arc(pr.x, pr.y, pr.radius, 0, Math.PI * 2);
-        ctx.fill();
+        drawOrganicAcidGlobule(ctx, pr, nowMs);
       } else if (pr.kind === 'jugg_round') {
         ctx.fillStyle = '#fb923c';
         ctx.beginPath();
@@ -1265,6 +1519,20 @@ export class CutawayRenderer {
         ctx.fillRect(pt.x - pt.size * 0.7, pt.y - 1.2, pt.size * 1.4, 2.4);
       } else if (pt.material === 'metal') {
         ctx.fillRect(pt.x - pt.size * 0.5, pt.y - pt.size * 0.5, pt.size, pt.size);
+      } else if (pt.material === 'glass') {
+        // Sharp angular translucent glass splinter
+        ctx.beginPath();
+        ctx.moveTo(pt.x - pt.size, pt.y);
+        ctx.lineTo(pt.x + pt.size * 0.3, pt.y - pt.size * 0.7);
+        ctx.lineTo(pt.x + pt.size, pt.y + pt.size * 0.4);
+        ctx.closePath();
+        ctx.fill();
+      } else if (pt.material === 'acid') {
+        // Sizzling bile mist & dripping droplets
+        const r = pt.size * (0.75 + 0.55 * (1 - a));
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.fill();
       } else {
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, pt.size * (0.6 + 0.5 * (1 - a)), 0, Math.PI * 2);

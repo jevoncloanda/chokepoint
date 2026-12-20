@@ -19,11 +19,18 @@ export const BREACHER_CHARGE_SEC = 0.55;
 export const BARRICADE_COST = 15;
 export const BARRICADE_MAX_HP = 120;
 export const BARRICADE_T3_HP_MUL = 1.25;
+export const BARRICADE_BUILD_HOLD_SEC = 0.42;
 export const STEEL_BARRICADE_COST = 25;
 export const SPIKED_BARRICADE_COST = 40;
 export const BARRICADE_UPGRADE_SEC = 0.6;
 export const WOOD_BREAKER_MULTIPLIER = 1.5;
 export const BULKHEAD_THORNS_DAMAGE = 18;
+export const WINDOW_WOOD_COST = 12;
+export const WINDOW_WOOD_HP = 90;
+export const WINDOW_STEEL_COST = 20;
+export const WINDOW_STEEL_HP = 190;
+export const WINDOW_CRAWL_SEC = 1.5;
+export const WINDOW_HOLD_SEC = 0.42;
 export const BEAR_TRAP_ROOT_SEC = 2.5;
 export const BEAR_TRAP_REARM_COST = 5;
 export const BEAR_TRAP_DAMAGE = 42;
@@ -60,6 +67,8 @@ export type MapId = SurvivalMapId | 'tutorial';
 export type TutorialStep = 0 | 1 | 2 | 3 | 4 | 5;
 export type WorkbenchTier = 1 | 2 | 3;
 export type BarricadeTier = 1 | 2 | 3;
+export type WindowBarricadeTier = 0 | 1 | 2;
+export type EnemyAnimState = 'move' | 'attack' | 'bash' | 'crawl' | 'spit';
 export type DeployableKind = 'bear_trap' | 'sandbag' | 'tripwire';
 export type InteriorDoorStatus = 'closed' | 'open' | 'broken';
 export type GameMode = 'standard' | 'marathon';
@@ -169,7 +178,7 @@ export interface PlayerState {
   dashDirY: number;
   interactProgress: number;
   interactTargetId: string | null;
-  interactTargetKind: 'container' | 'revive' | 'barricade' | null;
+  interactTargetKind: 'container' | 'revive' | 'barricade' | 'window' | null;
   ready: boolean;
   lastProcessedSeq: number;
   kills: number;
@@ -197,6 +206,18 @@ export interface EnemyState {
   attackCooldown: number;
   slowTimer: number;
   rootTimer?: number;
+  /** Compact action animation state synced in snapshots. */
+  animState?: EnemyAnimState;
+  animTimer?: number;
+  animPhase?: number;
+  animSwing?: 1 | -1;
+  /** Active window crawl state (engine-internal crossing interpolation). */
+  crawlWindowId?: string;
+  crawlTimer?: number;
+  crawlStartX?: number;
+  crawlStartY?: number;
+  crawlEndX?: number;
+  crawlEndY?: number;
   /** Marksman laser lock state (0..MARKSMAN_LOCK_SEC). */
   aimTimer?: number;
   aimTargetX?: number;
@@ -235,7 +256,25 @@ export interface DoorwayBarricadeState {
   orientation: 'h' | 'v';
   tier: BarricadeTier;
   interior?: true;
+  doubleDoor?: true;
   wasDamaged?: true;
+  /** Unbarricaded door leaf state: true = swung open, false = shut closed. */
+  doorOpen?: boolean;
+  /** Light leaf HP when shut without a barricade (enemies can bash it open). */
+  leafHp?: number;
+  hp: number;
+  maxHp: number;
+}
+
+export interface MapWindow extends Rect {
+  id: string;
+  label: string;
+  orientation: 'h' | 'v';
+}
+
+export interface WindowState extends MapWindow {
+  glassIntact: boolean;
+  tier: WindowBarricadeTier;
   hp: number;
   maxHp: number;
 }
@@ -278,6 +317,7 @@ export interface InteriorDoorState {
   hp: number;
   maxHp: number;
   swingDir: 1 | -1;
+  manualCloseTimer?: number;
 }
 
 export interface SupplyStationState {
@@ -365,7 +405,9 @@ export interface MapDef {
     h: number;
     orientation: 'h' | 'v';
     interiorDoor?: boolean;
+    doubleDoor?: true;
   }>;
+  windows: MapWindow[];
   trapSlots: Array<{
     id: string;
     kind: 'wire' | 'barrel';
@@ -436,6 +478,12 @@ export type SimEvent =
   | { type: 'barricade_built'; barricadeId: string; tier: BarricadeTier; x: number; y: number; hp: number }
   | { type: 'barricade_damaged'; barricadeId: string; tier: BarricadeTier; x: number; y: number; hp: number }
   | { type: 'barricade_broken'; barricadeId: string; tier: BarricadeTier; x: number; y: number }
+  | { type: 'door_toggled'; doorId: string; open: boolean; x: number; y: number; material: 'wood' | 'steel' }
+  | { type: 'window_shattered'; windowId: string; x: number; y: number }
+  | { type: 'window_barricaded'; windowId: string; tier: 1 | 2; x: number; y: number; hp: number }
+  | { type: 'window_damaged'; windowId: string; tier: 1 | 2; x: number; y: number; hp: number }
+  | { type: 'window_broken'; windowId: string; tier: 1 | 2; x: number; y: number }
+  | { type: 'acid_splat'; x: number; y: number }
   | { type: 'trap_placed'; trapId: string; kind: TrapSlotState['kind']; x: number; y: number }
   | { type: 'trap_sprung'; trapId: string; x: number; y: number }
   | { type: 'sandbag_hit'; x: number; y: number; broken: boolean }
@@ -475,6 +523,7 @@ export interface GameState {
   enemies: EnemyState[];
   projectiles: ProjectileState[];
   barricades: DoorwayBarricadeState[];
+  windows: WindowState[];
   traps: TrapSlotState[];
   worklamps: WorklampState[];
   interiorDoors: InteriorDoorState[];
@@ -509,6 +558,7 @@ export interface Snapshot {
   enemies: EnemyState[];
   projectiles: ProjectileState[];
   barricades: DoorwayBarricadeState[];
+  windows: WindowState[];
   traps: TrapSlotState[];
   worklamps: WorklampState[];
   interiorDoors: InteriorDoorState[];
@@ -544,7 +594,8 @@ export interface CheckpointData {
     salvage: number;
     kills: number;
   }>;
-  barricades: Array<{ id: string; hp: number; tier?: BarricadeTier; wasDamaged?: true }>;
+  barricades: Array<{ id: string; hp: number; tier?: BarricadeTier; wasDamaged?: true; doorOpen?: boolean }>;
+  windows?: Array<{ id: string; glassIntact: boolean; tier: WindowBarricadeTier; hp: number }>;
   traps: Array<{ id: string; built: boolean; hp: number; sprung?: true; ownerId?: string }>;
   worklamps?: Array<{ id: string; built: boolean; hp: number }>;
   interiorDoors?: Array<{ id: string; status: InteriorDoorStatus; hp: number }>;
@@ -552,11 +603,15 @@ export interface CheckpointData {
 
 export interface InteractPrompt {
   label: string;
+  /** Optional concise touch-only label (omits keyboard hints like [E]). */
+  touchLabel?: string;
   cost?: number;
   affordable?: boolean;
-  kind: 'revive' | 'container' | 'drop' | 'barricade' | 'trap' | 'worklamp' | 'bench' | 'interior_door';
+  kind: 'revive' | 'container' | 'drop' | 'barricade' | 'window' | 'trap' | 'worklamp' | 'bench' | 'interior_door';
   targetId: string;
   progress?: number;
   upgradeTier?: 2 | 3;
   deployable?: DeployableKind;
+  /** True when tapping toggles open/close for free while holding builds a barricade. */
+  dualTapHold?: boolean;
 }

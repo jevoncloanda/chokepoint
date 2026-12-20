@@ -772,172 +772,404 @@ function drawDressingDetail(ctx: CanvasRenderingContext2D, d: Dressing): void {
       break;
     }
     case 'bed': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 7, 0.42);
-      ctx.fillStyle = '#332418';
-      ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.fillStyle = d.color;
+      castShadow(ctx, d.x, d.y, d.w, d.h, 7, 0.44);
       const vertical = d.h > d.w;
-      ctx.fillRect(d.x + 3, d.y + 3, d.w - 6, d.h - 6);
-      // Rumpled blanket fold shadow & crease
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.26)';
+      // Timber bedframe + heavier headboard rail
+      ctx.fillStyle = '#312217';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = '#473323';
+      if (vertical) {
+        ctx.fillRect(d.x + 1, d.y + 1, d.w - 2, 5);
+        ctx.fillRect(d.x + 1, d.y + d.h - 4, d.w - 2, 3);
+      } else {
+        ctx.fillRect(d.x + 1, d.y + 1, 5, d.h - 2);
+        ctx.fillRect(d.x + d.w - 4, d.y + 1, 3, d.h - 2);
+      }
+      // Pale worn under-sheet visible near head end
+      ctx.fillStyle = '#9c9689';
+      ctx.fillRect(d.x + 4, d.y + 4, d.w - 8, d.h - 8);
+      // Folded quilted blanket covering lower 72% of mattress
+      ctx.fillStyle = d.color;
+      if (vertical) {
+        ctx.fillRect(d.x + 4, d.y + Math.round(d.h * 0.27), d.w - 8, Math.round(d.h * 0.69));
+      } else {
+        ctx.fillRect(d.x + Math.round(d.w * 0.27), d.y + 4, Math.round(d.w * 0.69), d.h - 8);
+      }
+      // Rumpled blanket fold shadow & soft top-left fabric highlight
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
       if (vertical) {
         ctx.beginPath();
-        ctx.moveTo(d.x + 3, d.y + d.h * 0.42);
-        ctx.quadraticCurveTo(d.x + d.w * 0.5, d.y + d.h * 0.5, d.x + d.w - 3, d.y + d.h * 0.44);
-        ctx.lineTo(d.x + d.w - 3, d.y + d.h * 0.56);
-        ctx.lineTo(d.x + 3, d.y + d.h * 0.52);
+        ctx.moveTo(d.x + 4, d.y + d.h * 0.45);
+        ctx.quadraticCurveTo(d.x + d.w * 0.5, d.y + d.h * 0.54, d.x + d.w - 4, d.y + d.h * 0.47);
+        ctx.lineTo(d.x + d.w - 4, d.y + d.h * 0.58);
+        ctx.lineTo(d.x + 4, d.y + d.h * 0.54);
         ctx.closePath();
         ctx.fill();
+        ctx.fillStyle = 'rgba(225, 218, 200, 0.14)';
+        ctx.fillRect(d.x + 5, d.y + Math.round(d.h * 0.27), d.w - 10, 2.5);
       } else {
         ctx.beginPath();
-        ctx.moveTo(d.x + d.w * 0.44, d.y + 3);
-        ctx.quadraticCurveTo(d.x + d.w * 0.52, d.y + d.h * 0.5, d.x + d.w * 0.46, d.y + d.h - 3);
-        ctx.lineTo(d.x + d.w * 0.58, d.y + d.h - 3);
-        ctx.lineTo(d.x + d.w * 0.54, d.y + 3);
+        ctx.moveTo(d.x + d.w * 0.45, d.y + 4);
+        ctx.quadraticCurveTo(d.x + d.w * 0.54, d.y + d.h * 0.5, d.x + d.w * 0.47, d.y + d.h - 4);
+        ctx.lineTo(d.x + d.w * 0.58, d.y + d.h - 4);
+        ctx.lineTo(d.x + d.w * 0.54, d.y + 4);
         ctx.closePath();
         ctx.fill();
+        ctx.fillStyle = 'rgba(225, 218, 200, 0.14)';
+        ctx.fillRect(d.x + Math.round(d.w * 0.27), d.y + 5, 2.5, d.h - 10);
       }
-      // Weathered off-white pillows with crease shadow
-      ctx.fillStyle = '#aba69a';
+      // Stained off-white pillow with center crease & outline
+      ctx.fillStyle = '#b4afa2';
+      ctx.strokeStyle = '#332f28';
+      ctx.lineWidth = 1.1;
       if (vertical) {
-        ctx.fillRect(d.x + 7, d.y + 6, d.w - 14, 17);
-        ctx.fillStyle = 'rgba(0,0,0,0.22)';
-        ctx.fillRect(d.x + 7, d.y + 21, d.w - 14, 3);
+        ctx.fillRect(d.x + 8, d.y + 8, d.w - 16, 16);
+        ctx.strokeRect(d.x + 8, d.y + 8, d.w - 16, 16);
+        ctx.fillStyle = 'rgba(28, 22, 16, 0.22)';
+        ctx.fillRect(d.x + 11, d.y + 15, d.w - 22, 2);
       } else {
-        ctx.fillRect(d.x + 6, d.y + 7, 17, d.h - 14);
-        ctx.fillStyle = 'rgba(0,0,0,0.22)';
-        ctx.fillRect(d.x + 21, d.y + 7, 3, d.h - 14);
+        ctx.fillRect(d.x + 8, d.y + 8, 16, d.h - 16);
+        ctx.strokeRect(d.x + 8, d.y + 8, 16, d.h - 16);
+        ctx.fillStyle = 'rgba(28, 22, 16, 0.22)';
+        ctx.fillRect(d.x + 15, d.y + 11, 2, d.h - 22);
       }
-      ctx.strokeStyle = '#140f0a';
-      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#121412';
+      ctx.lineWidth = 2;
       ctx.strokeRect(d.x, d.y, d.w, d.h);
       break;
     }
     case 'shelf': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.42);
-      ctx.fillStyle = '#3b2e21';
-      ctx.fillRect(d.x, d.y, d.w, d.h);
+      // Detailed weathered dark-timber supply shelf with recessed bays, tins, bottles & stacked binders
+      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.45);
       const vertical = d.h > d.w;
-      const n = Math.floor((vertical ? d.h : d.w) / 14);
-      const colors = ['#5c3d28', '#2d4356', '#695c3c', '#4b344a', '#354b33'];
-      for (let i = 0; i < n; i++) {
-        ctx.fillStyle = colors[i % colors.length];
-        if (vertical) ctx.fillRect(d.x + 3, d.y + 3 + i * 14, d.w - 6, 10);
-        else ctx.fillRect(d.x + 3 + i * 14, d.y + 3, 10, d.h - 6);
+      const len = vertical ? d.h : d.w;
+      const depth = vertical ? d.w : d.h;
+      ctx.save();
+      ctx.translate(d.x + d.w * 0.5, d.y + d.h * 0.5);
+      if (vertical) ctx.rotate(Math.PI / 2);
+      const hx = len * 0.5;
+      const hy = depth * 0.5;
+
+      // Dark wooden carcass + recessed interior shadow
+      ctx.fillStyle = '#382a1d';
+      ctx.fillRect(-hx, -hy, len, depth);
+      ctx.fillStyle = '#1d1610';
+      ctx.fillRect(-hx + 3, -hy + 3, len - 6, depth - 6);
+      // Top-left timber rim highlight
+      ctx.fillStyle = 'rgba(196, 166, 126, 0.2)';
+      ctx.fillRect(-hx + 2, -hy + 1.5, len - 4, 2);
+
+      // Partitioned shelf bays populated with realistic survival clutter
+      const bayW = 26;
+      const bays = Math.max(2, Math.floor((len - 6) / bayW));
+      const actualBayW = (len - 6) / bays;
+      for (let i = 0; i < bays; i++) {
+        const bx = -hx + 3 + i * actualBayW;
+        // Shelf timber divider post
+        if (i > 0) {
+          ctx.fillStyle = '#473626';
+          ctx.fillRect(bx - 1.5, -hy + 2, 3, depth - 4);
+        }
+        const hSeed = hash2(Math.round(d.x + i * 19), Math.round(d.y + i * 7), 301);
+        if (hSeed < 0.34) {
+          // Cylindrical steel supply tins / canned rations
+          ctx.fillStyle = '#6b7268';
+          ctx.beginPath();
+          ctx.arc(bx + 7, 0, Math.min(4.5, hy - 4), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#141614';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = '#8b4235';
+          ctx.beginPath();
+          ctx.arc(bx + 17, -1, Math.min(4.2, hy - 4.2), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(230, 232, 224, 0.35)';
+          ctx.fillRect(bx + 5.5, -2.5, 2.5, 1.5);
+        } else if (hSeed < 0.68) {
+          // Stacked manila folders & dark bound ledger
+          ctx.fillStyle = '#9b8d6f';
+          ctx.fillRect(bx + 4, -hy + 4.5, Math.min(17, actualBayW - 8), depth - 9);
+          ctx.strokeStyle = '#1b1712';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bx + 4, -hy + 4.5, Math.min(17, actualBayW - 8), depth - 9);
+          ctx.fillStyle = '#3a4b52';
+          ctx.fillRect(bx + 7, -hy + 6, Math.min(11, actualBayW - 12), depth - 12);
+          ctx.fillStyle = 'rgba(220, 214, 198, 0.25)';
+          ctx.fillRect(bx + 8, -hy + 7, Math.min(9, actualBayW - 14), 1.5);
+        } else {
+          // Glass bottles + folded cloth bandage pack
+          ctx.fillStyle = '#4e7568';
+          ctx.beginPath();
+          ctx.arc(bx + 6.5, -1.5, Math.min(3.6, hy - 4.5), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#b9ddd2';
+          ctx.fillRect(bx + 5.5, -3, 1.8, 1.8);
+          ctx.fillStyle = '#b7b2a2';
+          ctx.fillRect(bx + 12, -hy + 4.5, Math.min(10, actualBayW - 15), depth - 9);
+          ctx.strokeStyle = '#23201b';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bx + 12, -hy + 4.5, Math.min(10, actualBayW - 15), depth - 9);
+        }
       }
-      ctx.strokeStyle = '#14100c';
-      ctx.lineWidth = 1.6;
-      ctx.strokeRect(d.x, d.y, d.w, d.h);
+
+      // Crisp dark ink outer contour
+      ctx.strokeStyle = '#121412';
+      ctx.lineWidth = 1.9;
+      ctx.strokeRect(-hx, -hy, len, depth);
+      ctx.restore();
       break;
     }
     case 'desk': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 7, 0.44);
+      castShadow(ctx, d.x, d.y, d.w, d.h, 7, 0.46);
       ctx.fillStyle = '#473422';
       ctx.fillRect(d.x, d.y, d.w, d.h);
-      // Wood grain lines + top bevel
-      ctx.fillStyle = 'rgba(20, 12, 6, 0.3)';
-      ctx.fillRect(d.x + 2, d.y + d.h * 0.45, d.w - 4, 1.2);
-      ctx.fillStyle = 'rgba(180, 150, 115, 0.14)';
+      // Wood grain seams + top-left bevel highlight + bottom-right shade
+      ctx.fillStyle = 'rgba(20, 12, 6, 0.34)';
+      ctx.fillRect(d.x + 2, d.y + d.h * 0.44, d.w - 4, 1.3);
+      ctx.fillRect(d.x + 2, d.y + d.h * 0.72, d.w - 4, 1.1);
+      ctx.fillStyle = 'rgba(205, 174, 134, 0.18)';
       ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, 2.5);
-      // Radio / monitor & keyboard silhouette
+      ctx.fillStyle = 'rgba(10, 8, 6, 0.32)';
+      ctx.fillRect(d.x + 2, d.y + d.h - 4, d.w - 4, 2.5);
+      // CRT monitor / radio console + keyboard + tiny indicator LED
       ctx.fillStyle = '#191f26';
-      ctx.fillRect(d.x + d.w * 0.36, d.y + 5, 22, 12);
+      ctx.fillRect(d.x + d.w * 0.36, d.y + 5, 22, 13);
+      ctx.strokeStyle = '#0d1012';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(d.x + d.w * 0.36, d.y + 5, 22, 13);
       ctx.fillStyle = '#2d3744';
-      ctx.fillRect(d.x + d.w * 0.38, d.y + 19, 18, 5);
-      // Scattered skewed papers
+      ctx.fillRect(d.x + d.w * 0.38, d.y + 20, 18, 5);
+      ctx.fillStyle = '#5a8f63';
+      ctx.fillRect(d.x + d.w * 0.36 + 18, d.y + 14, 2, 2);
+      // Open manila folder with skewed papers & pen
       ctx.save();
-      ctx.translate(d.x + 15, d.y + 14);
+      ctx.translate(d.x + 16, d.y + 15);
       ctx.rotate(-0.18);
-      ctx.fillStyle = '#b9b4a4';
-      ctx.fillRect(-7, -5, 13, 10);
-      ctx.fillStyle = 'rgba(30, 30, 30, 0.35)';
-      ctx.fillRect(-5, -2, 8, 1);
-      ctx.fillRect(-5, 1, 6, 1);
+      ctx.fillStyle = '#9c865b';
+      ctx.fillRect(-9, -6, 17, 12);
+      ctx.fillStyle = '#c4bfb0';
+      ctx.fillRect(-6, -4, 12, 9);
+      ctx.fillStyle = 'rgba(28, 28, 28, 0.42)';
+      ctx.fillRect(-4, -2, 8, 1);
+      ctx.fillRect(-4, 1, 6, 1);
+      ctx.fillRect(-4, 3, 7, 1);
       ctx.restore();
-      // Desk lamp silhouette
-      ctx.fillStyle = '#262b30';
+      // Articulated brass/iron desk lamp with hood shade
+      ctx.strokeStyle = '#1d2226';
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(d.x + d.w - 11, d.y + 10, 5, 0, Math.PI * 2);
+      ctx.moveTo(d.x + d.w - 11, d.y + 10);
+      ctx.lineTo(d.x + d.w - 18, d.y + 18);
+      ctx.stroke();
+      ctx.fillStyle = '#2e363b';
+      ctx.beginPath();
+      ctx.arc(d.x + d.w - 11, d.y + 10, 5.2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#15100b';
-      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#101212';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = '#a89f86';
+      ctx.beginPath();
+      ctx.arc(d.x + d.w - 12.5, d.y + 8.5, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#121412';
+      ctx.lineWidth = 2;
       ctx.strokeRect(d.x, d.y, d.w, d.h);
 
-      // Scuffed swivel chair with shadow
-      const cx = d.chair === 'e' ? d.x + d.w + 12 : d.chair === 'w' ? d.x - 12 : d.x + d.w / 2;
-      const cy = d.chair === 's' ? d.y + d.h + 12 : d.chair === 'n' ? d.y - 12 : d.y + d.h / 2;
-      ctx.fillStyle = 'rgba(8, 10, 14, 0.4)';
+      // Tucked swivel chair with caster wheel legs & curved backrest
+      const cx = d.chair === 'e' ? d.x + d.w + 13 : d.chair === 'w' ? d.x - 13 : d.x + d.w / 2;
+      const cy = d.chair === 's' ? d.y + d.h + 13 : d.chair === 'n' ? d.y - 13 : d.y + d.h / 2;
+      ctx.fillStyle = 'rgba(8, 10, 14, 0.44)';
       ctx.beginPath();
-      ctx.arc(cx + 3, cy + 4, 9.5, 0, Math.PI * 2);
+      ctx.arc(cx + 3, cy + 4, 10, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#242930';
+      // 5-spoke base
+      ctx.strokeStyle = '#181c20';
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+      for (let s = 0; s < 5; s++) {
+        const a = (s / 5) * Math.PI * 2;
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(a) * 11, cy + Math.sin(a) * 11);
+      }
+      ctx.stroke();
+      ctx.fillStyle = '#293038';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 8.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#0e1114';
+      ctx.strokeStyle = '#101212';
       ctx.lineWidth = 1.6;
+      ctx.stroke();
+      // Backrest bar facing away from desk
+      const bAngle = d.chair === 'e' ? 0 : d.chair === 'w' ? Math.PI : d.chair === 's' ? Math.PI / 2 : -Math.PI / 2;
+      ctx.strokeStyle = '#1a2026';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 9.5, bAngle - 0.85, bAngle + 0.85);
       ctx.stroke();
       break;
     }
     case 'lcounter': {
-      castShadow(ctx, d.x, d.y, d.w, d.leg, 7, 0.42);
-      castShadow(ctx, d.x, d.y, d.leg, d.h, 7, 0.42);
+      castShadow(ctx, d.x, d.y, d.w, d.leg, 7, 0.44);
+      castShadow(ctx, d.x, d.y, d.leg, d.h, 7, 0.44);
       ctx.fillStyle = '#4a3d31';
       ctx.fillRect(d.x, d.y, d.w, d.leg);
       ctx.fillRect(d.x, d.y, d.leg, d.h);
-      // Scuffed stone countertop
+      // Scuffed stone countertop with directional bevel
       ctx.fillStyle = '#7b766c';
       ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, d.leg - 4);
       ctx.fillRect(d.x + 2, d.y + 2, d.leg - 4, d.h - 4);
-      ctx.fillStyle = 'rgba(220, 214, 200, 0.14)';
-      ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, 2);
-      // Recessed stainless sink basin + drain
-      ctx.fillStyle = '#474e56';
-      ctx.fillRect(d.x + d.w - 28, d.y + 4, 20, d.leg - 8);
-      ctx.fillStyle = '#262b30';
+      ctx.fillStyle = 'rgba(225, 220, 205, 0.18)';
+      ctx.fillRect(d.x + 2, d.y + 2, d.w - 4, 2.2);
+      ctx.fillRect(d.x + 2, d.y + 2, 2.2, d.h - 4);
+      // Recessed stainless sink basin, drain & chrome faucet
+      ctx.fillStyle = '#3f474e';
+      ctx.fillRect(d.x + d.w - 29, d.y + 4, 22, d.leg - 8);
+      ctx.strokeStyle = '#1a1e22';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(d.x + d.w - 29, d.y + 4, 22, d.leg - 8);
+      ctx.fillStyle = '#1e2226';
       ctx.beginPath();
-      ctx.arc(d.x + d.w - 18, d.y + d.leg * 0.5, 2.2, 0, Math.PI * 2);
+      ctx.arc(d.x + d.w - 18, d.y + d.leg * 0.52, 2.4, 0, Math.PI * 2);
       ctx.fill();
-      // Subtle counter clutter (plate / mug)
-      ctx.fillStyle = '#9b9589';
+      ctx.fillStyle = '#aeb6bc';
+      ctx.fillRect(d.x + d.w - 19, d.y + 2, 2.5, 6);
+      // Cutting board & coffee mug clutter
+      ctx.fillStyle = '#6c5136';
+      ctx.fillRect(d.x + 5, d.y + d.leg + 12, d.leg - 10, 18);
+      ctx.strokeStyle = '#241a10';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(d.x + 5, d.y + d.leg + 12, d.leg - 10, 18);
+      ctx.fillStyle = '#a9a295';
       ctx.beginPath();
       ctx.arc(d.x + 11, d.y + d.h - 14, 4.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#1b1612';
-      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#121412';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#362317';
+      ctx.beginPath();
+      ctx.arc(d.x + 11, d.y + d.h - 14, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#121412';
+      ctx.lineWidth = 2;
       ctx.strokeRect(d.x, d.y, d.w, d.leg);
       ctx.strokeRect(d.x, d.y, d.leg, d.h);
       break;
     }
     case 'bunk': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 5, 0.42);
-      ctx.fillStyle = '#3b424b';
+      castShadow(ctx, d.x, d.y, d.w, d.h, 5, 0.44);
+      // Riveted steel cell cot frame
+      ctx.fillStyle = '#333b42';
       ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.fillStyle = '#5c646d';
+      ctx.fillStyle = '#5e666e';
       ctx.fillRect(d.x + 3, d.y + 3, d.w - 6, d.h - 6);
-      ctx.fillStyle = '#8b9096';
+      // Folded wool prison blanket + crease
+      ctx.fillStyle = '#474f56';
+      ctx.fillRect(d.x + 3, d.y + d.h * 0.36, d.w - 6, d.h * 0.58);
+      ctx.fillStyle = 'rgba(0,0,0,0.26)';
+      ctx.fillRect(d.x + 3, d.y + d.h * 0.54, d.w - 6, 3.5);
+      // Thin institutional pillow with outline
+      ctx.fillStyle = '#9aa0a4';
       ctx.fillRect(d.x + 5, d.y + 5, d.w - 10, 12);
-      ctx.fillStyle = 'rgba(0,0,0,0.22)';
-      ctx.fillRect(d.x + 3, d.y + d.h * 0.5, d.w - 6, 4);
-      ctx.strokeStyle = '#14181e';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#252a30';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(d.x + 5, d.y + 5, d.w - 10, 12);
+      // Corner steel posts
+      ctx.fillStyle = '#1b2024';
+      ctx.fillRect(d.x, d.y, 4, 4);
+      ctx.fillRect(d.x + d.w - 4, d.y, 4, 4);
+      ctx.fillRect(d.x, d.y + d.h - 4, 4, 4);
+      ctx.fillRect(d.x + d.w - 4, d.y + d.h - 4, 4, 4);
+      ctx.strokeStyle = '#101316';
+      ctx.lineWidth = 1.9;
       ctx.strokeRect(d.x, d.y, d.w, d.h);
       break;
     }
     case 'rack': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.42);
-      ctx.fillStyle = '#262c34';
-      ctx.fillRect(d.x, d.y, d.w, d.h);
+      // Industrial bolted steel warehouse rack with strapped crates, red jerrycan & coiled hose
+      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.45);
       const vertical = d.h > d.w;
-      const n = Math.floor((vertical ? d.h : d.w) / 20);
-      for (let i = 0; i < n; i++) {
-        ctx.fillStyle = i % 3 === 0 ? '#785f45' : '#4a525c';
-        if (vertical) ctx.fillRect(d.x + 3, d.y + 3 + i * 20, d.w - 6, 15);
-        else ctx.fillRect(d.x + 3 + i * 20, d.y + 3, 15, d.h - 6);
+      const len = vertical ? d.h : d.w;
+      const depth = vertical ? d.w : d.h;
+      ctx.save();
+      ctx.translate(d.x + d.w * 0.5, d.y + d.h * 0.5);
+      if (vertical) ctx.rotate(Math.PI / 2);
+      const hx = len * 0.5;
+      const hy = depth * 0.5;
+
+      // Steel rail bed + perforated slat shadow
+      ctx.fillStyle = '#242a30';
+      ctx.fillRect(-hx, -hy, len, depth);
+      ctx.fillStyle = '#161a1e';
+      ctx.fillRect(-hx + 3, -hy + 3, len - 6, depth - 6);
+      ctx.fillStyle = 'rgba(176, 188, 196, 0.16)';
+      ctx.fillRect(-hx + 2, -hy + 1.5, len - 4, 2);
+
+      const bayW = 34;
+      const bays = Math.max(2, Math.floor((len - 6) / bayW));
+      const actualBayW = (len - 6) / bays;
+      for (let i = 0; i < bays; i++) {
+        const bx = -hx + 3 + i * actualBayW;
+        if (i > 0) {
+          ctx.fillStyle = '#38414a';
+          ctx.fillRect(bx - 1.5, -hy + 2, 3, depth - 4);
+        }
+        const seed = hash2(Math.round(d.x + i * 29), Math.round(d.y + i * 13), 407);
+        if (seed < 0.36) {
+          // Taped cardboard / timber supply box with cross strapping
+          const bw = Math.min(24, actualBayW - 6);
+          ctx.fillStyle = '#6f583e';
+          ctx.fillRect(bx + 3, -hy + 4, bw, depth - 8);
+          ctx.fillStyle = '#9c8360';
+          ctx.fillRect(bx + 3, -1.5, bw, 3);
+          ctx.strokeStyle = '#151412';
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(bx + 3, -hy + 4, bw, depth - 8);
+        } else if (seed < 0.68) {
+          // Red fuel jerrycan + dark olive ammo tin
+          ctx.fillStyle = '#7e2a22';
+          ctx.fillRect(bx + 3, -hy + 4, 11, depth - 8);
+          ctx.strokeStyle = '#141212';
+          ctx.lineWidth = 1.1;
+          ctx.strokeRect(bx + 3, -hy + 4, 11, depth - 8);
+          ctx.fillStyle = '#b9a362';
+          ctx.fillRect(bx + 7, -hy + 5, 3, 2.5);
+          ctx.fillStyle = '#3b4a32';
+          ctx.fillRect(bx + 16, -hy + 5, Math.min(12, actualBayW - 19), depth - 10);
+          ctx.strokeRect(bx + 16, -hy + 5, Math.min(12, actualBayW - 19), depth - 10);
+        } else {
+          // Coiled industrial cable/hose + metal toolbox
+          ctx.strokeStyle = '#4f585e';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(bx + 10, 0, Math.min(6, hy - 4), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = '#181c20';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.arc(bx + 10, 0, Math.min(3.5, hy - 6), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#4a5560';
+          ctx.fillRect(bx + 19, -hy + 4.5, Math.min(11, actualBayW - 22), depth - 9);
+          ctx.strokeStyle = '#121518';
+          ctx.strokeRect(bx + 19, -hy + 4.5, Math.min(11, actualBayW - 22), depth - 9);
+        }
       }
-      ctx.strokeStyle = '#0e1217';
-      ctx.lineWidth = 1.6;
-      ctx.strokeRect(d.x, d.y, d.w, d.h);
+
+      // Heavy bolted corner uprights
+      ctx.fillStyle = '#4d5863';
+      ctx.fillRect(-hx, -hy, 4, 4);
+      ctx.fillRect(hx - 4, -hy, 4, 4);
+      ctx.fillRect(-hx, hy - 4, 4, 4);
+      ctx.fillRect(hx - 4, hy - 4, 4, 4);
+      ctx.strokeStyle = '#101214';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-hx, -hy, len, depth);
+      ctx.restore();
       break;
     }
     case 'seal': {
@@ -962,31 +1194,51 @@ function drawDressingDetail(ctx: CanvasRenderingContext2D, d: Dressing): void {
       break;
     }
     case 'gurney': {
-      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.4);
+      castShadow(ctx, d.x, d.y, d.w, d.h, 6, 0.44);
+      // Exposed corner caster wheels
+      ctx.fillStyle = '#1a1e20';
+      ctx.fillRect(d.x - 2, d.y + 4, 3, 6);
+      ctx.fillRect(d.x + d.w - 1, d.y + 4, 3, 6);
+      ctx.fillRect(d.x - 2, d.y + d.h - 10, 3, 6);
+      ctx.fillRect(d.x + d.w - 1, d.y + d.h - 10, 3, 6);
       // Weathered steel frame + rails
       ctx.fillStyle = '#4e585a';
       ctx.fillRect(d.x, d.y, d.w, d.h);
-      // Stained pale mint-grey mattress pad
+      // Stained pale mint-grey mattress pad + top-left bevel
       ctx.fillStyle = '#9aa39c';
       ctx.fillRect(d.x + 4, d.y + 4, d.w - 8, d.h - 8);
-      // Dried rust/grime blotch on sheet
-      ctx.fillStyle = 'rgba(72, 42, 34, 0.24)';
+      ctx.fillStyle = 'rgba(225, 232, 224, 0.22)';
+      ctx.fillRect(d.x + 4, d.y + 4, d.w - 8, 2.5);
+      // Wrinkled sheet fold + dried rust/blood blotch on sheet
+      ctx.fillStyle = 'rgba(30, 36, 34, 0.2)';
       ctx.beginPath();
-      ctx.ellipse(d.x + d.w * 0.52, d.y + d.h * 0.56, d.w * 0.28, d.h * 0.18, 0.25, 0, Math.PI * 2);
+      ctx.moveTo(d.x + 4, d.y + d.h * 0.36);
+      ctx.quadraticCurveTo(d.x + d.w * 0.5, d.y + d.h * 0.44, d.x + d.w - 4, d.y + d.h * 0.38);
+      ctx.lineTo(d.x + d.w - 4, d.y + d.h * 0.43);
+      ctx.lineTo(d.x + 4, d.y + d.h * 0.41);
+      ctx.closePath();
       ctx.fill();
-      // Pillow at head end
+      ctx.fillStyle = 'rgba(78, 36, 28, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(d.x + d.w * 0.52, d.y + d.h * 0.58, d.w * 0.28, d.h * 0.18, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      // Pillow at head end with head-indent crease
       ctx.fillStyle = '#b9beb6';
+      ctx.strokeStyle = '#3a4240';
+      ctx.lineWidth = 1;
       if (d.h >= d.w) {
         ctx.fillRect(d.x + 7, d.y + 7, d.w - 14, 15);
+        ctx.strokeRect(d.x + 7, d.y + 7, d.w - 14, 15);
       } else {
         ctx.fillRect(d.x + 7, d.y + 7, 15, d.h - 14);
+        ctx.strokeRect(d.x + 7, d.y + 7, 15, d.h - 14);
       }
-      // Side guardrails
-      ctx.strokeStyle = '#202628';
+      // Side guardrails + crisp dark ink outline
+      ctx.strokeStyle = '#121616';
       ctx.lineWidth = 2;
       ctx.strokeRect(d.x + 1, d.y + 1, d.w - 2, d.h - 2);
-      ctx.strokeStyle = '#7e8a8c';
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = '#8b9799';
+      ctx.lineWidth = 1.6;
       if (d.h >= d.w) {
         ctx.beginPath();
         ctx.moveTo(d.x + 2, d.y + 14);
@@ -1138,20 +1390,49 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
   ctx.fillRect(hx * 0.3, -hy - 4, 7, 5);
   ctx.fillRect(hx * 0.3, hy - 1, 7, 5);
 
-  // Hood / trunk crease highlights & dust grime
-  ctx.fillStyle = 'rgba(210, 215, 220, 0.08)';
+  // Hood / trunk V-creases & panel seams
+  ctx.strokeStyle = 'rgba(14, 16, 20, 0.45)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(hx * 0.46, -hy + 7);
+  ctx.lineTo(hx - 6, -hy + 12);
+  ctx.moveTo(hx * 0.46, hy - 7);
+  ctx.lineTo(hx - 6, hy - 12);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(210, 215, 220, 0.1)';
   ctx.fillRect(hx * 0.55, -hy + 4, hx * 0.36, 3);
   ctx.fillRect(-hx * 0.93, -hy + 4, hx * 0.28, 3);
 
   if (c.kind === 'van') {
-    // Boxy cargo roof, split rear doors, and a buckled front corner.
+    // Boxy ribbed cargo roof, split rear doors, cab windshield + wipers, headlights & buckled corner
     ctx.fillStyle = '#766d54';
     ctx.fillRect(-hx + 5, -hy + 3, L * 0.68, W - 6);
-    ctx.strokeStyle = '#2e3027';
-    ctx.lineWidth = 2;
+    // Roof stiffening ribs
+    ctx.fillStyle = 'rgba(20, 22, 18, 0.25)';
+    for (let rx = -hx + 16; rx < -hx + L * 0.65; rx += 16) {
+      ctx.fillRect(rx, -hy + 5, 2.5, W - 10);
+    }
+    ctx.strokeStyle = '#181a16';
+    ctx.lineWidth = 1.8;
     ctx.strokeRect(-hx + 5, -hy + 3, L * 0.68, W - 6);
-    ctx.fillStyle = '#273137';
-    ctx.fillRect(hx * 0.44, -hy + 8, 12, W - 16);
+    // Cab windshield with diagonal glare & wipers
+    ctx.fillStyle = '#1c252c';
+    ctx.fillRect(hx * 0.44, -hy + 7, 13, W - 14);
+    ctx.strokeStyle = 'rgba(175, 205, 220, 0.28)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(hx * 0.48, -hy + 10);
+    ctx.lineTo(hx * 0.54, -hy + 22);
+    ctx.stroke();
+    ctx.strokeStyle = '#0e1114';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(hx * 0.55, -hy + 10);
+    ctx.lineTo(hx * 0.48, -hy + 18);
+    ctx.moveTo(hx * 0.55, 2);
+    ctx.lineTo(hx * 0.48, 11);
+    ctx.stroke();
+    // Buckled front fender dent
     ctx.fillStyle = '#4a3b2c';
     ctx.beginPath();
     ctx.moveTo(hx - 18, hy);
@@ -1159,6 +1440,18 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
     ctx.lineTo(hx - 9, hy - 20);
     ctx.closePath();
     ctx.fill();
+    // Headlights, taillights & dark ink outline
+    ctx.fillStyle = '#d6c89a';
+    ctx.fillRect(hx - 4, -hy + 5, 3, 7);
+    ctx.fillRect(hx - 4, hy - 12, 3, 7);
+    ctx.fillStyle = '#991b1b';
+    ctx.fillRect(-hx + 1, -hy + 5, 3, 7);
+    ctx.fillRect(-hx + 1, hy - 12, 3, 7);
+    ctx.strokeStyle = '#101212';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(-hx + 1, -hy + 1, L - 2, W - 2, 8);
+    ctx.stroke();
     ctx.restore();
     return;
   }
@@ -1187,6 +1480,16 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
   ctx.lineTo(hx * 0.22, 14);
   ctx.stroke();
 
+  // Windshield wiper blades
+  ctx.strokeStyle = '#0c0f12';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(hx * 0.4, -hy + 9);
+  ctx.lineTo(hx * 0.29, -hy + 20);
+  ctx.moveTo(hx * 0.4, 1);
+  ctx.lineTo(hx * 0.29, 13);
+  ctx.stroke();
+
   // Roof panel
   ctx.fillStyle = isCruiser ? '#11161d' : (c.color ?? '#46525e');
   ctx.beginPath();
@@ -1204,19 +1507,32 @@ function drawVehicle(ctx: CanvasRenderingContext2D, c: MapDef['lowCover'][number
   ctx.fillRect(-hx * 0.42, hy - 11, hx * 0.58, 2.5);
 
   if (isCruiser) {
+    // Cruiser red/blue lightbar with dark steel center speaker housing
     ctx.fillStyle = '#b91c1c';
-    ctx.fillRect(-hx * 0.2, -hy + 9, 8, hy - 9);
+    ctx.fillRect(-hx * 0.2, -hy + 9, 8, hy - 12);
     ctx.fillStyle = '#1d4ed8';
-    ctx.fillRect(-hx * 0.2, 0, 8, hy - 9);
+    ctx.fillRect(-hx * 0.2, 3, 8, hy - 12);
+    ctx.fillStyle = '#252a30';
+    ctx.fillRect(-hx * 0.21, -3, 9, 6);
+    ctx.strokeStyle = '#0d1014';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(-hx * 0.2, -hy + 9, 8, W - 18);
+  } else if (hash2(Math.round(c.x), Math.round(c.y), 93) > 0.45) {
+    // Low-profile roof rack crossbars on civilian station wagons/SUVs
+    ctx.fillStyle = '#1b2024';
+    ctx.fillRect(-hx * 0.36, -hy + 10, hx * 0.46, 2.2);
+    ctx.fillRect(-hx * 0.36, hy - 12.2, hx * 0.46, 2.2);
+    ctx.fillRect(-hx * 0.28, -hy + 10, 2.5, W - 20);
+    ctx.fillRect(hx * 0.02, -hy + 10, 2.5, W - 20);
   }
 
-  // Headlights & taillights
+  // Headlights & taillights with dark bezel trim
   ctx.fillStyle = '#d6c89a';
-  ctx.fillRect(hx - 4, -hy + 5, 3, 7);
-  ctx.fillRect(hx - 4, hy - 12, 3, 7);
+  ctx.fillRect(hx - 4, -hy + 5, 3, 8);
+  ctx.fillRect(hx - 4, hy - 13, 3, 8);
   ctx.fillStyle = '#991b1b';
-  ctx.fillRect(-hx + 1, -hy + 5, 3, 7);
-  ctx.fillRect(-hx + 1, hy - 12, 3, 7);
+  ctx.fillRect(-hx + 1, -hy + 5, 3, 8);
+  ctx.fillRect(-hx + 1, hy - 13, 3, 8);
 
   // Heavy dark outline matching sprite line weight
   ctx.strokeStyle = '#0d1014';
@@ -1631,6 +1947,31 @@ function renderStaticWorldToContext(
       ctx.lineWidth = 1.8;
       ctx.strokeRect(d.x - 2, d.y - 4, d.w + 4, 12);
       ctx.strokeRect(d.x - 2, d.y + d.h - 8, d.w + 4, 12);
+    }
+  }
+
+  // 4b. Recessed exterior window jamb caps & subtle floor sill shadows
+  for (const win of map.windows ?? []) {
+    if (!overlaps(win.x - 12, win.y - 12, win.w + 24, win.h + 24, v)) continue;
+    const horiz = win.orientation === 'h';
+    // Subtle cast shadow onto interior/exterior floor beside the window ledge
+    ctx.fillStyle = 'rgba(8, 10, 14, 0.22)';
+    if (horiz) ctx.fillRect(win.x - 2, win.y - 4, win.w + 4, win.h + 10);
+    else ctx.fillRect(win.x - 4, win.y - 2, win.w + 10, win.h + 4);
+    const jambColor = clinic ? '#34403e' : precinct ? '#313a44' : '#4f3823';
+    ctx.fillStyle = jambColor;
+    ctx.strokeStyle = '#0e1114';
+    ctx.lineWidth = 1.6;
+    if (horiz) {
+      ctx.fillRect(win.x - 3, win.y - 1, 8, win.h + 2);
+      ctx.fillRect(win.x + win.w - 5, win.y - 1, 8, win.h + 2);
+      ctx.strokeRect(win.x - 3, win.y - 1, 8, win.h + 2);
+      ctx.strokeRect(win.x + win.w - 5, win.y - 1, 8, win.h + 2);
+    } else {
+      ctx.fillRect(win.x - 1, win.y - 3, win.w + 2, 8);
+      ctx.fillRect(win.x - 1, win.y + win.h - 5, win.w + 2, 8);
+      ctx.strokeRect(win.x - 1, win.y - 3, win.w + 2, 8);
+      ctx.strokeRect(win.x - 1, win.y + win.h - 5, win.w + 2, 8);
     }
   }
 

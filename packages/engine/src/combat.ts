@@ -331,6 +331,12 @@ export function woodBarricadeHitT(
     const t = rayRectT(x, y, endX, endY, door);
     if (t !== null && t < first) first = t;
   }
+  for (const win of state.windows) {
+    // Tier 1 wood planks block shots; unboarded windows and Tier 2 Steel Bars allow bullets through!
+    if (win.tier !== 1 || win.hp <= 0) continue;
+    const t = rayRectT(x, y, endX, endY, win);
+    if (t !== null && t < first) first = t;
+  }
   return first;
 }
 
@@ -371,11 +377,25 @@ export function fireWeapon(
     const wallHit = raycastWalls(startX, startY, maxEndX, maxEndY, map);
     let endX = wallHit.x;
     let endY = wallHit.y;
-    // Planks block a shot, while steel and spiked leaves have firing ports.
+    // Planks block a shot, while steel/spiked doors, unboarded windows, and Steel-Barred windows pass bullets.
     const first = woodBarricadeHitT(state, map, player.x, player.y, endX, endY);
     if (first < 1) {
       endX = player.x + (endX - player.x) * first;
       endY = player.y + (endY - player.y) * first;
+    }
+
+    // 1b. Bullets crossing any unblocked window shatter intact glass panes on first hit
+    for (const win of state.windows) {
+      if (!win.glassIntact) continue;
+      if (rayRectT(player.x, player.y, endX, endY, win) !== null) {
+        win.glassIntact = false;
+        events.push({
+          type: 'window_shattered',
+          windowId: win.id,
+          x: win.x + win.w * 0.5,
+          y: win.y + win.h * 0.5,
+        });
+      }
     }
 
     // 2. Find closest built explosive barrel along wall-clipped segment

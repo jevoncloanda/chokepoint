@@ -81,11 +81,12 @@ describe('smooth locomotion & wall sliding', () => {
 
   it('glides past a door jamb corner when entering a doorway slightly off-centre', () => {
     const map = MAPS.safehouse;
-    // North door gap x 1500..1700. Start outside, aligned so the circle clips the west jamb corner.
-    const b = body(1500 + COMPOUND_OFFSET.x + PLAYER_RADIUS - 6, 940 + COMPOUND_OFFSET.y);
+    const door = map.doorways.find((d) => d.id === 'door_n')!;
+    // Start outside, aligned so the circle clips the west jamb corner of the single door.
+    const b = body(door.x + PLAYER_RADIUS - 6, door.y - 60);
     run(map, b, 0, 1, 30);
     // Ended up inside the compound (south of the wall) rather than trapped on the corner.
-    expect(b.y).toBeGreaterThan(1060 + COMPOUND_OFFSET.y);
+    expect(b.y).toBeGreaterThan(door.y + 60);
   });
 
   it('never traps, tunnels or NaNs while dashing into geometry on all three maps', () => {

@@ -15,5 +15,9 @@ export function interactTarget(prompt: InteractPrompt, snap: Snapshot, map: MapD
       const door = doors.find((p) => p.id === targetId);
       return door && { x: door.x + door.w / 2, y: door.y + door.h / 2 };
     }
+    case 'window': {
+      const win = (snap.windows ?? []).find((w) => w.id === targetId);
+      return win && { x: win.x + win.w / 2, y: win.y + win.h / 2 };
+    }
   }
 }

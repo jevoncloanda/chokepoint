@@ -32,6 +32,7 @@ import {
   createInitialBarricades,
   createInitialInteriorDoors,
   createInitialTraps,
+  createInitialWindows,
   createInitialWorklamps,
   distSq,
   getMapById,
@@ -46,6 +47,7 @@ import {
   DT,
   GameMode,
   GameState,
+  INTERIOR_DOOR_MAX_HP,
   InteriorDoorStatus,
   MapDef,
   MapId,
@@ -62,6 +64,8 @@ import {
   SimEvent,
   Snapshot,
   STANDARD_MAX_WAVE,
+  WINDOW_STEEL_HP,
+  WINDOW_WOOD_HP,
   WorkbenchTier,
 } from './types.js';
 
@@ -165,6 +169,7 @@ export function createGameState(options: CreateGameOptions): GameState {
     enemies: [],
     projectiles: [],
     barricades: createInitialBarricades(map),
+    windows: createInitialWindows(map),
     traps: [...createInitialTraps(map), ...createDeployableSlots(map)],
     worklamps: createInitialWorklamps(map),
     interiorDoors: createInitialInteriorDoors(map),
@@ -273,6 +278,8 @@ function updateProjectiles(
       state.projectiles.splice(i, 1);
       if (proj.kind === 'frag') {
         triggerExplosion(state, hitX, hitY, 165, proj.damage, proj.ownerId, events, false);
+      } else if (proj.kind === 'acid') {
+        events.push({ type: 'acid_splat', x: hitX, y: hitY });
       }
       continue;
     }
@@ -288,6 +295,9 @@ function updateProjectiles(
         const r = proj.radius + PLAYER_RADIUS;
         if (distSq(proj.x, proj.y, p.x, p.y) <= r * r) {
           applyDamageToPlayer(p, proj.damage, events);
+          if (proj.kind === 'acid') {
+            events.push({ type: 'acid_splat', x: proj.x, y: proj.y });
+          }
           consumed = true;
           break;
         }
@@ -356,6 +366,13 @@ function transitionToNextPrep(
     door.status = 'closed';
     door.hp = door.maxHp;
     door.swingDir = 1;
+    door.manualCloseTimer = undefined;
+  }
+  for (const b of state.barricades) {
+    if (b.hp <= 0) {
+      b.leafHp = INTERIOR_DOOR_MAX_HP;
+      if (b.interior) b.doorOpen = false;
+    }
   }
 
   for (let i = 0; i < state.playerOrder.length; i++) {
@@ -418,6 +435,13 @@ export function stepSimulation(
   const resolvedMap = map ?? getMapById(state.mapId);
   const rng = createRng(state.rngState);
   state.tick += 1;
+
+  for (const door of state.interiorDoors) {
+    if ((door.manualCloseTimer ?? 0) > 0) {
+      door.manualCloseTimer = Math.max(0, door.manualCloseTimer! - DT);
+      if (door.manualCloseTimer <= 0) door.manualCloseTimer = undefined;
+    }
+  }
 
   const botInputs = state.botCount > 0 ? computeBotInputs(state, resolvedMap, true) : {};
   // 1. Update each player
@@ -631,6 +655,7 @@ export function createSnapshot(state: GameState): Snapshot {
     enemies: state.enemies.map((e) => ({ ...e })),
     projectiles: state.projectiles.map((pr) => ({ ...pr })),
     barricades: state.barricades.map((b) => ({ ...b })),
+    windows: state.windows.map((w) => ({ ...w })),
     traps: state.traps.map((t) => ({ ...t })),
     worklamps: state.worklamps.map((w) => ({ ...w })),
     interiorDoors: state.interiorDoors.map((d) => ({ ...d })),
@@ -671,7 +696,19 @@ export function serializeCheckpoint(state: GameState): string {
         salvage: p.salvage,
         kills: p.kills,
       })),
-    barricades: state.barricades.map((b) => ({ id: b.id, hp: b.hp, tier: b.tier, wasDamaged: b.wasDamaged })),
+    barricades: state.barricades.map((b) => ({
+      id: b.id,
+      hp: b.hp,
+      tier: b.tier,
+      wasDamaged: b.wasDamaged,
+      doorOpen: b.doorOpen,
+    })),
+    windows: state.windows.map((w) => ({
+      id: w.id,
+      glassIntact: w.glassIntact,
+      tier: w.tier,
+      hp: w.hp,
+    })),
     traps: state.traps.map((t) => ({ id: t.id, built: t.built, hp: t.hp, sprung: t.sprung, ownerId: t.ownerId })),
     worklamps: state.worklamps.map((w) => ({ id: w.id, built: w.built, hp: w.hp })),
     interiorDoors: state.interiorDoors.map((d) => ({ id: d.id, status: d.status, hp: d.hp })),
@@ -762,6 +799,17 @@ export function restoreCheckpoint(
       b.maxHp = getBarricadeMaxHp(state.workbenchTier, b.tier);
       b.hp = clamp(sb.hp, 0, b.maxHp);
       b.wasDamaged = sb.wasDamaged === true ? true : undefined;
+      if (typeof sb.doorOpen === 'boolean') b.doorOpen = sb.doorOpen;
+      else b.doorOpen = b.hp === 0 && !b.interior;
+    }
+  }
+  for (const swin of data.windows ?? []) {
+    const win = state.windows.find((it) => it.id === swin.id);
+    if (win) {
+      win.glassIntact = Boolean(swin.glassIntact);
+      win.tier = swin.tier === 1 || swin.tier === 2 ? swin.tier : 0;
+      win.maxHp = win.tier === 2 ? WINDOW_STEEL_HP : win.tier === 1 ? WINDOW_WOOD_HP : 0;
+      win.hp = clamp(swin.hp, 0, win.maxHp);
     }
   }
   for (const st of data.traps) {

@@ -39,7 +39,7 @@ function actOnTarget(
   const prompt = findBestInteractPrompt(state, player, map, target.id);
   if (prompt) {
     input.interact = prompt.affordable !== false && (prompt.kind === 'container' || prompt.kind === 'revive' ||
-      (prompt.upgradeTier !== undefined && player.interactTargetId === target.id) || !player.prevInteract);
+      prompt.kind === 'barricade' || prompt.kind === 'window' || !player.prevInteract);
   } else {
     approach(input, player, target, map);
   }
@@ -280,7 +280,7 @@ export function computeBotInputs(
           const cy = openDoor.y + openDoor.h * 0.5;
           const d = dist(p.x, p.y, cx, cy);
           if (d < 78) {
-            input.interact = state.tick % 2 === 0;
+            input.interact = true;
           } else {
             const mv = moveToward(p, cx, cy, map);
             input.moveX = mv.x;

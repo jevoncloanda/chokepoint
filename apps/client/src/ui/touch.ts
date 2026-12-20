@@ -159,8 +159,8 @@ export class TouchControlsView {
     this.touchState.interact = this.heldInteractControls.size > 0;
     if (this.el.hidden) return;
     this.useBtn.classList.toggle('has-prompt', Boolean(prompt));
-    this.useBtn.classList.toggle('cant-afford', prompt?.affordable === false);
-    this.updateIcon(this.useBtn, '.touch-use-icon', action, prompt?.label ?? 'Interact');
+    this.useBtn.classList.toggle('cant-afford', prompt?.affordable === false && !prompt.dualTapHold);
+    this.updateIcon(this.useBtn, '.touch-use-icon', action, (prompt?.touchLabel ?? prompt?.label) ?? 'Interact');
     this.useCost.hidden = prompt?.cost === undefined || prompt.affordable === false;
     if (!this.useCost.hidden) this.useCost.textContent = String(prompt?.cost);
 

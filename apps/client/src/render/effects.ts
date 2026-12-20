@@ -1,0 +1,263 @@
+import type { ProjectileState, WindowState } from '@chokepoint/engine';
+
+/**
+ * Pure Canvas2D tactical FX & architectural window drawing helpers.
+ * No canvas blur filters, zero per-frame allocations, zero net imports.
+ */
+
+function idHash(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 1000;
+}
+
+/**
+ * Render an organic wobbling acid/bile globule aligned to projectile velocity:
+ * dark necrotic-olive outline (#1c2e14), translucent toxic green body (#4d8b28),
+ * bright bioluminescent bile core (#b6e84b) + pulsing internal bubbles.
+ */
+export function drawOrganicAcidGlobule(
+  ctx: CanvasRenderingContext2D,
+  pr: ProjectileState,
+  nowMs: number,
+): void {
+  const angle = Math.atan2(pr.vy, pr.vx);
+  const seed = idHash(pr.id) * 0.031;
+  const t = nowMs * 0.017 + seed;
+  const r = pr.radius;
+  const wobA = Math.sin(t) * 1.45;
+  const wobB = Math.cos(t * 1.37 + 1.1) * 1.25;
+  const pulse = 1 + 0.1 * Math.sin(t * 1.9);
+
+  ctx.save();
+  ctx.translate(pr.x, pr.y);
+  ctx.rotate(angle);
+
+  // Subtle trailing slime tendril behind the droplet
+  ctx.fillStyle = 'rgba(77, 139, 40, 0.55)';
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.6, -r * 0.45);
+  ctx.quadraticCurveTo(-r * 2.1, wobA * 0.65, -r * 2.8, wobB * 0.45);
+  ctx.quadraticCurveTo(-r * 1.9, r * 0.45 + wobA * 0.35, -r * 0.6, r * 0.45);
+  ctx.closePath();
+  ctx.fill();
+
+  // Organic irregular teardrop/blob silhouette
+  ctx.beginPath();
+  ctx.moveTo(r * 1.45 * pulse, 0);
+  ctx.bezierCurveTo(
+    r * 1.25, -r * 1.05 + wobA * 0.4,
+    -r * 0.25, -r * 1.18 - wobB * 0.45,
+    -r * 1.35, -r * 0.32 + wobA * 0.35,
+  );
+  ctx.quadraticCurveTo(-r * 1.95, wobB * 0.5, -r * 1.35, r * 0.34 + wobA * 0.35);
+  ctx.bezierCurveTo(
+    -r * 0.2, r * 1.18 + wobB * 0.4,
+    r * 1.25, r * 1.05 - wobA * 0.4,
+    r * 1.45 * pulse, 0,
+  );
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(77, 139, 40, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = '#1c2e14';
+  ctx.lineWidth = 2.1;
+  ctx.stroke();
+
+  // Translucent mid-bile lobe
+  ctx.fillStyle = 'rgba(130, 198, 52, 0.78)';
+  ctx.beginPath();
+  ctx.ellipse(r * 0.22, wobA * 0.14, r * 0.85 * pulse, r * 0.62, wobB * 0.08, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bright bioluminescent bile core
+  ctx.fillStyle = '#b6e84b';
+  ctx.beginPath();
+  ctx.ellipse(r * 0.42, -wobB * 0.1, r * 0.48 * pulse, r * 0.34, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Tiny internal pulsing bubbles
+  ctx.fillStyle = '#e7fa9c';
+  ctx.beginPath();
+  ctx.arc(r * 0.65, -r * 0.15 + wobA * 0.12, 1.35, 0, Math.PI * 2);
+  ctx.arc(-r * 0.22, r * 0.24 - wobB * 0.12, 1.1, 0, Math.PI * 2);
+  ctx.arc(r * 0.1, -r * 0.35, 0.95, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Render a brief crimson 3-claw swipe arc in front of an attacking zombie.
+ */
+export function drawClawSlash(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  phase: number,
+  swing: 1 | -1,
+): void {
+  if (phase < 0.18 || phase > 0.78) return;
+  const localT = (phase - 0.18) / 0.6;
+  const alpha = Math.sin(localT * Math.PI) * 0.88;
+  const arcSpan = 1.25;
+  const startA = -arcSpan * 0.5 * swing;
+  const endA = startA + arcSpan * Math.min(1, localT * 1.45) * swing;
+  const ccw = swing < 0;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let claw = -1; claw <= 1; claw++) {
+    const r = radius + 11 + claw * 4.2;
+    ctx.strokeStyle = `rgba(185, 28, 28, ${(alpha * (claw === 0 ? 0.95 : 0.72)).toFixed(2)})`;
+    ctx.lineWidth = claw === 0 ? 2.6 : 1.7;
+    ctx.beginPath();
+    ctx.arc(3, 0, r, startA, endA, ccw);
+    ctx.stroke();
+  }
+  // Bright crimson-white leading edge glint
+  ctx.strokeStyle = `rgba(254, 202, 202, ${(alpha * 0.75).toFixed(2)})`;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(3, 0, radius + 11, endA - 0.22 * swing, endA, ccw);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Render a recessed exterior compound window with intact glass sheen, shattered corner shards,
+ * Tier 1 Wood Planks, or Tier 2 Steel Bars / Mesh.
+ */
+export function drawWindowUnit(
+  ctx: CanvasRenderingContext2D,
+  win: WindowState,
+  shudder: number,
+  material: 'wood' | 'steel',
+): void {
+  const horizontal = win.orientation === 'h';
+  const span = horizontal ? win.w : win.h;
+  const depth = horizontal ? win.h : win.w;
+  const jitter = shudder > 0 ? Math.sin(shudder * 82) * shudder * 3.2 : 0;
+
+  ctx.save();
+  ctx.translate(win.x + win.w * 0.5 + (horizontal ? 0 : jitter), win.y + win.h * 0.5 + (horizontal ? jitter : 0));
+  if (!horizontal) ctx.rotate(Math.PI / 2);
+
+  const hx = span * 0.5;
+  const hy = depth * 0.5;
+
+  // Recessed stone/wood sill + outer jamb shadows
+  ctx.fillStyle = material === 'steel' ? '#2c3236' : '#3a2b1e';
+  ctx.fillRect(-hx, -hy + 2, span, depth - 4);
+  ctx.strokeStyle = '#121412';
+  ctx.lineWidth = 1.8;
+  ctx.strokeRect(-hx, -hy + 2, span, depth - 4);
+
+  // Dark inner window channel
+  ctx.fillStyle = '#14191b';
+  ctx.fillRect(-hx + 4, -5, span - 8, 10);
+
+  // Sill lip highlight (top-left light)
+  ctx.fillStyle = material === 'steel' ? 'rgba(182, 194, 198, 0.22)' : 'rgba(196, 168, 130, 0.2)';
+  ctx.fillRect(-hx + 2, -hy + 3, span - 4, 2);
+
+  if (win.glassIntact) {
+    // Intact pale institutional glass pane + mullion divider + subtle diagonal reflection sheen
+    ctx.fillStyle = 'rgba(148, 196, 206, 0.34)';
+    ctx.fillRect(-hx + 5, -3.5, span - 10, 7);
+    ctx.strokeStyle = 'rgba(218, 240, 246, 0.52)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let sx = -hx + 16; sx < hx - 12; sx += 26) {
+      ctx.moveTo(sx, -3.2);
+      ctx.lineTo(sx + 9, 3.2);
+    }
+    ctx.stroke();
+    // Center mullion bar
+    ctx.fillStyle = material === 'steel' ? '#3f474c' : '#533c29';
+    ctx.fillRect(-2.5, -5.5, 5, 11);
+  } else {
+    // Jagged corner glass shards remaining in the frame
+    ctx.fillStyle = 'rgba(186, 224, 232, 0.55)';
+    ctx.beginPath();
+    ctx.moveTo(-hx + 5, -3.5);
+    ctx.lineTo(-hx + 15, -1);
+    ctx.lineTo(-hx + 11, 3.5);
+    ctx.lineTo(-hx + 5, 3.5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(hx - 5, -3.5);
+    ctx.lineTo(hx - 14, -2.5);
+    ctx.lineTo(hx - 9, 2.5);
+    ctx.lineTo(hx - 5, 3.5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Tier 1: Nailed Wood Planks across the sill
+  if (win.tier === 1 && win.hp > 0) {
+    const damage = 1 - win.hp / Math.max(1, win.maxHp);
+    const plankCount = damage > 0.55 ? 2 : 3;
+    for (let i = 0; i < plankCount; i++) {
+      const py = -7.5 + i * 5.8;
+      const tilt = i === 1 ? -0.055 : i === 2 ? 0.04 : 0.02;
+      ctx.save();
+      ctx.translate(0, py);
+      ctx.rotate(tilt);
+      ctx.fillStyle = i % 2 === 0 ? '#785436' : '#65452b';
+      ctx.fillRect(-hx + 2, -2.4, span - 4, 4.8);
+      ctx.fillStyle = '#9c734c';
+      ctx.fillRect(-hx + 4, -2.1, span - 8, 1.1);
+      ctx.strokeStyle = '#1d140e';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(-hx + 2, -2.4, span - 4, 4.8);
+      // Nail heads
+      ctx.fillStyle = '#aeb4ac';
+      ctx.fillRect(-hx + 7, -0.8, 2, 2);
+      ctx.fillRect(hx - 9, -0.8, 2, 2);
+      ctx.restore();
+    }
+  } else if (win.tier === 2 && win.hp > 0) {
+    // Tier 2: Riveted Steel Bars / Mesh (allows squad bullets cleanly OUT)
+    ctx.fillStyle = '#3c4347';
+    ctx.fillRect(-hx + 2, -6.5, span - 4, 3);
+    ctx.fillRect(-hx + 2, 3.5, span - 4, 3);
+    ctx.strokeStyle = '#121618';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(-hx + 2, -6.5, span - 4, 3);
+    ctx.strokeRect(-hx + 2, 3.5, span - 4, 3);
+
+    // Cross-bars spaced so firing gaps read clearly
+    for (let bx = -hx + 10; bx <= hx - 10; bx += 13) {
+      ctx.fillStyle = '#1a2022';
+      ctx.fillRect(bx - 2, -7.5, 4, 15);
+      ctx.fillStyle = '#8b9692';
+      ctx.fillRect(bx - 1, -6.5, 2, 13);
+    }
+    // Corner rivets
+    ctx.fillStyle = '#c2c8be';
+    ctx.fillRect(-hx + 5, -5.6, 2, 2);
+    ctx.fillRect(hx - 7, -5.6, 2, 2);
+    ctx.fillRect(-hx + 5, 4.2, 2, 2);
+    ctx.fillRect(hx - 7, 4.2, 2, 2);
+  }
+
+  // Jamb end caps
+  ctx.fillStyle = '#1c2020';
+  ctx.fillRect(-hx, -hy + 1, 5, depth - 2);
+  ctx.fillRect(hx - 5, -hy + 1, 5, depth - 2);
+
+  // Subtle HP bar when damaged
+  if (win.tier > 0 && win.hp > 0 && win.hp < win.maxHp) {
+    const ratio = Math.max(0, win.hp / win.maxHp);
+    ctx.fillStyle = 'rgba(12, 14, 16, 0.86)';
+    ctx.fillRect(-20, -hy - 8, 40, 4);
+    ctx.fillStyle = win.tier === 2 ? '#94a3b8' : '#d97706';
+    ctx.fillRect(-19, -hy - 7, Math.round(38 * ratio), 2);
+  }
+
+  ctx.restore();
+}

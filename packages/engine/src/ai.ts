@@ -1,5 +1,5 @@
 import { applyDamageToPlayer, killEnemyAtIndex } from './combat.js';
-import { bashBarricade } from './fortify.js';
+import { bashBarricade, bashWindow } from './fortify.js';
 import {
   circleIntersectsRect,
   clamp,
@@ -15,9 +15,11 @@ import { Rng } from './rng.js';
 import {
   BREACHER_CHARGE_SEC,
   BREACHER_TELEGRAPH_SEC,
+  EnemyAnimState,
   EnemyKind,
   EnemyState,
   GameState,
+  INTERIOR_DOOR_MAX_HP,
   MapDef,
   MARKSMAN_LOCK_SEC,
   MAX_ACTIVE_ENEMIES,
@@ -26,6 +28,8 @@ import {
   Rect,
   SimEvent,
   TrapSlotState,
+  WINDOW_CRAWL_SEC,
+  WindowState,
 } from './types.js';
 
 export interface EnemyArchetypeConfig {
@@ -247,6 +251,7 @@ export function spawnSpecificEnemy(
     speed: cfg.speed * (cfg.isBoss ? 1 : 1 + Math.min(0.24, (state.wave - 1) * 0.025)),
     attackCooldown: 0.45,
     slowTimer: 0,
+    animState: 'move',
     aimTimer: kind === 'marksman' ? 0 : undefined,
     chargeCooldown: kind === 'breacher' ? 2.4 : undefined,
     burstRemaining: kind === 'juggernaut' ? 0 : undefined,
@@ -316,6 +321,77 @@ function bashSandbag(trap: TrapSlotState, damage: number, events: SimEvent[]): v
   events.push({ type: 'sandbag_hit', x: trap.x, y: trap.y, broken: !trap.built });
 }
 
+function triggerEnemyAnim(e: EnemyState, animState: EnemyAnimState, durationSec: number): void {
+  e.animState = animState;
+  e.animTimer = durationSec;
+  e.animPhase = 0;
+  if (animState === 'bash' || animState === 'attack') {
+    e.animSwing = e.animSwing === 1 ? -1 : 1;
+  }
+}
+
+function canCrawlThroughWindow(e: EnemyState): boolean {
+  return e.kind === 'swarmer' || e.kind === 'spitter' || e.kind === 'bomber';
+}
+
+function windowCrossPoints(
+  win: WindowState,
+  map: MapDef,
+  radius: number,
+): { outside: { x: number; y: number }; inside: { x: number; y: number } } {
+  const pad = radius + 12;
+  if (win.orientation === 'h') {
+    const cx = win.x + win.w * 0.5;
+    const top = { x: cx, y: win.y - pad };
+    const bot = { x: cx, y: win.y + win.h + pad };
+    return isInsideCompound(top.x, top.y, map)
+      ? { inside: top, outside: bot }
+      : { inside: bot, outside: top };
+  }
+  const cy = win.y + win.h * 0.5;
+  const left = { x: win.x - pad, y: cy };
+  const right = { x: win.x + win.w + pad, y: cy };
+  return isInsideCompound(left.x, left.y, map)
+    ? { inside: left, outside: right }
+    : { inside: right, outside: left };
+}
+
+function pickBreachWindow(
+  state: GameState,
+  map: MapDef,
+  e: EnemyState,
+  target: PlayerState,
+): { win: WindowState; outside: { x: number; y: number }; inside: { x: number; y: number } } | null {
+  if (!canCrawlThroughWindow(e) || state.windows.length === 0) return null;
+  if (isInsideCompound(e.x, e.y, map) || !isInsideCompound(target.x, target.y, map)) return null;
+
+  // Estimate best exterior doorway route cost for comparison
+  let bestDoorScore = Infinity;
+  for (const b of state.barricades) {
+    if (b.interior) continue;
+    const bx = b.x + b.w * 0.5;
+    const by = b.y + b.h * 0.5;
+    const doorPenalty = b.hp > 0 ? 220 : b.doorOpen === false ? 80 : 0;
+    const score = dist(e.x, e.y, bx, by) + dist(bx, by, target.x, target.y) + doorPenalty;
+    if (score < bestDoorScore) bestDoorScore = score;
+  }
+
+  let bestChoice: { win: WindowState; outside: { x: number; y: number }; inside: { x: number; y: number } } | null = null;
+  let bestWinScore = bestDoorScore;
+  for (const win of state.windows) {
+    const pts = windowCrossPoints(win, map, e.radius);
+    const dToWin = dist(e.x, e.y, pts.outside.x, pts.outside.y);
+    // Windows carry a higher traversal cost than an open door unless the window is right nearby or doors are barred.
+    const winPenalty = win.tier === 0 ? 140 : 320;
+    const score = dToWin + dist(pts.inside.x, pts.inside.y, target.x, target.y) + winPenalty;
+    if (score < bestWinScore || (win.tier === 0 && dToWin <= e.radius + 42)) {
+      bestWinScore = score;
+      bestChoice = { win, ...pts };
+    }
+  }
+  return bestChoice;
+}
+
 export function updateEnemies(
   state: GameState,
   map: MapDef,
@@ -334,11 +410,73 @@ export function updateEnemies(
     if (e.chargeCooldown && e.chargeCooldown > 0) {
       e.chargeCooldown = Math.max(0, e.chargeCooldown - dt);
     }
+
+    // Advance transient action animation timer (when not actively crawling a window)
+    if (!e.crawlWindowId && (e.animTimer ?? 0) > 0) {
+      e.animTimer = Math.max(0, e.animTimer! - dt);
+      e.animPhase = Math.min(1, (e.animPhase ?? 0) + dt / 0.38);
+      if (e.animTimer <= 0) {
+        e.animState = 'move';
+        e.animTimer = undefined;
+        e.animPhase = undefined;
+      }
+    }
+
     if ((e.rootTimer ?? 0) > 0) {
       e.rootTimer = Math.max(0, e.rootTimer! - dt);
       if (e.rootTimer < 1e-8) e.rootTimer = undefined;
       e.vx = 0;
       e.vy = 0;
+      continue;
+    }
+
+    // ===== ACTIVE WINDOW CRAWL (~1.5s vulnerable scramble across sill) =====
+    if (e.crawlWindowId) {
+      const win = state.windows.find((w) => w.id === e.crawlWindowId);
+      const remaining = Math.max(0, (e.crawlTimer ?? 0) - dt);
+      e.crawlTimer = remaining;
+      const t = clamp(1 - remaining / WINDOW_CRAWL_SEC, 0, 1);
+      const sx = e.crawlStartX ?? e.x;
+      const sy = e.crawlStartY ?? e.y;
+      const ex = e.crawlEndX ?? e.x;
+      const ey = e.crawlEndY ?? e.y;
+      e.x = sx + (ex - sx) * t;
+      e.y = sy + (ey - sy) * t;
+      e.vx = 0;
+      e.vy = 0;
+      e.angle = Math.atan2(ey - sy, ex - sx);
+      e.animState = 'crawl';
+      e.animTimer = remaining;
+      e.animPhase = t;
+      // If a player boards the window while the zombie is still outside the half-way mark, push back outside.
+      if (win && win.tier > 0 && win.hp > 0 && t < 0.45) {
+        e.x = sx;
+        e.y = sy;
+        e.crawlWindowId = undefined;
+        e.crawlTimer = undefined;
+        e.crawlStartX = undefined;
+        e.crawlStartY = undefined;
+        e.crawlEndX = undefined;
+        e.crawlEndY = undefined;
+        e.animState = 'move';
+        e.animTimer = undefined;
+        e.animPhase = undefined;
+        continue;
+      }
+      if (remaining <= 0) {
+        e.x = ex;
+        e.y = ey;
+        e.crawlWindowId = undefined;
+        e.crawlTimer = undefined;
+        e.crawlStartX = undefined;
+        e.crawlStartY = undefined;
+        e.crawlEndX = undefined;
+        e.crawlEndY = undefined;
+        e.animState = 'move';
+        e.animTimer = undefined;
+        e.animPhase = undefined;
+        resolveEntityCollisions(e, e.radius, map, state.barricades, true, state.interiorDoors, state.traps);
+      }
       continue;
     }
 
@@ -380,21 +518,30 @@ export function updateEnemies(
         // A charge can break wood but stops at fortifications that survive the hit.
         for (const b of state.barricades) {
           if (b.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, b)) {
+            triggerEnemyAnim(e, 'bash', 0.42);
             bashBarricade(state, b, e, cfg.barricadeDamage, events);
             if (b.hp > 0) e.chargeTimer = 0;
             break;
+          }
+          if (b.hp === 0 && !b.interior && b.doorOpen === false && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, b)) {
+            triggerEnemyAnim(e, 'bash', 0.42);
+            b.leafHp = 0;
+            b.doorOpen = true;
+            events.push({ type: 'door_broken', doorId: b.id, x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 });
           }
         }
         if (e.hp <= 0) continue;
         for (const trap of state.traps) {
           if (trap.kind !== 'sandbag' || !trap.built || !trap.bounds ||
               !circleIntersectsRect(nextPos.x, nextPos.y, e.radius, trap.bounds)) continue;
+          triggerEnemyAnim(e, 'bash', 0.42);
           bashSandbag(trap, cfg.barricadeDamage, events);
           if (trap.built) e.chargeTimer = 0;
           break;
         }
         for (const d of state.interiorDoors) {
           if (d.status === 'closed' && d.hp > 0 && circleIntersectsRect(nextPos.x, nextPos.y, e.radius + 14, d)) {
+            triggerEnemyAnim(e, 'bash', 0.42);
             d.hp = 0;
             d.status = 'broken';
             events.push({
@@ -407,6 +554,7 @@ export function updateEnemies(
         }
         for (const wl of state.worklamps) {
           if (wl.built && wl.hp > 0 && dist(nextPos.x, nextPos.y, wl.x, wl.y) <= e.radius + 26) {
+            triggerEnemyAnim(e, 'bash', 0.42);
             wl.hp = 0;
             wl.built = false;
             events.push({ type: 'worklamp_broken', worklampId: wl.id, x: wl.x, y: wl.y });
@@ -428,6 +576,7 @@ export function updateEnemies(
             const p = state.players[pid];
             if (!p || p.status === 'dead') continue;
             if (dist(e.x, e.y, p.x, p.y) <= e.radius + PLAYER_RADIUS + 10) {
+              triggerEnemyAnim(e, 'attack', 0.36);
               applyDamageToPlayer(p, 34, events);
               e.attackCooldown = 0.45;
               break;
@@ -457,16 +606,61 @@ export function updateEnemies(
       }
     }
 
-    const goal = navigationWaypoint(map, e, target, e.radius);
+    // ===== WINDOW BREACH / CRAWL ROUTE FOR STANDARD ZOMBIES =====
+    const breachWin = pickBreachWindow(state, map, e, target);
+    if (breachWin) {
+      const { win, outside, inside } = breachWin;
+      const dToWin = distToBarricade(e.x, e.y, win);
+      if (dToWin <= e.radius + 22) {
+        const wcx = win.x + win.w * 0.5;
+        const wcy = win.y + win.h * 0.5;
+        e.angle = Math.atan2(wcy - e.y, wcx - e.x);
+        e.vx = 0;
+        e.vy = 0;
+        if (win.tier > 0 && win.hp > 0) {
+          if (e.attackCooldown <= 0) {
+            e.attackCooldown = cfg.attackIntervalSec;
+            triggerEnemyAnim(e, 'bash', 0.42);
+            bashWindow(win, e, cfg.barricadeDamage, events);
+          } else if (e.animState === 'move') {
+            e.animState = 'bash';
+          }
+          continue;
+        }
+        // Unboarded window: smash intact glass and begin ~1.5s vulnerable crawl!
+        if (win.glassIntact) {
+          win.glassIntact = false;
+          events.push({ type: 'window_shattered', windowId: win.id, x: wcx, y: wcy });
+        }
+        e.crawlWindowId = win.id;
+        e.crawlTimer = WINDOW_CRAWL_SEC;
+        e.crawlStartX = outside.x;
+        e.crawlStartY = outside.y;
+        e.crawlEndX = inside.x;
+        e.crawlEndY = inside.y;
+        e.animState = 'crawl';
+        e.animTimer = WINDOW_CRAWL_SEC;
+        e.animPhase = 0;
+        continue;
+      }
+    }
+
+    const navTarget = breachWin ? breachWin.outside : target;
+    const goal = navigationWaypoint(map, e, navTarget, e.radius);
     const blockingBarricade = state.barricades.find((b) =>
       b.hp > 0 && distToBarricade(e.x, e.y, b) <= e.radius + 26 &&
       rayRectT(e.x, e.y, goal.x, goal.y, b) !== null
     );
-    const blockingSandbag = !blockingBarricade && state.traps.find((trap) =>
+    const blockingClosedExterior = !blockingBarricade && state.barricades.find((b) =>
+      b.hp === 0 && !b.interior && b.doorOpen === false && (b.leafHp ?? INTERIOR_DOOR_MAX_HP) > 0 &&
+      distToBarricade(e.x, e.y, b) <= e.radius + 26 &&
+      rayRectT(e.x, e.y, goal.x, goal.y, b) !== null
+    );
+    const blockingSandbag = !blockingBarricade && !blockingClosedExterior && state.traps.find((trap) =>
       trap.kind === 'sandbag' && trap.built && trap.bounds &&
       distToBarricade(e.x, e.y, trap.bounds) <= e.radius + 22 &&
       rayRectT(e.x, e.y, goal.x, goal.y, trap.bounds) !== null);
-    const blockingDoor = !blockingBarricade
+    const blockingDoor = !blockingBarricade && !blockingClosedExterior
       ? state.interiorDoors.find((d) =>
           d.status === 'closed' && d.hp > 0 && distToBarricade(e.x, e.y, d) <= e.radius + 26 &&
           rayRectT(e.x, e.y, goal.x, goal.y, d) !== null
@@ -495,7 +689,38 @@ export function updateEnemies(
       e.vy = 0;
       if (e.attackCooldown <= 0) {
         e.attackCooldown = cfg.attackIntervalSec;
+        triggerEnemyAnim(e, 'bash', 0.42);
         bashBarricade(state, blockingBarricade, e, cfg.barricadeDamage, events);
+      } else if (e.animState === 'move') {
+        e.animState = 'bash';
+      }
+      continue;
+    }
+
+    // 1a. Bash closed unbarricaded exterior door
+    if (blockingClosedExterior) {
+      if (e.kind === 'marksman') {
+        e.aimTimer = 0;
+        e.aimTargetX = undefined;
+        e.aimTargetY = undefined;
+      }
+      const dx = blockingClosedExterior.x + blockingClosedExterior.w * 0.5;
+      const dy = blockingClosedExterior.y + blockingClosedExterior.h * 0.5;
+      e.angle = Math.atan2(dy - e.y, dx - e.x);
+      e.vx = 0;
+      e.vy = 0;
+      if (e.attackCooldown <= 0) {
+        e.attackCooldown = cfg.attackIntervalSec;
+        triggerEnemyAnim(e, 'bash', 0.42);
+        const nextHp = Math.max(0, (blockingClosedExterior.leafHp ?? INTERIOR_DOOR_MAX_HP) - cfg.barricadeDamage);
+        blockingClosedExterior.leafHp = nextHp;
+        events.push({ type: 'door_damaged', doorId: blockingClosedExterior.id, x: dx, y: dy, hp: nextHp });
+        if (nextHp <= 0) {
+          blockingClosedExterior.doorOpen = true;
+          events.push({ type: 'door_broken', doorId: blockingClosedExterior.id, x: dx, y: dy });
+        }
+      } else if (e.animState === 'move') {
+        e.animState = 'bash';
       }
       continue;
     }
@@ -506,7 +731,10 @@ export function updateEnemies(
       e.vy = 0;
       if (e.attackCooldown <= 0) {
         e.attackCooldown = cfg.attackIntervalSec;
+        triggerEnemyAnim(e, 'bash', 0.42);
         bashSandbag(blockingSandbag, cfg.barricadeDamage, events);
+      } else if (e.animState === 'move') {
+        e.animState = 'bash';
       }
       continue;
     }
@@ -525,6 +753,7 @@ export function updateEnemies(
       e.vy = 0;
       if (e.attackCooldown <= 0) {
         e.attackCooldown = cfg.attackIntervalSec;
+        triggerEnemyAnim(e, 'bash', 0.42);
         blockingDoor.hp = Math.max(0, blockingDoor.hp - cfg.barricadeDamage);
         events.push({
           type: 'door_damaged',
@@ -535,6 +764,8 @@ export function updateEnemies(
         });
         if (blockingDoor.hp <= 0) {
           blockingDoor.status = 'broken';
+          const bar = state.barricades.find((b) => b.interior && b.id === blockingDoor.id);
+          if (bar && bar.hp <= 0) bar.doorOpen = true;
           events.push({
             type: 'door_broken',
             doorId: blockingDoor.id,
@@ -542,6 +773,8 @@ export function updateEnemies(
             y: dy,
           });
         }
+      } else if (e.animState === 'move') {
+        e.animState = 'bash';
       }
       continue;
     }
@@ -557,6 +790,7 @@ export function updateEnemies(
         e.vy = 0;
         if (e.attackCooldown <= 0) {
           e.attackCooldown = cfg.attackIntervalSec;
+          triggerEnemyAnim(e, 'bash', 0.42);
           nearbyLamp.hp = Math.max(0, nearbyLamp.hp - cfg.barricadeDamage);
           events.push({
             type: 'worklamp_damaged',
@@ -574,6 +808,8 @@ export function updateEnemies(
               y: nearbyLamp.y,
             });
           }
+        } else if (e.animState === 'move') {
+          e.animState = 'bash';
         }
         continue;
       }
@@ -674,7 +910,7 @@ export function updateEnemies(
       }
     }
 
-    // 4. Spitter ranged acid attack
+    // 4. Spitter ranged acid attack (with telegraph wind-up & spit heave anim)
     if (e.kind === 'spitter' && distToPlayer <= cfg.range && distToPlayer > 70) {
       const los = raycastWalls(e.x, e.y, target.x, target.y, map);
       if (!los.hit) {
@@ -683,6 +919,7 @@ export function updateEnemies(
         e.vy = 0;
         if (e.attackCooldown <= 0) {
           e.attackCooldown = cfg.attackIntervalSec;
+          triggerEnemyAnim(e, 'spit', 0.38);
           const speed = 340;
           state.projectiles.push({
             id: `proj_${state.nextEntitySeq++}`,
@@ -696,6 +933,9 @@ export function updateEnemies(
             damage: 14,
             ttl: 1.5,
           });
+        } else if (e.attackCooldown <= 0.25 && e.animState === 'move') {
+          e.animState = 'spit';
+          e.animPhase = 0;
         }
         continue;
       }
@@ -708,7 +948,10 @@ export function updateEnemies(
       e.vy = 0;
       if (e.attackCooldown <= 0) {
         e.attackCooldown = cfg.attackIntervalSec;
+        triggerEnemyAnim(e, 'attack', 0.36);
         applyDamageToPlayer(target, cfg.meleeDamage, events);
+      } else if (e.animState === 'move') {
+        e.animState = 'attack';
       }
       continue;
     }
