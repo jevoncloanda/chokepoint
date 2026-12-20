@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 interface DebugSnap {
   mapId: string;
+  tutorialStep?: number;
   mode: string;
   phase: string;
   wave: number;
@@ -54,7 +55,7 @@ async function assertHudNoOverlap(page: Page): Promise<void> {
       '.squad-pill', '[data-testid="phase-pill"]', '[data-testid="btn-ready"]',
       '[data-testid="hud-net-badge"]', '[data-testid="btn-mute"]', '[data-testid="btn-fx"]',
       '[data-testid="btn-exit"]', '[data-testid="interact-prompt"]', '[data-testid="loadout-bar"]',
-      '[data-testid="touch-pads"]',
+      '[data-testid="touch-pads"]', '[data-testid="training-objective"]',
     ];
     const parts = selectors.flatMap((selector) => [...document.querySelectorAll(selector)].flatMap((el) => {
       const { x, y, width, height } = el.getBoundingClientRect();
@@ -85,12 +86,21 @@ async function assertBottomHudSpacing(page: Page, touch: boolean): Promise<void>
   await assertHudNoOverlap(page);
   const promptBox = (await prompt.boundingBox())!;
   const loadoutBox = (await loadout.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(Math.abs(loadoutBox.x + loadoutBox.width / 2 - viewport.width / 2)).toBeLessThan(1);
   expect(promptBox.y + promptBox.height + 12).toBeLessThanOrEqual(loadoutBox.y);
   if (touch) {
     await expect(touchPads).toBeVisible();
     const padsBox = (await touchPads.boundingBox())!;
     expect(promptBox.y + promptBox.height + 12).toBeLessThanOrEqual(padsBox.y);
-    expect(loadoutBox.x + loadoutBox.width + 10).toBeLessThanOrEqual(padsBox.x);
+    if (viewport.width <= 640) {
+      expect(loadoutBox.y + loadoutBox.height + 10).toBeLessThanOrEqual(padsBox.y);
+    } else {
+      expect(loadoutBox.x + loadoutBox.width + 10).toBeLessThanOrEqual(padsBox.x);
+    }
+    expect(await page.evaluate(() =>
+      document.elementFromPoint(48, window.innerHeight - 35)?.getAttribute('data-testid'),
+    )).toBe('touch-move-zone');
     const dash = (await page.getByTestId('touch-dash').boundingBox())!;
     const use = (await page.getByTestId('touch-use').boundingBox())!;
     const reload = (await page.getByTestId('touch-reload').boundingBox())!;
@@ -751,4 +761,42 @@ test('PWA manifest, horror icons, Best Wave lobby badges, and zero-scroll 3-map 
   }
 
   expect(errors).toEqual([]);
+});
+
+test('Tutorial opens directly and fits the first objective on desktop and touch', async ({ browser, baseURL }) => {
+  for (const [width, height] of [[1280, 720], [844, 390], [390, 844]]) {
+    const touch = width < 1000;
+    const context = await browser.newContext({ baseURL, viewport: { width, height }, hasTouch: touch });
+    try {
+      const page = await context.newPage();
+      const errors: string[] = [];
+      const missing: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+      page.on('response', (response) => { if (response.status() === 404) missing.push(response.url()); });
+      await page.goto('/');
+      const tutorial = page.getByRole('button', { name: /^tutorial$/i });
+      await expect(tutorial).toBeInViewport({ ratio: 1 });
+      await assertNoOverflow(page);
+      if (touch) await tutorial.tap();
+      else await tutorial.click();
+      if (height > width) await page.getByTestId('btn-dismiss-rotate').tap();
+
+      await expect.poll(async () => {
+        const snap = await getSnap(page);
+        return [snap?.mapId, snap?.tutorialStep, snap?.players.length];
+      }).toEqual(['tutorial', 0, 1]);
+      const objective = page.getByTestId('training-objective');
+      await expect(objective).toContainText('MOVE & AIM');
+      await expect(objective).toContainText(touch ? 'Left Stick' : 'WASD');
+      await expect(objective).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('btn-ready')).toBeHidden();
+      await assertHudNoOverlap(page);
+      await assertNoOverflow(page);
+      expect(missing).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
 });

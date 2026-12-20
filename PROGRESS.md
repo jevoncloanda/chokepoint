@@ -1,5 +1,22 @@
 # CHOKEPOINT — Implementation Progress
 
+## Proportional Doors, Concertina Wire, Centered Loadout, and Training Yard
+
+- Openings wider than 140 world units draw two mirrored leaves. Each leaf stays exactly half the opening span and pivots from its jamb while it opens or closes. Narrow openings use one full-span leaf. The new 9-unit profiles show hinge pins, handle bars, weathered trim, and damage. Refined drain grates, benches, loot cases, counters, gurneys, and drums use smaller details and silhouettes.
+- Placed barbed wire draws irregular steel coils with rust, X-shaped barbs, glints, and angled stakes over the existing slow zone. The renderer reuses the coil paths and the existing chunk cache.
+- The loadout uses a centered row. At portrait widths the row sits above the touch pads so the bottom-left thumb can move freely. The weapon buttons stay in place while ammo and reload indicators update. The interaction popup clamps above the dock.
+- The one-click Solo Tutorial opens the 2000×1600 Training Yard with two 200-unit exterior doorways, a kickable interior door, an ammo station, a workbench, and outdoor weapon and salvage caches. Players follow the marked route, equip an MP5, gather salvage, barricade the north doorway, and start a six-zombie night wave with Ready. The instructions adapt to keyboard or touch. Training stays self-paced until Ready and keeps survival records and checkpoints separate. The completion card offers a fresh Standard Safehouse deployment or a return to the lobby.
+
+### Verification
+
+- `npm run typecheck` and all 36 engine tests passed. The Training Yard passed the geometry and reachability checks and cleared the guided loop deterministically with a healthy simulation at every tick.
+- `npm run build` produced 28 client files totaling 511,972 bytes (580 KiB on disk).
+- The audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- All 11 Playwright specs passed without screenshots. They cover the centered dock and clear thumbstick space, the Tutorial launch and input-aware first objective, DPR 1–3, and HUD spacing at 1280×720, 844×390, and 390×844.
+- A browser run cleared all six training enemies, verified both loadout buttons, preserved the saved survival records and checkpoint, and deployed to Safehouse. A geometry probe confirmed fixed leaf lengths and hinges at four swing angles in both orientations.
+
+---
+
 ## Camera Feel, Icon-First HUD, and World-Anchored Prompts
 
 - The default camera uses 83% of the previous zoom across desktop, mobile landscape, and portrait. Camera lead eases toward the input target and stays within the map bounds. Right-stick lead scales with deflection up to 155 world units in portrait, 180 in compact landscape, and 205 on larger screens. Movement alone leads by up to 58–80 units, and mouse aim leads by up to 112.

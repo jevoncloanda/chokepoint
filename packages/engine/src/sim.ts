@@ -126,15 +126,15 @@ export function createPlayerState(
 export function createGameState(options: CreateGameOptions): GameState {
   const map = options.map ?? getMapById(options.mapId);
   const mapId: MapId = options.mapId ?? map.id;
-  const mode: GameMode = options.mode ?? 'standard';
-  const targetWaves = mode === 'marathon' ? MARATHON_MAX_WAVE : STANDARD_MAX_WAVE;
+  const mode: GameMode = map.training ? 'standard' : options.mode ?? 'standard';
+  const targetWaves = map.training ? 1 : mode === 'marathon' ? MARATHON_MAX_WAVE : STANDARD_MAX_WAVE;
   const seed = (options.seed ?? 1337) >>> 0;
   const rng = createRng(seed);
 
   const players: Record<string, PlayerState> = {};
   const playerOrder: string[] = [];
 
-  const list = options.players.slice(0, MAX_PLAYERS);
+  const list = options.players.slice(0, map.training ? 1 : MAX_PLAYERS);
   for (let i = 0; i < list.length; i++) {
     const p = createPlayerState(list[i].id, list[i].name, i, map);
     players[p.id] = p;
@@ -142,6 +142,7 @@ export function createGameState(options: CreateGameOptions): GameState {
   }
 
   const state: GameState = {
+    ...(map.training ? { tutorialStep: 0 } : {}),
     seed,
     botCount: 0,
     nightTwist: null,
@@ -176,7 +177,7 @@ export function createGameState(options: CreateGameOptions): GameState {
   };
 
   spawnContainersForPrep(state, map);
-  setSquadBots(state, options.botCount ?? 0, map);
+  if (!map.training) setSquadBots(state, options.botCount ?? 0, map);
   return state;
 }
 
@@ -300,7 +301,8 @@ function startWavePhase(state: GameState, map: MapDef, rng: Rng, events: SimEven
   state.phase = 'wave';
   state.nightTwist = rollNightTwist(state.seed, state.wave);
   state.phaseTimer = 0;
-  const total = computeWaveEnemyTotal(state.wave, state.playerOrder.length);
+  const total = map.training ? 6 : computeWaveEnemyTotal(state.wave, state.playerOrder.length);
+  if (map.training) state.tutorialStep = 4;
   const bossKind = getBossKindForWave(state.wave);
 
   state.enemiesRemainingToSpawn = total;
@@ -331,6 +333,7 @@ function transitionToNextPrep(
 
   if (clearedWave >= state.targetWaves) {
     state.phase = 'victory';
+    if (map.training) state.tutorialStep = 5;
     state.enemiesRemainingToSpawn = 0;
     state.projectiles = [];
     events.push({ type: 'victory', wave: clearedWave, mode: state.mode });
@@ -374,6 +377,28 @@ function transitionToNextPrep(
       p.vx = 0;
       p.vy = 0;
     }
+  }
+}
+
+function advanceTrainingPrep(state: GameState, map: MapDef): void {
+  const training = map.training;
+  const player = state.players[state.playerOrder[0]];
+  if (!training || player?.status !== 'alive') return;
+  switch (state.tutorialStep) {
+    case 0: {
+      const { x, y, radius } = training.moveZone;
+      if (distSq(x, y, player.x, player.y) <= radius ** 2) state.tutorialStep = 1;
+      break;
+    }
+    case 1:
+      if (player.primary && state.containers.every((c) =>
+          (c.id !== training.toolCacheId && c.id !== training.weaponCaseId) || c.opened) &&
+          !state.drops.some((drop) => drop.kind === 'salvage')) state.tutorialStep = 2;
+      break;
+    case 2:
+      if (isInsideCompound(player.x, player.y, map) &&
+          state.barricades.some((b) => b.id === training.barricadeId && b.hp > 0)) state.tutorialStep = 3;
+      break;
   }
 }
 
@@ -468,7 +493,8 @@ export function stepSimulation(
       usePlayerUtility(state, p, events);
     }
 
-    if (justReady && state.phase === 'prep' && p.status === 'alive') {
+    if (justReady && state.phase === 'prep' && p.status === 'alive' &&
+        (!resolvedMap.training || state.tutorialStep === 3)) {
       p.ready = !p.ready;
     }
 
@@ -518,7 +544,8 @@ export function stepSimulation(
 
   // 3. Phase logic
   if (state.phase === 'prep') {
-    state.phaseTimer = Math.max(0, state.phaseTimer - DT);
+    if (resolvedMap.training) advanceTrainingPrep(state, resolvedMap);
+    else state.phaseTimer = Math.max(0, state.phaseTimer - DT);
 
     const humans = state.playerOrder.map((id) => state.players[id]).filter((p) => !p.isBot && p.status === 'alive');
     const humansReady = humans.length > 0 && humans.every((p) => p.ready);
@@ -534,7 +561,7 @@ export function stepSimulation(
       }
     }
 
-    if (state.phaseTimer <= 0 || (livingCount > 0 && readyInsideCount === livingCount)) {
+    if ((!resolvedMap.training && state.phaseTimer <= 0) || (livingCount > 0 && readyInsideCount === livingCount)) {
       startWavePhase(state, resolvedMap, rng, events);
     }
   } else if (state.phase === 'wave') {
@@ -545,7 +572,7 @@ export function stepSimulation(
       state.spawnTimer -= DT;
       if (state.spawnTimer <= 0) {
         spawnWaveEnemy(state, resolvedMap, rng);
-        state.spawnTimer = computeSpawnInterval(state.wave, state.playerOrder.length);
+        state.spawnTimer = resolvedMap.training ? 1.5 : computeSpawnInterval(state.wave, state.playerOrder.length);
       }
     }
 
@@ -574,6 +601,7 @@ export function stepSimulation(
 
 export function createSnapshot(state: GameState): Snapshot {
   return {
+    ...(state.tutorialStep === undefined ? {} : { tutorialStep: state.tutorialStep }),
     tick: state.tick,
     nightTwist: state.nightTwist,
     mapId: state.mapId,
@@ -672,6 +700,7 @@ export function restoreCheckpoint(
     ...p, saved: savedHumans.find((entry) => entry.id === p.id) ?? unclaimed.shift(),
   }));
   const state = createGameState({ seed: data.seed, mapId, mode, players: roster, map: resolvedMap });
+  if (resolvedMap.training) return state;
   const savedBots = data.players.filter((p) => p.isBot);
   setSquadBots(state, data.botCount ?? savedBots.length, resolvedMap);
 

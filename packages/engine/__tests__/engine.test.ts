@@ -32,6 +32,7 @@ import {
   openContainer,
   pickupInteractiveDrop,
   PRIMARY_WEAPONS,
+  raycastWalls,
   spawnSpecificEnemy,
   restoreCheckpoint,
   rollNightTwist,
@@ -47,6 +48,7 @@ import {
   type GameState,
   type MapDef,
   type MapId,
+  type PlayerInput,
   type LootContainerKind,
   type Rect,
   type SimEvent,
@@ -210,6 +212,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
 
   it('keeps the 55-second prep skippable and places every wave spawn in the exterior band', () => {
     for (const map of Object.values(MAPS)) {
+      if (map.training) continue;
       const state = createGameState({ seed: 701, mapId: map.id, players: [{ id: 'p1', name: 'Scout' }] });
       expect(state.phaseTimer).toBe(55);
       const ready = createNeutralInput(1);
@@ -302,6 +305,89 @@ describe('CHOKEPOINT pure co-op engine', () => {
     assertMapInvariants(MAPS.safehouse);
     assertMapInvariants(MAPS.precinct);
     assertMapInvariants(MAPS.clinic);
+  });
+
+  it('keeps the Training Yard geometry and marked objectives reachable', () => {
+    const map = MAPS.tutorial;
+    expect([map.width, map.height]).toEqual([2000, 1600]);
+    expect(map.doorways.filter((door) => !door.interiorDoor)).toHaveLength(2);
+    expect(map.doorways.filter((door) => door.interiorDoor)).toHaveLength(1);
+    expect(map.containerSpawns.map((container) => container.kind)).toEqual(['weapon_case', 'tool_cache']);
+    assertMapInvariants(map);
+  });
+
+  it('takes a solo trainee from movement and salvage to a deterministic six-enemy clear', () => {
+    const map = MAPS.tutorial;
+    const training = map.training!;
+    const run = () => {
+      const state = createGameState({ mapId: map.id, seed: 892, botCount: 3, mode: 'marathon',
+        players: [{ id: 'p', name: 'Trainee' }, { id: 'extra', name: 'Extra' }] });
+      const p = state.players.p;
+      const events: SimEvent[] = [];
+      expect(state.playerOrder).toEqual(['p']);
+      expect(state.targetWaves).toBe(1);
+      function tick(input: Partial<PlayerInput> = {}): void {
+        events.push(...stepSimulation(state, { p: { ...createNeutralInput(state.tick + 1), ...input } }));
+        assertStateHealthy(state);
+      }
+      function walk(target: { x: number; y: number }): void {
+        for (let i = 0; i < 110; i++) {
+          const dx = target.x - p.x;
+          const dy = target.y - p.y;
+          const d = Math.hypot(dx, dy);
+          if (d < 12) return;
+          tick({ moveX: dx / d, moveY: dy / d, aimAngle: Math.atan2(dy, dx) });
+        }
+        throw new Error(`Could not reach (${target.x}, ${target.y}) from (${p.x}, ${p.y})`);
+      }
+      function open(id: string): void {
+        const container = state.containers.find((c) => c.id === id)!;
+        walk(container);
+        for (let i = 0; i < 32 && !container.opened; i++) tick({ interact: true });
+        expect(container.opened).toBe(true);
+        tick();
+      }
+
+      tick({ ready: true });
+      expect(state.phase).toBe('prep');
+      expect(state.tutorialStep).toBe(0);
+      walk(training.moveZone);
+      expect(state.tutorialStep).toBe(1);
+
+      open(training.weaponCaseId);
+      const weapon = state.drops.find((drop) => drop.kind === 'weapon')!;
+      walk(weapon);
+      tick({ interact: true });
+      expect(p.primary?.weaponId).toBe('mp5');
+      const initialSalvage = p.salvage;
+      open(training.toolCacheId);
+      const salvage = state.drops.find((drop) => drop.kind === 'salvage');
+      if (salvage) walk(salvage);
+      tick();
+      expect(p.salvage).toBeGreaterThan(initialSalvage);
+      expect(state.tutorialStep).toBe(2);
+
+      walk(training.moveZone);
+      walk({ x: 1000, y: 650 });
+      tick({ interact: true });
+      expect(state.barricades.find((door) => door.id === training.barricadeId)?.hp).toBeGreaterThan(0);
+      expect(state.tutorialStep).toBe(3);
+      tick({ ready: true });
+      expect(state.phase).toBe('wave');
+      expect(createSnapshot(state).tutorialStep).toBe(4);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'wave_start', totalEnemies: 6 }));
+
+      for (let i = 0; i < 900 && state.phase === 'wave'; i++) {
+        const target = state.enemies.find((enemy) => !raycastWalls(p.x, p.y, enemy.x, enemy.y, map).hit);
+        const aimAngle = target ? Math.atan2(target.y - p.y, target.x - p.x) : p.aimAngle;
+        tick({ aimAngle, fire: !!target, reload: (p.primary?.mag ?? 0) < 4 });
+      }
+      expect(state.phase).toBe('victory');
+      expect(createSnapshot(state).tutorialStep).toBe(5);
+      expect(state.totalKills).toBe(6);
+      return { snapshot: createSnapshot(state), events };
+    };
+    expect(run()).toEqual(run());
   });
 
   it('is 100% deterministic for identical seed and inputs', () => {
@@ -859,6 +945,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
 
   it('squadmates claim separate loot, equip a primary, repair and board doors, and rally on Ready', () => {
     for (const map of Object.values(MAPS)) {
+      if (map.training) continue;
       const state = createGameState({ seed: 142, mapId: map.id, botCount: 3, players: [{ id: 'p', name: 'Lead' }] });
       const signals: SimEvent[] = [];
       const damaged = state.barricades.find((b) => b.id === 'door_n')!;

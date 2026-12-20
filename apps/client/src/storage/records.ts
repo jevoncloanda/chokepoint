@@ -1,17 +1,17 @@
-import type { GameMode, MapId } from '@chokepoint/engine';
+import type { GameMode, SurvivalMapId } from '@chokepoint/engine';
 
 export const RECORDS_STORAGE_KEY = 'chokepoint_records_v1';
 
 export interface RunRecords {
   version: 1;
-  bestWave: Record<MapId, Record<GameMode, number>>;
+  bestWave: Record<SurvivalMapId, Record<GameMode, number>>;
   totalKills: number;
   totalRevives: number;
   totalVictories: number;
 }
 
 export interface CompletedRunInput {
-  mapId: MapId;
+  mapId: SurvivalMapId;
   mode: GameMode;
   waveReached: number;
   targetWaves: number;
@@ -53,7 +53,7 @@ export function loadRunRecords(): RunRecords {
     const parsed = JSON.parse(raw) as Partial<RunRecords> | null;
     if (!parsed || typeof parsed !== 'object') return base;
 
-    const maps: readonly MapId[] = ['safehouse', 'precinct', 'clinic'];
+    const maps: readonly SurvivalMapId[] = ['safehouse', 'precinct', 'clinic'];
     const modes: readonly GameMode[] = ['standard', 'marathon'];
     for (const m of maps) {
       const entry = parsed.bestWave?.[m];

@@ -17,6 +17,7 @@ import {
 } from '@chokepoint/engine';
 import { ActorPainter, SQUAD_COLORS } from './actors';
 import { DecalPool } from './decals';
+import { drawConcertinaWire, drawHingedDoor } from './fortification-art';
 import type { SnapshotInterpolator } from './interp';
 import { CHUNK_BLEED, CHUNK_SIZE, MapChunkCache } from './map-chunks';
 import { drawNightWeather } from './night-weather';
@@ -30,12 +31,12 @@ const SHAKE_BY_WEAPON: Record<WeaponId, number> = {
   m24: 3.2,
   m249: 1.4,
 };
-const CONTAINER_ART: Record<LootContainerKind, { w: number; h: number; corner: number; body: string; dot: string }> = {
-  weapon_case: { w: 60, h: 23, corner: 3, body: '#46533b', dot: '#d77852' },
-  med_cabinet: { w: 31, h: 42, corner: 2, body: '#b5b4a2', dot: '#69b48b' },
-  patrol_trunk: { w: 56, h: 29, corner: 8, body: '#394a50', dot: '#a3a58b' },
-  tool_cache: { w: 42, h: 34, corner: 2, body: '#844c3e', dot: '#d3a358' },
-  supply_crate: { w: 36, h: 36, corner: 1, body: '#71563a', dot: '#e5b968' },
+const CONTAINER_ART: Record<LootContainerKind, { w: number; h: number; corner: number; scale: number; body: string; dot: string }> = {
+  weapon_case: { w: 60, h: 23, corner: 3, scale: 0.84, body: '#46533b', dot: '#d77852' },
+  med_cabinet: { w: 31, h: 42, corner: 2, scale: 0.78, body: '#b5b4a2', dot: '#69b48b' },
+  patrol_trunk: { w: 56, h: 29, corner: 8, scale: 0.9, body: '#394a50', dot: '#a3a58b' },
+  tool_cache: { w: 42, h: 34, corner: 2, scale: 0.8, body: '#844c3e', dot: '#d3a358' },
+  supply_crate: { w: 36, h: 36, corner: 1, scale: 0.83, body: '#71563a', dot: '#e5b968' },
 };
 
 const MAX_SHAKE_PX = 6;
@@ -121,6 +122,7 @@ export class CutawayRenderer {
   private offX = 0;
   private offY = 0;
   private lastShotKey = '';
+  private readonly doorAngles = new Map<string, number>();
 
   // Smooth Day-Prep <-> Night-Siege lighting transition & lamp damage flicker
   private currentDarkness = 0;
@@ -172,6 +174,7 @@ export class CutawayRenderer {
     const nextMap = getMapById(mapId);
     this.map = nextMap;
     this.chunks.setMap(nextMap);
+    this.doorAngles.clear();
   }
 
   setMinimapAnchor(top: number, right: number): void {
@@ -633,8 +636,7 @@ export class CutawayRenderer {
       this.decals.draw(ctx, left, top, right, bottom);
       this.drawTraps(ctx, snap);
       this.drawWorklamps(ctx, snap);
-      this.drawBarricades(ctx, snap);
-      this.drawInteriorDoors(ctx, snap);
+      this.drawDoors(ctx, snap, dtSec);
       this.drawWorkbenchOverlay(ctx, snap);
       this.drawContainers(ctx, snap, localPlayerId, halfW, halfH);
       this.drawDrops(ctx, snap);
@@ -675,6 +677,7 @@ export class CutawayRenderer {
       ctx.save();
       ctx.translate(this.offX + this.shakeX, this.offY + this.shakeY);
       ctx.scale(this.zoom, this.zoom);
+      this.drawTrainingMarkers(ctx, snap);
       this.drawEnemyTelegraphs(ctx, snap, interpolator, alpha, nowMs);
       this.drawBomberBeacons(ctx, snap, interpolator, alpha, nowMs);
       this.actors.drawEnemyHealthBars(ctx, snap, interpolator);
@@ -742,136 +745,57 @@ export class CutawayRenderer {
       }
 
       if (tr.kind === 'wire') {
-        ctx.fillStyle = 'rgba(20, 24, 28, 0.24)';
-        ctx.beginPath();
-        ctx.arc(tr.x, tr.y, tr.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#161b22';
-        ctx.lineWidth = 2.8;
-        for (let pass = 0; pass < 2; pass++) {
-          ctx.beginPath();
-          for (let k = 0; k < 9; k++) {
-            const a = (k / 9) * Math.PI * 2;
-            const cx = tr.x + Math.cos(a) * tr.radius * 0.62;
-            const cy = tr.y + Math.sin(a) * tr.radius * 0.62;
-            ctx.moveTo(cx + tr.radius * 0.3, cy);
-            ctx.arc(cx, cy, tr.radius * 0.3, 0, Math.PI * 2);
-          }
-          ctx.stroke();
-          ctx.strokeStyle = '#8b949e';
-          ctx.lineWidth = 1.1;
-        }
+        drawConcertinaWire(ctx, tr.x, tr.y, tr.radius);
       } else {
-        // Weathered explosive fuel drum: deep shadow, dark rusted crimson body, hazard band
+        const radius = tr.radius * 0.76;
         ctx.fillStyle = 'rgba(8, 10, 14, 0.44)';
         ctx.beginPath();
-        ctx.ellipse(tr.x + 6, tr.y + 7, tr.radius, tr.radius * 0.9, 0, 0, Math.PI * 2);
+        ctx.ellipse(tr.x + 4, tr.y + 5, radius, radius * 0.87, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#8a221b';
+        ctx.fillStyle = '#672820';
         ctx.beginPath();
-        ctx.arc(tr.x, tr.y, tr.radius, 0, Math.PI * 2);
+        ctx.arc(tr.x, tr.y, radius, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#2d0a08';
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
-        ctx.strokeStyle = '#b9382e';
+        ctx.strokeStyle = '#260d0a';
         ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(tr.x, tr.y, tr.radius - 4, Math.PI * 1.05, Math.PI * 1.75);
         ctx.stroke();
-        ctx.strokeStyle = '#eab308';
-        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = '#a15c38';
         ctx.beginPath();
-        ctx.arc(tr.x, tr.y, tr.radius * 0.55, 0, Math.PI * 2);
+        ctx.arc(tr.x, tr.y, radius - 2.8, Math.PI * 1.05, Math.PI * 1.78);
         ctx.stroke();
-        ctx.fillStyle = '#1f2328';
-        ctx.beginPath();
-        ctx.arc(tr.x + tr.radius * 0.35, tr.y - tr.radius * 0.3, 3, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillStyle = '#ad914b';
+        ctx.fillRect(tr.x - 5, tr.y - 1, 10, 3);
+        ctx.fillStyle = '#232827';
+        ctx.fillRect(tr.x + radius * 0.35, tr.y - radius * 0.4, 3, 3);
       }
     }
   }
 
-  private drawBarricades(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
-    for (const b of snap.barricades) {
-      if (b.hp <= 0) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.34)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([8, 6]);
-        ctx.strokeRect(b.x + 4, b.y + 4, b.w - 8, b.h - 8);
-        ctx.restore();
-        continue;
-      }
-
-      const ratio = b.hp / b.maxHp;
-      const planks = Math.max(1, Math.ceil(ratio * 4));
-      const horizontal = b.orientation === 'h';
-      const damaged = ratio < 0.72;
-
-      // Grounded cast shadow
-      ctx.fillStyle = 'rgba(8, 10, 14, 0.45)';
-      ctx.fillRect(b.x + 6, b.y + 7, b.w, b.h);
-
-      const boardTones = ['#6e4b2a', '#5a3b1f', '#785330', '#51351c'];
-      for (let p = 0; p < planks; p++) {
-        const skew = (p % 2 === 0 ? 1 : -1) * (0.035 + (p === 2 ? 0.02 : 0));
-        ctx.save();
-        if (horizontal) {
-          const ph = Math.max(5.5, (b.h + 8) / 4);
-          const py = b.y - 4 + p * ph;
-          ctx.translate(b.x + b.w / 2, py + ph / 2);
-          ctx.rotate(skew);
-          ctx.fillStyle = boardTones[p % boardTones.length];
-          ctx.fillRect(-b.w / 2 - 7, -ph / 2 + 0.5, b.w + 14, ph - 1);
-          // Wood grain line
-          ctx.fillStyle = 'rgba(22, 12, 6, 0.45)';
-          ctx.fillRect(-b.w / 2 - 4, 0, b.w + 8, 1);
-          if (damaged && p % 2 === 1) {
-            // Splintered damage crack
-            ctx.strokeStyle = '#1a0e06';
-            ctx.lineWidth = 1.4;
-            ctx.beginPath();
-            ctx.moveTo(-12 + p * 8, -ph / 2);
-            ctx.lineTo(-4 + p * 8, 0);
-            ctx.lineTo(-10 + p * 8, ph / 2);
-            ctx.stroke();
-          }
-          ctx.strokeStyle = '#1c1108';
-          ctx.lineWidth = 1.6;
-          ctx.strokeRect(-b.w / 2 - 7, -ph / 2 + 0.5, b.w + 14, ph - 1);
-          // Iron nail heads
-          ctx.fillStyle = '#9ca3af';
-          ctx.fillRect(-b.w / 2 + 2, -1.5, 2.5, 2.5);
-          ctx.fillRect(b.w / 2 - 5, -1.5, 2.5, 2.5);
-        } else {
-          const pw = Math.max(5.5, (b.w + 8) / 4);
-          const px = b.x - 4 + p * pw;
-          ctx.translate(px + pw / 2, b.y + b.h / 2);
-          ctx.rotate(skew);
-          ctx.fillStyle = boardTones[p % boardTones.length];
-          ctx.fillRect(-pw / 2 + 0.5, -b.h / 2 - 7, pw - 1, b.h + 14);
-          ctx.fillStyle = 'rgba(22, 12, 6, 0.45)';
-          ctx.fillRect(0, -b.h / 2 - 4, 1, b.h + 8);
-          if (damaged && p % 2 === 1) {
-            ctx.strokeStyle = '#1a0e06';
-            ctx.lineWidth = 1.4;
-            ctx.beginPath();
-            ctx.moveTo(-pw / 2, -12 + p * 8);
-            ctx.lineTo(0, -4 + p * 8);
-            ctx.lineTo(pw / 2, -10 + p * 8);
-            ctx.stroke();
-          }
-          ctx.strokeStyle = '#1c1108';
-          ctx.lineWidth = 1.6;
-          ctx.strokeRect(-pw / 2 + 0.5, -b.h / 2 - 7, pw - 1, b.h + 14);
-          ctx.fillStyle = '#9ca3af';
-          ctx.fillRect(-1.5, -b.h / 2 + 2, 2.5, 2.5);
-          ctx.fillRect(-1.5, b.h / 2 - 5, 2.5, 2.5);
-        }
-        ctx.restore();
-      }
+  private drawDoors(ctx: CanvasRenderingContext2D, snap: Snapshot, dtSec: number): void {
+    const bounds = this.map.compoundBounds;
+    const outerMaterial = this.map.id === 'safehouse' ? 'wood' : 'steel';
+    const swing = Math.PI * 0.48;
+    const easing = 1 - Math.exp(-15 * dtSec);
+    for (const door of snap.barricades) {
+      const direction = door.orientation === 'h'
+        ? Math.sign(door.y - (bounds.y + bounds.h / 2))
+        : Math.sign(bounds.x + bounds.w / 2 - door.x);
+      const target = door.hp > 0 ? 0 : (direction || 1) * swing;
+      const angle = this.easeDoor(door.id, target, easing);
+      drawHingedDoor(ctx, door, angle, outerMaterial, door.hp > 0 ? 1 - door.hp / door.maxHp : 0, door.hp > 0);
     }
+    for (const door of snap.interiorDoors) {
+      const direction = door.orientation === 'h' ? door.swingDir : -door.swingDir;
+      const angle = this.easeDoor(door.id, door.status === 'open' ? direction * swing : 0, easing);
+      drawHingedDoor(ctx, door, angle, 'wood', 1 - door.hp / door.maxHp, false, door.status === 'broken');
+    }
+  }
+
+  private easeDoor(id: string, target: number, easing: number): number {
+    const current = this.doorAngles.get(id) ?? target;
+    const angle = Math.abs(target - current) < 0.002 ? target : current + (target - current) * easing;
+    this.doorAngles.set(id, angle);
+    return angle;
   }
 
   private drawWorklamps(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
@@ -930,92 +854,34 @@ export class CutawayRenderer {
     }
   }
 
-  private drawInteriorDoors(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
-    for (const door of snap.interiorDoors) {
-      const horiz = door.orientation === 'h';
-      const span = horiz ? door.w : door.h;
-      const thick = 10;
-
-      ctx.save();
-      if (door.status === 'closed') {
-        const damaged = door.hp < door.maxHp;
-        ctx.fillStyle = 'rgba(8, 10, 12, 0.36)';
-        if (horiz) ctx.fillRect(door.x + 3, door.y + 8, door.w - 4, thick + 2);
-        else ctx.fillRect(door.x + 8, door.y + 3, thick + 2, door.h - 4);
-
-        ctx.fillStyle = '#6f5032';
-        ctx.strokeStyle = '#1b120a';
-        ctx.lineWidth = 1.6;
-        if (horiz) {
-          const ly = door.y + (door.h - thick) * 0.5;
-          ctx.fillRect(door.x + 4, ly, door.w - 8, thick);
-          ctx.strokeRect(door.x + 4, ly, door.w - 8, thick);
-          // Wood trim & brass handle
-          ctx.fillStyle = 'rgba(22, 12, 6, 0.38)';
-          ctx.fillRect(door.x + 12, ly + 3, door.w - 24, 2);
-          ctx.fillStyle = '#d4a64a';
-          ctx.fillRect(door.x + door.w - 22, ly + thick * 0.5 - 2, 6, 4);
-          if (damaged) {
-            ctx.strokeStyle = '#1a0f08';
-            ctx.lineWidth = 1.4;
-            ctx.beginPath();
-            ctx.moveTo(door.x + door.w * 0.45, ly);
-            ctx.lineTo(door.x + door.w * 0.52, ly + thick);
-            ctx.stroke();
-          }
-        } else {
-          const lx = door.x + (door.w - thick) * 0.5;
-          ctx.fillRect(lx, door.y + 4, thick, door.h - 8);
-          ctx.strokeRect(lx, door.y + 4, thick, door.h - 8);
-          ctx.fillStyle = 'rgba(22, 12, 6, 0.38)';
-          ctx.fillRect(lx + 3, door.y + 12, 2, door.h - 24);
-          ctx.fillStyle = '#d4a64a';
-          ctx.fillRect(lx + thick * 0.5 - 2, door.y + door.h - 22, 4, 6);
-          if (damaged) {
-            ctx.strokeStyle = '#1a0f08';
-            ctx.lineWidth = 1.4;
-            ctx.beginPath();
-            ctx.moveTo(lx, door.y + door.h * 0.45);
-            ctx.lineTo(lx + thick, door.y + door.h * 0.52);
-            ctx.stroke();
-          }
-        }
-      } else if (door.status === 'open') {
-        // Swung open ~82 degrees from the first jamb so passage is clearly open
-        const leafLen = Math.min(span * 0.52, 92);
-        const hingeX = horiz ? door.x + 6 : door.x + door.w * 0.5;
-        const hingeY = horiz ? door.y + door.h * 0.5 : door.y + 6;
-        ctx.translate(hingeX, hingeY);
-        const baseAngle = horiz ? 0 : Math.PI / 2;
-        ctx.rotate(baseAngle + door.swingDir * 1.42);
-        ctx.fillStyle = 'rgba(8, 10, 12, 0.3)';
-        ctx.fillRect(2, -thick * 0.5 + 3, leafLen, thick);
-        ctx.fillStyle = '#65472b';
-        ctx.fillRect(0, -thick * 0.5, leafLen, thick);
-        ctx.strokeStyle = '#1b120a';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(0, -thick * 0.5, leafLen, thick);
-      } else {
-        // Broken: jagged wooden hinge stubs on both jambs
-        ctx.fillStyle = '#5a3d23';
-        ctx.strokeStyle = '#1b120a';
-        ctx.lineWidth = 1.4;
-        if (horiz) {
-          const ly = door.y + (door.h - thick) * 0.5;
-          ctx.fillRect(door.x + 4, ly, 16, thick);
-          ctx.strokeRect(door.x + 4, ly, 16, thick);
-          ctx.fillRect(door.x + door.w - 20, ly, 16, thick);
-          ctx.strokeRect(door.x + door.w - 20, ly, 16, thick);
-        } else {
-          const lx = door.x + (door.w - thick) * 0.5;
-          ctx.fillRect(lx, door.y + 4, thick, 16);
-          ctx.strokeRect(lx, door.y + 4, thick, 16);
-          ctx.fillRect(lx, door.y + door.h - 20, thick, 16);
-          ctx.strokeRect(lx, door.y + door.h - 20, thick, 16);
-        }
+  private drawTrainingMarkers(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
+    const training = this.map.training;
+    if (!training || snap.phase !== 'prep') return;
+    ctx.save();
+    ctx.strokeStyle = '#e4b866';
+    ctx.fillStyle = '#d1a45326';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 5]);
+    if (snap.tutorialStep === 0) {
+      const { x, y, radius } = training.moveZone;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (snap.tutorialStep === 1) {
+      for (const container of snap.containers) {
+        if (container.opened) continue;
+        ctx.strokeRect(container.x - 30, container.y - 22, 60, 44);
       }
-      ctx.restore();
+      for (const drop of snap.drops) {
+        if (drop.kind !== 'weapon' && drop.kind !== 'salvage') continue;
+        ctx.strokeRect(drop.x - 17, drop.y - 13, 34, 26);
+      }
+    } else if (snap.tutorialStep === 2) {
+      const door = snap.barricades.find((b) => b.id === training.barricadeId);
+      if (door) ctx.strokeRect(door.x - 5, door.y - 5, door.w + 10, door.h + 10);
     }
+    ctx.restore();
   }
 
   private drawWorkbenchOverlay(ctx: CanvasRenderingContext2D, snap: Snapshot): void {
@@ -1052,10 +918,11 @@ export class CutawayRenderer {
     for (const c of snap.containers) {
       if (Math.abs(c.x - this.camX) > halfW + 90 || Math.abs(c.y - this.camY) > halfH + 90) continue;
       const art = CONTAINER_ART[c.kind];
-      const x = c.x - art.w / 2;
-      const y = c.y - art.h / 2;
+      const x = c.x - art.w * art.scale / 2;
+      const y = c.y - art.h * art.scale / 2;
       ctx.save();
       ctx.translate(x, y);
+      ctx.scale(art.scale, art.scale);
       ctx.fillStyle = '#11141299';
       ctx.beginPath();
       ctx.roundRect(5, 6, art.w, art.h, art.corner);
@@ -1132,7 +999,7 @@ export class CutawayRenderer {
         ctx.strokeStyle = art.dot;
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * c.openProgress);
+        ctx.arc(c.x, c.y, Math.max(20, art.w * art.scale / 2 + 6), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * c.openProgress);
         ctx.stroke();
       }
       if (player?.status === 'alive' && Math.hypot(c.x - player.x, c.y - player.y) < 110) {

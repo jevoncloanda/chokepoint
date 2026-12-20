@@ -757,11 +757,12 @@ input[type='password']:focus {
 
 .loadout-bar {
   position: absolute;
-  left: calc(10px + var(--safe-l));
+  left: 50%;
   bottom: calc(10px + var(--safe-b));
+  transform: translateX(-50%);
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  width: min(252px, calc(100% - 194px - var(--safe-l) - var(--safe-r)));
+  grid-template-columns: 1fr 0.85fr 0.85fr 1.4fr;
+  width: min(410px, calc(100% - 328px - var(--safe-l) - var(--safe-r)));
   gap: 5px;
   z-index: 2;
 }
@@ -1185,7 +1186,6 @@ button.slot-chip {
   }
 
   .loadout-bar {
-    left: calc(16px + var(--safe-l));
     bottom: calc(16px + var(--safe-b));
     grid-template-columns: repeat(4, max-content);
     width: auto;
@@ -1266,6 +1266,11 @@ button.slot-chip {
   .boss-bar-wrap {
     top: calc(88px + var(--safe-t));
     width: min(320px, 86vw);
+  }
+
+  .loadout-bar {
+    bottom: calc(144px + var(--safe-b));
+    width: min(332px, calc(100% - 34px - var(--safe-l) - var(--safe-r)));
   }
 }
 
@@ -1440,6 +1445,30 @@ button.slot-chip {
   z-index: 2;
 }
 
+
+.training-objective {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(386px, calc(100% - 24px - var(--safe-l) - var(--safe-r)));
+  display: grid;
+  gap: 2px;
+  padding: 6px 11px;
+  background: rgba(16, 18, 16, 0.94);
+  border: 1px solid var(--panel-border-hi);
+  border-top: 2px solid var(--tungsten);
+  color: var(--bone);
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.training-objective strong {
+  color: var(--tungsten-bright);
+  letter-spacing: 0.08em;
+}
 
 .control-icon {
   display: block;

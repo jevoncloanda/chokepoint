@@ -11,6 +11,7 @@ import {
   type InteractPrompt,
   type PlayerState,
   type Snapshot,
+  type TutorialStep,
 } from '@chokepoint/engine';
 import { recordCompletedRun } from '../storage/records';
 import { PostRunMenuView } from './menus';
@@ -25,6 +26,7 @@ export interface HudCallbacks {
   onToggleShake: () => boolean;
   onToggleTension: () => boolean;
   onPlayAgain: () => void;
+  onDeploySafehouse: () => void;
   onExitToLobby: () => void;
 }
 
@@ -37,14 +39,15 @@ export interface NetTelemetry {
 
 /**
  * Single-row top phase pill, 6-player squad status strip, Ping/Peers badge,
- * Early-Ready X/Y button, upper-band Boss HP bar, bottom-left 4-slot loadout,
+ * Early-Ready X/Y button, upper-band Boss HP bar, centered 4-slot loadout,
  * contextual world interact prompt, and Survival-Horror Post-Run Summary Card.
  */
 export class HudView {
   readonly el: HTMLElement;
   private topBar: HTMLElement;
   private minimapAnchor: { top: number; right: number } | null = null;
-  private loadoutMarkup = '';
+  private readonly loadoutSlots: Array<{ chip: HTMLElement; name: HTMLElement; detail: HTMLElement | null }>;
+  private readonly loadoutStatus: HTMLElement;
   private squadSignature = '';
   private lastSnapshot: Snapshot | null = null;
   private lastLocalId = '';
@@ -65,6 +68,9 @@ export class HudView {
   private phaseText: HTMLElement;
   private twistTag: HTMLElement;
   private twistBanner: HTMLElement;
+  private trainingBanner: HTMLElement;
+  private trainingTitle: HTMLElement;
+  private trainingHint: HTMLElement;
   private lastTwistWave = 0;
   private announceUntil = 0;
   private readyBtn: HTMLButtonElement;
@@ -118,6 +124,9 @@ export class HudView {
       </div>
 
       <div class="night-banner" data-testid="night-banner" role="status" hidden></div>
+      <div class="training-objective" data-testid="training-objective" role="status" hidden>
+        <strong></strong><span></span>
+      </div>
       <div class="boss-bar-wrap" data-testid="boss-bar" hidden>
         <div class="boss-bar-header">
           <span class="boss-name" data-testid="boss-name">JUGGERNAUT</span>
@@ -133,7 +142,24 @@ export class HudView {
         <span class="prompt-cost" hidden></span>
         <span class="prompt-prog" hidden><i></i></span>
       </button>
-      <div class="loadout-bar" data-testid="loadout-bar"></div>
+      <div class="loadout-bar" data-testid="loadout-bar">
+        <button type="button" class="slot-chip" data-swap aria-pressed="false">
+          <span class="slot-key">PRI</span>
+          <span class="slot-val"><span></span> <small></small></span>
+        </button>
+        <button type="button" class="slot-chip" data-swap aria-pressed="true">
+          <span class="slot-key">SIDE</span>
+          <span class="slot-val"><span>G17</span> <small></small></span>
+        </button>
+        <div class="slot-chip">
+          <span class="slot-key">UTIL</span>
+          <span class="slot-val"><span></span></span>
+        </div>
+        <div class="slot-chip resource-chip">
+          <span class="slot-key">RES</span>
+          <span class="slot-val"><span></span></span>
+        </div>
+      </div>
     `;
 
     root.appendChild(this.el);
@@ -144,6 +170,9 @@ export class HudView {
     this.phaseText = this.phasePill.querySelector<HTMLElement>('.phase-text')!;
     this.twistTag = this.phasePill.querySelector<HTMLElement>('.twist-tag')!;
     this.twistBanner = this.el.querySelector<HTMLElement>('[data-testid="night-banner"]')!;
+    this.trainingBanner = this.el.querySelector<HTMLElement>('[data-testid="training-objective"]')!;
+    this.trainingTitle = this.trainingBanner.querySelector('strong')!;
+    this.trainingHint = this.trainingBanner.querySelector('span')!;
     this.readyBtn = this.el.querySelector('[data-testid="btn-ready"]') as HTMLButtonElement;
     this.netBadge = this.el.querySelector('[data-testid="hud-net-badge"]') as HTMLElement;
     this.muteBtn = this.el.querySelector('[data-testid="btn-mute"]') as HTMLButtonElement;
@@ -152,6 +181,12 @@ export class HudView {
     this.bossFillEl = this.el.querySelector('[data-testid="boss-bar-fill"]') as HTMLElement;
     this.bossHpText = this.el.querySelector('[data-testid="boss-hp-text"]') as HTMLElement;
     this.loadoutEl = this.el.querySelector('[data-testid="loadout-bar"]') as HTMLElement;
+    this.loadoutSlots = [...this.loadoutEl.querySelectorAll<HTMLElement>('.slot-chip')].map((chip) => ({
+      chip,
+      name: chip.querySelector<HTMLElement>('.slot-val > span')!,
+      detail: chip.querySelector<HTMLElement>('.slot-val > small'),
+    }));
+    this.loadoutStatus = this.loadoutEl.querySelector<HTMLElement>('.resource-chip .slot-key')!;
     this.topBar = this.el.querySelector<HTMLElement>('.hud-top')!;
     const invalidateLayout = () => {
       this.minimapAnchor = null;
@@ -174,6 +209,7 @@ export class HudView {
     this.layoutObserver.observe(this.interactButton);
     this.postRunMenu = new PostRunMenuView(this.el, {
       onPlayAgain: () => callbacks.onPlayAgain(),
+      onDeploySafehouse: () => callbacks.onDeploySafehouse(),
       onExitToLobby: () => callbacks.onExitToLobby(),
     });
 
@@ -187,7 +223,7 @@ export class HudView {
     });
     this.fxBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-fx"]')!;
     const fxPanel = this.el.querySelector<HTMLElement>('[data-testid="fx-panel"]')!;
-    this.promptObstacles = [fxPanel, this.bossBarWrap, this.twistBanner];
+    this.promptObstacles = [fxPanel, this.bossBarWrap, this.twistBanner, this.trainingBanner];
     for (const obstacle of this.promptObstacles) this.layoutObserver.observe(obstacle);
     this.shakeBtn = this.el.querySelector('[data-testid="btn-shake"]') as HTMLButtonElement;
     this.tensionBtn = this.el.querySelector('[data-testid="btn-tension"]') as HTMLButtonElement;
@@ -261,12 +297,32 @@ export class HudView {
     this.lastTwistWave = 0;
     this.runRecorded = false;
     this.twistBanner.hidden = true;
+    this.trainingBanner.hidden = true;
     this.postRunMenu.hide();
   }
 
   observeTouchPads(pads: HTMLElement): void {
     this.promptPads = pads;
     this.layoutObserver.observe(pads);
+  }
+
+  updateTrainingObjective(step: TutorialStep | undefined, touch: boolean, minimap: Box): void {
+    const lesson = step === undefined ? undefined : TRAINING_LESSONS[step];
+    if (!lesson) {
+      this.trainingBanner.hidden = true;
+      return;
+    }
+    const [title, keyboardHint, touchHint] = lesson;
+    const hint = touch ? touchHint : keyboardHint;
+    const top = `${minimap.y + (window.innerWidth <= 640 ? minimap.height + 8 : 0)}px`;
+    if (this.trainingBanner.hidden || this.trainingTitle.textContent !== title ||
+        this.trainingHint.textContent !== hint || this.trainingBanner.style.top !== top) {
+      this.trainingTitle.textContent = title;
+      this.trainingHint.textContent = hint;
+      this.trainingBanner.style.top = top;
+      this.trainingBanner.hidden = false;
+      this.promptLayout = null;
+    }
   }
 
   positionInteractPrompt(
@@ -344,7 +400,7 @@ export class HudView {
       const secs = Math.max(0, Math.ceil(snap.phaseTimer));
       const mm = Math.floor(secs / 60);
       const ss = String(secs % 60).padStart(2, '0');
-      this.phaseText.textContent = `PREP W${snap.wave}/${snap.targetWaves} · ${mm}:${ss}`;
+      this.phaseText.textContent = map.training ? 'TRAINING YARD' : `PREP W${snap.wave}/${snap.targetWaves} · ${mm}:${ss}`;
       this.phasePill.className = 'phase-pill is-prep';
     } else if (snap.phase === 'wave') {
       this.phaseText.textContent = `WAVE ${snap.wave}/${snap.targetWaves} · ${snap.enemiesRemaining} LEFT`;
@@ -400,7 +456,8 @@ export class HudView {
     this.squadSignature = squadSignature;
 
     // 3. Early-Ready button during Prep (shows Ready X/Y [F])
-    if (snap.phase === 'prep' && localPlayer && localPlayer.status === 'alive') {
+    if (snap.phase === 'prep' && localPlayer && localPlayer.status === 'alive' &&
+        (!map.training || snap.tutorialStep === 3)) {
       this.readyBtn.hidden = false;
       const inCompound = isInsideCompound(localPlayer.x, localPlayer.y, map);
       const keyTag = compact ? '' : ' [F]';
@@ -435,7 +492,7 @@ export class HudView {
     );
     this.vignetteEl.classList.toggle('is-low-hp', lowHp);
 
-    // 5. Bottom-left 4-slot loadout + resources
+    // 5. Centered 4-slot loadout + resources
     if (localPlayer) {
       const activeSlot = getActiveWeaponSlot(localPlayer);
       const activeDef = WEAPONS[activeSlot.weaponId];
@@ -458,25 +515,20 @@ export class HudView {
       const status = localPlayer.reloadTimer > 0
         ? `RELOADING ${activeDef.name}`
         : localPlayer.stimTimer > 0 ? `STIM ${localPlayer.stimTimer.toFixed(1)}s` : '';
-      const markup = `
-        <button type="button" data-swap class="slot-chip ${primaryActive ? 'active' : ''}" aria-pressed="${primaryActive}">
-          <span class="slot-key">PRI</span>
-          <span class="slot-val">${primaryName} <small>${primaryMag}</small></span>
-        </button>
-        <button type="button" data-swap class="slot-chip ${primaryActive ? '' : 'active'}" aria-pressed="${!primaryActive}">
-          <span class="slot-key">SIDE</span>
-          <span class="slot-val">G17 <small>${sidearmMag} ∞</small></span>
-        </button>
-        <div class="slot-chip ${localPlayer.stimTimer > 0 ? 'stim-active' : ''}">
-          <span class="slot-key">UTIL</span>
-          <span class="slot-val">${utilLabel}</span>
-        </div>
-        <div class="slot-chip resource-chip">
-          <span class="slot-key">${status || 'RES'}</span>
-          <span class="slot-val">AMMO ${localPlayer.ammo} · SALV ${localPlayer.salvage}</span>
-        </div>
-      `;
-      if (markup !== this.loadoutMarkup) this.loadoutEl.innerHTML = this.loadoutMarkup = markup;
+      const [primary, sidearm, utility, resources] = this.loadoutSlots;
+      setText(primary.name, primaryName);
+      setText(primary.detail!, primaryMag);
+      setText(sidearm.detail!, `${sidearmMag} ∞`);
+      setText(utility.name, utilLabel);
+      setText(resources.name, `AMMO ${localPlayer.ammo} · SALV ${localPlayer.salvage}`);
+      setText(this.loadoutStatus, status || 'RES');
+      for (const [slot, active] of [[primary, primaryActive], [sidearm, !primaryActive]] as const) {
+        slot.chip.classList.toggle('active', active);
+        if (slot.chip.getAttribute('aria-pressed') !== String(active)) {
+          slot.chip.setAttribute('aria-pressed', String(active));
+        }
+      }
+      utility.chip.classList.toggle('stim-active', localPlayer.stimTimer > 0);
     }
 
     // 6. Contextual interact prompt
@@ -492,16 +544,20 @@ export class HudView {
     if (snap.phase === 'gameover' || snap.phase === 'victory') {
       if (!this.runRecorded) {
         this.runRecorded = true;
-        const outcome = recordCompletedRun({
-          mapId: snap.mapId,
-          mode: snap.mode,
-          waveReached: snap.wave,
-          targetWaves: snap.targetWaves,
-          victory: snap.phase === 'victory',
-          kills: snap.totalKills,
-          revives: snap.revives,
-        });
-        this.postRunMenu.show(snap, outcome.isNewBest, this.canPlayAgain);
+        if (snap.mapId === 'tutorial') {
+          this.postRunMenu.showTraining(snap.tutorialStep === 5);
+        } else {
+          const outcome = recordCompletedRun({
+            mapId: snap.mapId,
+            mode: snap.mode,
+            waveReached: snap.wave,
+            targetWaves: snap.targetWaves,
+            victory: snap.phase === 'victory',
+            kills: snap.totalKills,
+            revives: snap.revives,
+          });
+          this.postRunMenu.show(snap, outcome.isNewBest, this.canPlayAgain);
+        }
       }
     } else {
       this.runRecorded = false;
@@ -510,6 +566,18 @@ export class HudView {
 
     return this.lastPrompt;
   }
+}
+
+const TRAINING_LESSONS: ReadonlyArray<readonly [string, string, string]> = [
+  ['1 / 5 · MOVE & AIM', 'WASD through the north door · Mouse to aim', 'Left Stick through the north door · Right Stick to aim'],
+  ['2 / 5 · SCAVENGE LOOT', 'Hold E at both cases, then equip the primary with E', 'Hold the action icon at both cases, then equip the primary'],
+  ['3 / 5 · FORTIFY THE DOOR', 'Return inside · E to barricade the marked door', 'Return inside · Tap the hammer at the marked door'],
+  ['4 / 5 · READY UP', 'F or READY inside to start · Optional wire outside', 'Tap READY inside to start · Optional wire outside'],
+  ['4 / 5 · HOLD THE LINE', 'Mouse to aim and fire · R to reload', 'Right Stick to aim and fire · Tap the reload icon'],
+];
+
+function setText(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
 }
 
 function snapshotToPseudoState(snap: Snapshot): GameState {
