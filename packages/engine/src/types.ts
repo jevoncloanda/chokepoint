@@ -19,10 +19,11 @@ export const BREACHER_CHARGE_SEC = 0.55;
 export const BARRICADE_COST = 15;
 export const BARRICADE_MAX_HP = 120;
 export const BARRICADE_T3_HP_MUL = 1.25;
-export const BARRICADE_BUILD_HOLD_SEC = 0.42;
+export const INTERACT_PROGRESS_DELAY_SEC = 0.20;
+export const BARRICADE_BUILD_HOLD_SEC = 0.62;
 export const STEEL_BARRICADE_COST = 25;
 export const SPIKED_BARRICADE_COST = 40;
-export const BARRICADE_UPGRADE_SEC = 0.6;
+export const BARRICADE_UPGRADE_SEC = 0.72;
 export const WOOD_BREAKER_MULTIPLIER = 1.5;
 export const BULKHEAD_THORNS_DAMAGE = 18;
 export const WINDOW_WOOD_COST = 12;
@@ -30,7 +31,7 @@ export const WINDOW_WOOD_HP = 90;
 export const WINDOW_STEEL_COST = 20;
 export const WINDOW_STEEL_HP = 190;
 export const WINDOW_CRAWL_SEC = 1.5;
-export const WINDOW_HOLD_SEC = 0.42;
+export const WINDOW_HOLD_SEC = BARRICADE_BUILD_HOLD_SEC;
 export const BEAR_TRAP_ROOT_SEC = 2.5;
 export const BEAR_TRAP_REARM_COST = 5;
 export const BEAR_TRAP_DAMAGE = 42;
@@ -57,9 +58,10 @@ export const UTILITY_CAP = 3;
 /** Order of the utility pockets in the loadout dock and the 3/4/5 hotkeys. */
 export const UTILITY_ORDER = ['medkit', 'frag', 'stim'] as const;
 
-export const GENERATOR_MAX_HP = 220;
-export const GENERATOR_REPAIR_COST = 25;
-export const GENERATOR_REPAIR_SEC = 1.0;
+export const GENERATOR_MAX_HP = 550;
+export const GENERATOR_WARNING_SEC = 1.5;
+export const GENERATOR_REPAIR_COST = 20;
+export const GENERATOR_REPAIR_SEC = BARRICADE_BUILD_HOLD_SEC;
 export const GENERATOR_WAVE_BONUS = 20;
 /** Seconds outside the compound during a siege before the HUD warns, and before ambushes start. */
 export const EXPOSURE_WARN_SEC = 3.5;
@@ -147,6 +149,10 @@ export interface PlayerInput {
   swap: boolean;
   useUtility: boolean;
   ready: boolean;
+  /** One-shot touch release and cancellation edges, consumed by the authoritative tick. */
+  interactTap?: boolean;
+  interactCancel?: boolean;
+  pressed?: Partial<Record<'reload' | 'dash' | 'swap' | 'useUtility' | 'ready', boolean>>;
   /** Makes this utility pocket active (applied before `useUtility` on the same tick). */
   selectUtility?: UtilityType;
 }
@@ -203,6 +209,8 @@ export interface PlayerState {
   dashDirX: number;
   dashDirY: number;
   interactProgress: number;
+  interactHeldSec: number;
+  interactCommitted: boolean;
   interactTargetId: string | null;
   interactTargetKind: 'container' | 'revive' | 'barricade' | 'window' | 'generator' | null;
   ready: boolean;
@@ -533,6 +541,7 @@ export type SimEvent =
   | { type: 'workbench_upgraded'; tier: WorkbenchTier; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number }
   | { type: 'generator_damaged'; x: number; y: number; hp: number }
+  | { type: 'generator_warning'; x: number; y: number; threshold: 75 | 40 }
   | { type: 'generator_down'; x: number; y: number }
   | { type: 'generator_repaired'; playerId: string; x: number; y: number }
   | { type: 'generator_bonus'; wave: number; amount: number }
@@ -646,7 +655,7 @@ export interface CheckpointData {
   traps: Array<{ id: string; built: boolean; hp: number; sprung?: true; ownerId?: string }>;
   worklamps?: Array<{ id: string; built: boolean; hp: number }>;
   interiorDoors?: Array<{ id: string; status: InteriorDoorStatus; hp: number }>;
-  generator?: { hp: number };
+  generator?: { hp: number; maxHp?: number };
 }
 
 export interface InteractPrompt {

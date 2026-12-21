@@ -22,6 +22,7 @@ interface PendingInput {
   moveX: number;
   moveY: number;
   dash: boolean;
+  dashTap: boolean;
   aimAngle: number;
 }
 
@@ -191,7 +192,7 @@ export class SnapshotInterpolator {
     if (b.dashCooldown > 0) b.dashCooldown = Math.max(0, b.dashCooldown - DT);
     if (b.dashTimer > 0) b.dashTimer = Math.max(0, b.dashTimer - DT);
     if (b.stimTimer > 0) b.stimTimer = Math.max(0, b.stimTimer - DT);
-    const justDash = inp.dash && !b.prevDash;
+    const justDash = inp.dashTap || (inp.dash && !b.prevDash);
     b.prevDash = inp.dash;
     const [mx, my] = unitMove(inp.moveX, inp.moveY);
     const speed = playerMoveSpeed(this.predStatus, this.predWeapon, b.stimTimer);
@@ -210,6 +211,7 @@ export class SnapshotInterpolator {
       moveX: input.moveX,
       moveY: input.moveY,
       dash: input.dash,
+      dashTap: Boolean(input.pressed?.dash),
       aimAngle: input.aimAngle,
     };
     this.pendingInputs.push(pending);

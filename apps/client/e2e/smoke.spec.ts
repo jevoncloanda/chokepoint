@@ -1,6 +1,7 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 interface DebugSnap {
+  tick: number;
   mapId: string;
   tutorialStep?: number;
   mode: string;
@@ -17,6 +18,9 @@ interface DebugSnap {
     prevInteract: boolean;
     salvage: number;
     sidearm: { mag: number };
+    reloadTimer: number;
+    activeSlot: string;
+    dashCooldown: number;
     primary: { weaponId: string; mag: number } | null;
   }>;
   barricades: Array<{ id: string; x: number; y: number; w: number; h: number; hp: number; tier: number; doorOpen?: boolean }>;
@@ -58,7 +62,7 @@ async function assertHudNoOverlap(page: Page): Promise<void> {
       '.squad-pill', '[data-testid="phase-pill"]', '[data-testid="btn-ready"]',
       '[data-testid="hud-net-badge"]', '[data-testid="btn-mute"]', '[data-testid="btn-fx"]',
       '[data-testid="btn-exit"]', '[data-testid="interact-prompt"]', '[data-testid="loadout-bar"]',
-      '[data-testid="touch-pads"]', '[data-testid="training-objective"]',
+      '[data-testid="touch-pads"]', '[data-testid="training-objective"]', '[data-testid="boss-bar"]',
     ];
     const parts = selectors.flatMap((selector) => [...document.querySelectorAll(selector)].flatMap((el) => {
       const { x, y, width, height } = el.getBoundingClientRect();
@@ -299,7 +303,7 @@ async function runSoloSmokeFlow(
     80
   );
 
-  // Tap E (< 0.42s) to close the unbarricaded door for free, tap again to reopen, then hold E (~0.58s) to barricade
+  // Tap E to close the unbarricaded door for free, tap again to reopen, then hold E (0.62s) to barricade
   await tapInteract(page);
   await expect
     .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.doorOpen)
@@ -311,9 +315,9 @@ async function runSoloSmokeFlow(
     .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.doorOpen)
     .toBe(true);
 
-  // Hold E (~0.58s) to build barricade on North Door
+  // Hold E (0.62s plus sampling time) to build barricade on North Door
   await page.keyboard.down('KeyE');
-  await page.waitForTimeout(580);
+  await page.waitForTimeout(800);
   await page.keyboard.up('KeyE');
 
   await expect
@@ -327,12 +331,13 @@ async function runSoloSmokeFlow(
   await expect(page.getByTestId('interact-prompt')).toContainText('Open Weapon Case');
   await assertBottomHudSpacing(page, viewport.width < 900);
   await page.keyboard.down('KeyE');
-  await page.waitForTimeout(1300);
-  await page.keyboard.up('KeyE');
-
-  await expect
-    .poll(async () => (await getSnap(page))?.containers.find((c) => c.id === 'crate_yard_n')?.opened)
-    .toBe(true);
+  try {
+    await expect
+      .poll(async () => (await getSnap(page))?.containers.find((c) => c.id === 'crate_yard_n')?.opened)
+      .toBe(true);
+  } finally {
+    await page.keyboard.up('KeyE');
+  }
 
   await assertNoOverflow(page);
   expect(notFoundUrls).toEqual([]);
@@ -883,14 +888,14 @@ test('Touch builds a tripwire and holds for steel and spiked doorway upgrades', 
     await walkToward(page, x, north.y + north.h + 35, 22);
     await expect(prompt).toContainText('Steel Plating');
     await iconVisible('steel');
-    await holdUse(760);
+    await holdUse(900);
     await expect.poll(async () => (await getSnap(page))?.barricades.find((door) => door.id === north.id)?.tier).toBe(2);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByTestId('btn-dismiss-rotate').tap();
     await expect(prompt).toContainText('Spiked Bulkhead');
     await iconVisible('spiked');
-    await holdUse(760);
+    await holdUse(900);
     await expect.poll(async () => (await getSnap(page))?.barricades.find((door) => door.id === north.id)?.tier).toBe(3);
     await assertHudNoOverlap(page);
     await assertNoOverflow(page);
@@ -1055,6 +1060,125 @@ test('Utility pockets: three chips in the centered dock switch the active pocket
       await assertHudNoOverlap(page);
       expect(missing).toEqual([]);
       expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('Quick mobile door taps and single-action presses work in both orientations', async ({ browser, baseURL }) => {
+  const { createGameState, createWeaponSlot, serializeCheckpoint, WEAPONS } =
+    await import('../../../packages/engine/dist/index.js');
+  const state = createGameState({ seed: 29, players: [{ id: 'lead', name: 'Lead' }] });
+  state.wave = 10;
+  state.players.lead.sidearm.mag = 3;
+  state.players.lead.primary = createWeaponSlot('mp5');
+  state.players.lead.activeSlot = 'sidearm';
+  state.players.lead.utilities.stim = 3;
+  state.players.lead.activeUtility = 'stim';
+
+  for (const viewport of [{ width: 844, height: 390 }, { width: 390, height: 844 }]) {
+    const context = await browser.newContext({ baseURL, viewport, hasTouch: true });
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.evaluate((checkpoint) => localStorage.setItem('chokepoint_wave_checkpoint_v1', checkpoint),
+        serializeCheckpoint(state));
+      await page.reload();
+      await page.getByTestId('btn-resume-solo').tap();
+      if (viewport.height > viewport.width) await page.getByTestId('btn-dismiss-rotate').tap();
+
+      const player = async () => (await getSnap(page))!.players[0];
+      const north = state.barricades.find((door) => door.id === 'door_n')!;
+      const door = async () => (await getSnap(page))!.barricades.find((entry) => entry.id === north.id)!;
+      await walkToward(page, north.x + north.w / 2, north.y + north.h + 35, 23);
+      const prompt = page.getByTestId('interact-prompt');
+      await expect(prompt).toContainText('Tap: Close');
+      const use = page.getByTestId('touch-use');
+      const utility = page.getByTestId('touch-util');
+      const reload = page.getByTestId('touch-reload');
+      const dash = page.getByTestId('touch-dash');
+      const ready = page.getByTestId('btn-ready');
+      const mute = page.getByTestId('btn-mute');
+      const effects = page.getByTestId('btn-fx');
+      const weapon = page.locator('button[data-swap]').last();
+      for (const button of [prompt, use, utility, reload, dash, ready, mute, effects, weapon,
+        page.getByTestId('util-stim')]) {
+        const box = (await button.boundingBox())!;
+        expect(box.width).toBeGreaterThanOrEqual(48);
+        expect(box.height).toBeGreaterThanOrEqual(48);
+      }
+      const touch = await context.newCDPSession(page);
+      async function startPress(button: Locator) {
+        const box = (await button.boundingBox())!;
+        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+        return point;
+      }
+      const endPress = () => touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      const waitForTicks = async () => {
+        const tick = (await getSnap(page))!.tick;
+        await expect.poll(async () => (await getSnap(page))!.tick).toBeGreaterThanOrEqual(tick + 3);
+      };
+
+      await startPress(prompt);
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      await waitForTicks();
+      expect((await door()).doorOpen).toBe(true);
+      expect((await player()).prevInteract).toBe(false);
+
+      const point = await startPress(prompt);
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchMove', touchPoints: [{ x: point.x + 12, y: point.y }],
+      });
+      await endPress();
+      await expect.poll(async () => (await door()).doorOpen).toBe(false);
+      await waitForTicks();
+      expect((await door()).doorOpen).toBe(false);
+      await use.tap();
+      await expect.poll(async () => (await door()).doorOpen).toBe(true);
+      await waitForTicks();
+      expect((await door()).doorOpen).toBe(true);
+      expect((await door()).hp).toBe(0);
+      expect((await player()).prevInteract).toBe(false);
+
+      await expect(utility).toContainText('×3');
+      await startPress(utility);
+      await expect(utility).toContainText('×2');
+      await endPress();
+      await waitForTicks();
+      await expect(utility).toContainText('×2');
+      await startPress(weapon);
+      await expect.poll(async () => (await player()).activeSlot).toBe('sidearm');
+      await endPress();
+      await startPress(reload);
+      await expect.poll(async () => (await player()).reloadTimer).toBeGreaterThan(0);
+      await endPress();
+      await expect.poll(async () => (await player()).sidearm.mag).toBe(WEAPONS.glock17.magSize);
+
+      await startPress(dash);
+      await expect.poll(async () => (await player()).dashCooldown).toBeGreaterThan(0);
+      await endPress();
+      await waitForTicks();
+      expect((await player()).activeSlot).toBe('sidearm');
+
+      await startPress(effects);
+      await expect(effects).toHaveAttribute('aria-expanded', 'true');
+      await endPress();
+      await expect(effects).toHaveAttribute('aria-expanded', 'true');
+      await effects.tap();
+      await expect(effects).toHaveAttribute('aria-expanded', 'false');
+      await startPress(mute);
+      await expect(mute).toHaveAttribute('aria-label', 'Unmute sound effects');
+      await endPress();
+      await expect(mute).toHaveAttribute('aria-label', 'Unmute sound effects');
+      await walkToward(page, north.x + north.w / 2, north.y + north.h + 95, 23);
+      await startPress(ready);
+      await expect.poll(async () => (await getSnap(page))!.phase).toBe('wave');
+      await endPress();
+      await expect(page.getByTestId('boss-bar')).toBeVisible();
+      await assertHudNoOverlap(page);
+      await assertNoOverflow(page);
     } finally {
       await context.close();
     }

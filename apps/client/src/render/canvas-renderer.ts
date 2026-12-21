@@ -1,6 +1,7 @@
 import {
   CONTAINER_PROMPTS,
   DEFAULT_MAP,
+  GENERATOR_WARNING_SEC,
   getMapById,
   getWorkbenchUpgradeCost,
   MARKSMAN_LOCK_SEC,
@@ -137,6 +138,7 @@ export class CutawayRenderer {
   private outageSince = -1;
   private exteriorMist = 0;
   private lampFlickerTimer = 0;
+  private generatorWarningUntil = 0;
   private cursorScreenX = 0;
   private cursorScreenY = 0;
   private cursorActive = false;
@@ -185,6 +187,7 @@ export class CutawayRenderer {
     this.chunks.setMap(nextMap);
     this.doorAngles.clear();
     this.impactShudder.clear();
+    this.generatorWarningUntil = 0;
   }
 
   setMinimapAnchor(top: number, right: number): void {
@@ -277,7 +280,11 @@ export class CutawayRenderer {
   pushEvents(events: readonly SimEvent[]): void {
     this.eventBatch += 1;
     for (const ev of events) {
-      if (ev.type === 'shot') {
+      if (ev.type === 'generator_warning') {
+        this.generatorWarningUntil = performance.now() + GENERATOR_WARNING_SEC * 1000;
+      } else if (ev.type === 'generator_repaired') {
+        this.generatorWarningUntil = 0;
+      } else if (ev.type === 'shot') {
         const dur = ev.weaponId === 'm24' ? 0.17 : ev.weaponId === 'm870' ? 0.11 : 0.095;
         // Anchor the tracer & flash to the drawn barrel tip (visual only; hits stay engine-side).
         let x1 = ev.x1;
@@ -1085,7 +1092,7 @@ export class CutawayRenderer {
       const pct = Math.max(0, g.hp / g.maxHp);
       ctx.fillStyle = 'rgba(10, 12, 14, 0.88)';
       ctx.fillRect(x - 1, y - 14, w + 2, 5);
-      ctx.fillStyle = pct > 0.35 ? '#fbbf24' : '#ef4444';
+      ctx.fillStyle = pct < 0.40 ? '#ef4444' : pct < 0.75 ? '#fbbf24' : '#a3b98c';
       ctx.fillRect(x, y - 13, w * pct, 3);
     }
   }
@@ -1094,6 +1101,14 @@ export class CutawayRenderer {
   private drawGeneratorBeacon(ctx: CanvasRenderingContext2D, snap: Snapshot, nowMs: number): void {
     const g = snap.generator;
     if (!g || snap.phase !== 'wave') return;
+    if (nowMs < this.generatorWarningUntil) {
+      ctx.save();
+      ctx.globalAlpha = 0.55 + 0.4 * Math.sin(nowMs * 0.016);
+      ctx.strokeStyle = g.hp / g.maxHp < 0.40 ? '#ff7060' : '#ffd070';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(g.x - 4, g.y - 4, g.w + 8, g.h + 8);
+      ctx.restore();
+    }
     const lx = g.x + g.w * 0.58 + 14.5;
     const ly = g.y + 14;
     const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.006);
@@ -2032,7 +2047,8 @@ export class CutawayRenderer {
       wy: number,
       color: string,
       accent: string,
-      isDownedCross: boolean
+      isDownedCross: boolean,
+      label?: string
     ) => {
       const sp = this.worldToScreen(wx, wy, viewportW, viewportH);
       if (
@@ -2078,6 +2094,16 @@ export class CutawayRenderer {
       ctx.stroke();
       ctx.restore();
 
+      if (label) {
+        ctx.save();
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#101210';
+        ctx.fillRect(ex - 14, ey + 12, 28, 14);
+        ctx.fillStyle = accent;
+        ctx.fillText(label, ex, ey + 22);
+        ctx.restore();
+      }
       if (isDownedCross) {
         ctx.save();
         ctx.translate(ex - Math.cos(angle) * 20, ey - Math.sin(angle) * 20);
@@ -2091,6 +2117,13 @@ export class CutawayRenderer {
         ctx.restore();
       }
     };
+
+    const gen = snap.generator;
+    if (gen && snap.phase === 'wave' && nowMs < this.generatorWarningUntil) {
+      const color = gen.hp / gen.maxHp < 0.40 ? '#ff7060' : '#ffd070';
+      const fill = Math.sin(nowMs * 0.016) > 0 ? color : '#6c392c';
+      drawChevron(gen.x + gen.w / 2, gen.y + gen.h / 2, fill, color, false, 'GEN');
+    }
 
     const pulse = Math.sin(nowMs * 0.012) > 0;
     for (const p of snap.players) {

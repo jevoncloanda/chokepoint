@@ -1225,7 +1225,6 @@ button.slot-chip {
   }
 
   .boss-bar-wrap {
-    top: calc(62px + var(--safe-t));
     width: min(440px, 46vw);
     padding: 7px 12px;
     gap: 5px;
@@ -1335,12 +1334,11 @@ button.slot-chip {
   }
 
   .boss-bar-wrap {
-    top: calc(88px + var(--safe-t));
     width: min(320px, 86vw);
   }
 
   .loadout-bar {
-    bottom: calc(144px + var(--safe-b));
+    bottom: calc(152px + var(--safe-b));
     width: min(332px, calc(100% - 34px - var(--safe-l) - var(--safe-r)));
   }
 }
@@ -1404,7 +1402,6 @@ button.slot-chip {
   }
 
   .boss-bar-wrap {
-    top: calc(38px + var(--safe-t));
     padding: 3px 7px;
   }
 
@@ -1608,4 +1605,37 @@ button.slot-chip {
 
 @media (prefers-reduced-motion: reduce) {
   .touch-chip.is-reloading .control-icon { animation: none; }
+}
+
+.hud-btn,
+button.slot-chip,
+.util-chip,
+.touch-chip,
+.touch-pad {
+  touch-action: none;
+}
+
+.use-hold-ring {
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  background: conic-gradient(var(--tungsten-bright) var(--hold-progress), transparent 0);
+  mask-image: radial-gradient(transparent 62%, black 64%);
+  pointer-events: none;
+}
+
+.touch-chip,
+.interact-prompt.is-touch {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+@media (pointer: coarse), (max-width: 900px), (max-height: 520px) {
+  .hud-btn,
+  .hud-btn.hud-icon-btn,
+  button.slot-chip,
+  .util-chip {
+    min-width: 48px;
+    min-height: 48px;
+  }
 }

@@ -1,10 +1,11 @@
 import { addUtilityCharges, createWeaponSlot, killEnemyAtIndex, utilityPocketFull, WEAPONS } from './combat.js';
 import { DEPLOYABLES, isDeployable } from './deployables.js';
 import { CONTAINER_PROMPTS, openContainer, pickupInteractiveDrop } from './loot.js';
-import { circleIntersectsRect, clamp, dist, distSq } from './map.js';
+import { circleIntersectsRect, clamp, dist, distSq, getGeneratorMaxHp } from './map.js';
 import { Rng } from './rng.js';
 import {
   BARRICADE_BUILD_HOLD_SEC,
+  INTERACT_PROGRESS_DELAY_SEC,
   BARRICADE_COST,
   BARRICADE_MAX_HP,
   BARRICADE_T3_HP_MUL,
@@ -134,14 +135,29 @@ export function isPowerOut(state: GameState): boolean {
   return !!state.generator && !state.generator.online;
 }
 
+export function updateGeneratorCapacity(state: GameState): void {
+  const gen = state.generator;
+  if (!gen) return;
+  const maxHp = getGeneratorMaxHp(state.workbenchTier, state.playerOrder.length);
+  if (maxHp === gen.maxHp) return;
+  gen.hp = gen.hp / gen.maxHp * maxHp;
+  gen.maxHp = maxHp;
+}
+
 /** Zombie bash on the Compound Generator; at 0 HP it stalls and cuts the compound's power. */
 export function bashGenerator(state: GameState, damage: number, events: SimEvent[]): void {
   const gen = state.generator;
   if (!gen || !gen.online) return;
-  gen.hp = Math.max(0, gen.hp - damage);
+  const previousRatio = gen.hp / gen.maxHp;
+  gen.hp = Math.max(0, gen.hp - Math.min(24, damage * 0.7));
   const x = gen.x + gen.w / 2;
   const y = gen.y + gen.h / 2;
   events.push({ type: 'generator_damaged', x, y, hp: gen.hp });
+  for (const threshold of [75, 40] as const) {
+    if (previousRatio >= threshold / 100 && gen.hp / gen.maxHp < threshold / 100) {
+      events.push({ type: 'generator_warning', x, y, threshold });
+    }
+  }
   if (gen.hp === 0) {
     gen.online = false;
     gen.intact = false;
@@ -593,6 +609,16 @@ function toggleBarricadeDoor(
   });
 }
 
+function advanceFortificationHold(player: PlayerState, duration: number, dt: number): boolean {
+  player.interactHeldSec += dt;
+  const elapsed = player.interactHeldSec;
+  player.interactProgress = clamp(
+    (elapsed - INTERACT_PROGRESS_DELAY_SEC) / (duration - INTERACT_PROGRESS_DELAY_SEC),
+    0, 1,
+  );
+  return elapsed + 1e-9 >= duration;
+}
+
 export function processPlayerInteract(
   state: GameState,
   player: PlayerState,
@@ -603,24 +629,22 @@ export function processPlayerInteract(
   rng: Rng,
   events: SimEvent[],
   targetId?: string,
+  release?: 'tap' | 'cancel',
 ): void {
-  if (player.status !== 'alive' || !holdingInteract ||
-      (targetId && player.interactTargetId && targetId !== player.interactTargetId)) {
-    // Releasing a tap swings the leaf without changing the reinforcement.
-    if (
-      player.status === 'alive' &&
-      !holdingInteract &&
-      player.interactTargetKind === 'barricade' &&
-      player.interactTargetId &&
-      (!targetId || targetId === player.interactTargetId) &&
-      player.interactProgress > 0 &&
-      player.interactProgress < 1
-    ) {
-      const b = state.barricades.find((it) => it.id === player.interactTargetId);
-      if (b && distToRect(player.x, player.y, b.x, b.y, b.w, b.h) <= INTERACT_RADIUS + 18) {
-        toggleBarricadeDoor(state, player, b, map, events);
+  const releasing = player.status !== 'alive' || !holdingInteract ||
+    (targetId && player.interactTargetId && targetId !== player.interactTargetId);
+  let fastTap = false;
+  if (releasing) {
+    const canTap = player.status === 'alive' && !holdingInteract &&
+      release !== 'cancel' && !player.interactCommitted;
+    const activeTarget = player.interactTargetId;
+    if (canTap && player.interactTargetKind === 'barricade' && (!targetId || targetId === activeTarget)) {
+      const door = state.barricades.find((b) => b.id === activeTarget);
+      if (door && distToRect(player.x, player.y, door.x, door.y, door.w, door.h) <= INTERACT_RADIUS + 18) {
+        toggleBarricadeDoor(state, player, door, map, events);
       }
     }
+    fastTap = canTap && release === 'tap' && activeTarget === null;
     // Release any active container/revive progress held by this player
     if (player.interactTargetKind === 'container' && player.interactTargetId) {
       const c = state.containers.find((it) => it.id === player.interactTargetId);
@@ -636,14 +660,18 @@ export function processPlayerInteract(
       }
     }
     player.interactProgress = 0;
+    player.interactHeldSec = 0;
+    player.interactCommitted = false;
     player.interactTargetId = null;
     player.interactTargetKind = null;
-    return;
+    if (!fastTap) return;
   }
+  if (player.interactCommitted) return;
 
   const prompt = findBestInteractPrompt(state, player, map, targetId);
   if (!prompt) {
     player.interactProgress = 0;
+    player.interactHeldSec = 0;
     player.interactTargetId = null;
     player.interactTargetKind = null;
     return;
@@ -655,19 +683,29 @@ export function processPlayerInteract(
     (prompt.targetId !== player.interactTargetId || prompt.kind !== player.interactTargetKind)
   ) {
     player.interactProgress = 0;
+    player.interactHeldSec = 0;
     player.interactTargetId = null;
     player.interactTargetKind = null;
   }
 
   if (prompt.kind === 'barricade') {
     const b = state.barricades.find((door) => door.id === prompt.targetId);
-    if (!b || (!justPressedInteract && player.interactTargetId !== b.id)) return;
+    if (!b || (!fastTap && !justPressedInteract && player.interactTargetId !== b.id)) return;
 
+    if (fastTap) {
+      toggleBarricadeDoor(state, player, b, map, events);
+      return;
+    }
+    if (player.interactTargetId !== b.id) player.interactHeldSec = -dt;
     const duration = prompt.upgradeTier ? BARRICADE_UPGRADE_SEC : BARRICADE_BUILD_HOLD_SEC;
     player.interactTargetId = b.id;
     player.interactTargetKind = 'barricade';
-    player.interactProgress = Math.min(1, player.interactProgress + dt / duration);
-    if (player.interactProgress + 1e-9 < 1 || prompt.cost === undefined || !prompt.affordable) return;
+    if (prompt.cost === undefined || !prompt.affordable) {
+      player.interactProgress = 0;
+      player.interactHeldSec = -dt;
+      return;
+    }
+    if (!advanceFortificationHold(player, duration, dt)) return;
     if (isBarricadeDoorOpen(b) && doorwayOccupied(state, b)) return;
 
     player.salvage -= prompt.cost;
@@ -686,15 +724,15 @@ export function processPlayerInteract(
       x: b.x + b.w / 2, y: b.y + b.h / 2, hp: b.hp,
     });
     player.interactProgress = 0;
-    if (b.hp >= b.maxHp) {
-      player.interactTargetId = null;
-      player.interactTargetKind = null;
-    }
+    player.interactCommitted = true;
+    player.interactTargetId = null;
+    player.interactTargetKind = null;
     return;
   }
 
   // Hold interaction on exterior compound windows: Wood Planks (T1) -> Steel Bars (T2)
   if (prompt.kind === 'window') {
+    if (fastTap) return;
     const win = state.windows.find((w) => w.id === prompt.targetId);
     if (!win || !prompt.affordable || prompt.cost === undefined) {
       player.interactProgress = 0;
@@ -703,11 +741,11 @@ export function processPlayerInteract(
       return;
     }
     if (!justPressedInteract && player.interactTargetId !== prompt.targetId) return;
-    if (player.interactTargetId !== prompt.targetId) player.interactProgress = 0;
+    if (player.interactTargetId !== prompt.targetId) player.interactHeldSec = -dt;
     player.interactTargetId = prompt.targetId;
     player.interactTargetKind = 'window';
-    player.interactProgress += dt / WINDOW_HOLD_SEC;
-    if (player.interactProgress + 1e-9 < 1) return;
+    const duration = prompt.upgradeTier ? BARRICADE_UPGRADE_SEC : WINDOW_HOLD_SEC;
+    if (!advanceFortificationHold(player, duration, dt)) return;
 
     player.salvage -= prompt.cost;
     const nextTier: 1 | 2 = prompt.upgradeTier === 2 || win.tier === 2 ? 2 : 1;
@@ -715,6 +753,7 @@ export function processPlayerInteract(
     win.maxHp = nextTier === 2 ? WINDOW_STEEL_HP : WINDOW_WOOD_HP;
     win.hp = win.maxHp;
     state.barricadesBuilt += 1;
+    player.interactCommitted = true;
     events.push({
       type: 'window_barricaded',
       windowId: win.id,
@@ -724,6 +763,7 @@ export function processPlayerInteract(
       hp: win.hp,
     });
     player.interactProgress = 0;
+    player.interactHeldSec = 0;
     player.interactTargetId = null;
     player.interactTargetKind = null;
     return;
@@ -731,6 +771,7 @@ export function processPlayerInteract(
 
   // Hold to repair or restart the Compound Generator
   if (prompt.kind === 'generator') {
+    if (fastTap) return;
     const gen = state.generator;
     if (!gen || !prompt.affordable || prompt.cost === undefined) {
       player.interactProgress = 0;
@@ -739,17 +780,18 @@ export function processPlayerInteract(
       return;
     }
     if (!justPressedInteract && player.interactTargetId !== GENERATOR_ID) return;
-    if (player.interactTargetId !== GENERATOR_ID) player.interactProgress = 0;
+    if (player.interactTargetId !== GENERATOR_ID) player.interactHeldSec = -dt;
     player.interactTargetId = GENERATOR_ID;
     player.interactTargetKind = 'generator';
-    player.interactProgress += dt / GENERATOR_REPAIR_SEC;
-    if (player.interactProgress + 1e-9 < 1) return;
+    if (!advanceFortificationHold(player, GENERATOR_REPAIR_SEC, dt)) return;
 
     player.salvage -= prompt.cost;
     gen.hp = gen.maxHp;
     gen.online = true;
+    player.interactCommitted = true;
     events.push({ type: 'generator_repaired', playerId: player.id, x: gen.x + gen.w / 2, y: gen.y + gen.h / 2 });
     player.interactProgress = 0;
+    player.interactHeldSec = 0;
     player.interactTargetId = null;
     player.interactTargetKind = null;
     return;
@@ -757,6 +799,7 @@ export function processPlayerInteract(
 
   // Hold interactions: Revive (3.0s) & Open Container (1.0s)
   if (prompt.kind === 'revive') {
+    if (fastTap) return;
     const ally = state.players[prompt.targetId];
     if (!ally || ally.status !== 'downed') return;
     ally.reviverId = player.id;
@@ -771,6 +814,7 @@ export function processPlayerInteract(
       ally.bleedoutTimer = 0;
       ally.reviveProgress = 0;
       ally.reviverId = null;
+      player.interactCommitted = true;
       player.interactProgress = 0;
       player.interactTargetId = null;
       player.interactTargetKind = null;
@@ -787,6 +831,7 @@ export function processPlayerInteract(
   }
 
   if (prompt.kind === 'container') {
+    if (fastTap) return;
     const container = state.containers.find((c) => c.id === prompt.targetId);
     if (!container || container.opened) return;
     container.openerId = player.id;
@@ -797,6 +842,7 @@ export function processPlayerInteract(
 
     if (container.openProgress >= 1) {
       openContainer(state, container, map, rng, events);
+      player.interactCommitted = true;
       player.interactProgress = 0;
       player.interactTargetId = null;
       player.interactTargetKind = null;
@@ -805,7 +851,8 @@ export function processPlayerInteract(
   }
 
   // Instant edge-triggered interactions: Drops, Traps, Worklamps, Supply Bench, Interior Doors
-  if (!justPressedInteract) return;
+  if (!justPressedInteract && !fastTap) return;
+  player.interactCommitted = !fastTap;
 
   if (prompt.kind === 'drop') {
     pickupInteractiveDrop(state, player, prompt.targetId, events);
@@ -915,6 +962,7 @@ export function processPlayerInteract(
           state.workbenchProgress = 0;
           state.workbenchCraftIdx = 0;
           applyWorkbenchBarricadeBonus(state);
+          updateGeneratorCapacity(state);
           events.push({
             type: 'workbench_upgraded',
             tier: state.workbenchTier,

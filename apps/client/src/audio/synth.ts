@@ -326,6 +326,11 @@ export class TacticalAudio {
           }
           break;
         }
+        case 'generator_warning':
+          this.playClack(ev.threshold === 40 ? 310 : 420, 0.55);
+          this.playToneSweep(920, 390, 0.26, 'triangle', 0.23, 0.025);
+          this.playNoiseBurst(0.12, 2900, 0.22, 'highpass');
+          break;
         case 'generator_down':
           // Spark crackle, then the motor winds down and the lights die.
           this.playNoiseBurst(0.18, 3800, 0.3, 'highpass');

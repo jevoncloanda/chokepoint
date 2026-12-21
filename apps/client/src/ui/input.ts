@@ -26,10 +26,9 @@ export interface TouchInputState {
   aimAngle: number;
   autoFire: boolean;
   interact: boolean;
-  dash: boolean;
-  reload: boolean;
-  swap: boolean;
-  useUtility: boolean;
+  interactTap: boolean;
+  interactCancel: boolean;
+  pressed: NonNullable<PlayerInput['pressed']>;
 }
 
 /**
@@ -49,10 +48,7 @@ export class InputManager {
   private lastInputMode: 'mouse' | 'touch' = 'mouse';
   private seq = 1;
   private lastAimAngle = -Math.PI / 2;
-  private readyToggleTicks = 0;
-  private hudSwapTicks = 0;
   private pendingSwapPulse = false;
-  private utilityUseTicks = 0;
   private desiredUtility: UtilityType | null = null;
   private syncedActiveUtility: UtilityType | null = null;
   private syncedCounts: Readonly<Record<UtilityType, number>> | null = null;
@@ -67,10 +63,9 @@ export class InputManager {
     aimAngle: -Math.PI / 2,
     autoFire: false,
     interact: false,
-    dash: false,
-    reload: false,
-    swap: false,
-    useUtility: false,
+    interactTap: false,
+    interactCancel: false,
+    pressed: {},
   };
 
   private canvas: HTMLCanvasElement;
@@ -188,13 +183,10 @@ export class InputManager {
     this.touch.moveRevisionAtAimRelease = -1;
     this.touch.autoFire = false;
     this.touch.interact = false;
-    this.touch.dash = false;
-    this.touch.reload = false;
-    this.touch.swap = false;
-    this.touch.useUtility = false;
-    this.readyToggleTicks = 0;
-    this.hudSwapTicks = 0;
-    this.utilityUseTicks = 0;
+    this.touch.interactTap = false;
+    this.touch.interactCancel = false;
+    this.touch.pressed = {};
+    this.pendingSwapPulse = false;
     this.desiredUtility = null;
     this.syncedActiveUtility = null;
     this.syncedCounts = null;
@@ -207,13 +199,12 @@ export class InputManager {
 
   triggerReadyToggle(): void {
     this.onUserGesture();
-    // The simulation consumes the latest input on its own clock and triggers on the rising edge.
-    this.readyToggleTicks = 3;
+    this.touch.pressed.ready = true;
   }
 
   triggerWeaponSwap(): void {
     this.onUserGesture();
-    this.hudSwapTicks = 3;
+    this.touch.pressed.swap = true;
   }
 
   /**
@@ -224,7 +215,7 @@ export class InputManager {
     this.onUserGesture();
     const current = this.desiredUtility ?? this.syncedActiveUtility;
     if (quickUseIfActive && current === type && (this.syncedCounts?.[type] ?? 0) > 0) {
-      this.utilityUseTicks = 3;
+      this.touch.pressed.useUtility = true;
       return;
     }
     this.desiredUtility = type;
@@ -332,33 +323,32 @@ export class InputManager {
 
     inp.aimAngle = aimAngle;
     inp.fire = this.mouseDown || this.touch.autoFire;
-    inp.reload = this.keys.has('KeyR') || this.touch.reload;
+    inp.reload = this.keys.has('KeyR');
     inp.interact = this.keys.has('KeyE') || this.touch.interact;
-    inp.dash = this.keys.has('Space') || this.keys.has('ShiftLeft') || this.touch.dash;
+    inp.dash = this.keys.has('Space') || this.keys.has('ShiftLeft');
     inp.swap =
       this.keys.has('Digit1') ||
       this.keys.has('Digit2') ||
-      this.touch.swap ||
-      this.pendingSwapPulse || this.hudSwapTicks > 0;
+      this.pendingSwapPulse;
 
     const isPrep = phase === 'prep';
     inp.ready =
       (isPrep && this.keys.has('KeyF')) ||
-      this.keys.has('KeyG') ||
-      this.readyToggleTicks > 0;
+      this.keys.has('KeyG');
     inp.useUtility =
       (!isPrep && this.keys.has('KeyF')) ||
       this.keys.has('KeyQ') ||
       this.keys.has('KeyC') ||
-      this.rightMouseDown ||
-      this.touch.useUtility ||
-      this.utilityUseTicks > 0;
+      this.rightMouseDown;
     // Sticky selection survives dropped input frames; the host ignores empty pockets.
     if (this.desiredUtility) inp.selectUtility = this.desiredUtility;
 
-    this.readyToggleTicks = Math.max(0, this.readyToggleTicks - 1);
-    this.utilityUseTicks = Math.max(0, this.utilityUseTicks - 1);
-    this.hudSwapTicks = Math.max(0, this.hudSwapTicks - 1);
+    if (this.touch.interactTap) inp.interactTap = true;
+    if (this.touch.interactCancel) inp.interactCancel = true;
+    if (Object.keys(this.touch.pressed).length) inp.pressed = this.touch.pressed;
+    this.touch.interactTap = false;
+    this.touch.interactCancel = false;
+    this.touch.pressed = {};
     this.pendingSwapPulse = false;
 
     return inp;
@@ -387,4 +377,31 @@ export class InputManager {
       target.closest('.lobby-screen, .hud-btn, .touch-pads, .loadout-bar, .interact-prompt, .gameover-overlay, .rotate-guard')
     );
   }
+}
+
+/** Touch and pen activate immediately. Mouse, keyboard and assistive activation use click. */
+export function bindPress(button: HTMLButtonElement, activate: () => void): void {
+  const activePointers = new Set<number>();
+  let lastTouch = -Infinity;
+  button.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse') {
+      lastTouch = -Infinity;
+      return;
+    }
+    if (event.button !== 0 || button.disabled) return;
+    event.preventDefault();
+    if (activePointers.has(event.pointerId)) return;
+    activePointers.add(event.pointerId);
+    lastTouch = event.timeStamp;
+    activate();
+  });
+  const release = (event: PointerEvent) => {
+    if (activePointers.delete(event.pointerId)) lastTouch = event.timeStamp;
+  };
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+  window.addEventListener('blur', () => activePointers.clear());
+  button.addEventListener('click', (event) => {
+    if (event.detail === 0 || event.timeStamp - lastTouch > 500) activate();
+  });
 }

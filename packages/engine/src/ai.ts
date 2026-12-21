@@ -232,14 +232,13 @@ export function spawnSpecificEnemy(
   const cfg = ENEMY_CONFIGS[kind];
   const spawn = overridePos ?? findWaveSpawn(state, map, rng, cfg.radius);
   if (!spawn) return null;
-  const waveHpScale = cfg.isBoss
-    ? 1 + (clamp(state.playerOrder.length, 1, 6) - 1) * 0.42
-    : 1 + (state.wave - 1) * 0.12;
+  const waveHpScale = cfg.isBoss ? 1 : 1 + (state.wave - 1) * 0.12;
+  const squadHpScale = map.training ? 1 : 1 + (clamp(state.playerOrder.length, 1, 6) - 1) * 0.15;
 
   const pos = { x: spawn.x, y: spawn.y };
   resolveEntityCollisions(pos, cfg.radius, map, state.barricades, true, state.interiorDoors, state.traps);
 
-  const maxHp = Math.round(cfg.hp * waveHpScale);
+  const maxHp = Math.round(cfg.hp * waveHpScale * squadHpScale);
   const enemy: EnemyState = {
     id: `enemy_${state.nextEntitySeq++}`,
     kind,
@@ -323,16 +322,21 @@ function isGeneratorRaider(e: EnemyState): boolean {
 
 /**
  * Where a raider should walk to bash the Compound Generator, or null when it should hunt players:
- * the generator must be online, and either no living player is inside or this zombie has breached.
- * A player within close range still takes priority. Goals are fixed side midpoints so route fields cache.
+ * the generator must be online and the compound empty or its generator area breached.
+ * Nearby reachable players take priority. Fixed side midpoints keep route fields cacheable.
  */
 function generatorRaidGoal(
-  state: GameState, map: MapDef, e: EnemyState, target: PlayerState, houseEmpty: boolean,
+  state: GameState, map: MapDef, e: EnemyState, houseEmpty: boolean,
 ): { x: number; y: number } | null {
   const gen = state.generator;
   if (!gen || !gen.online || state.phase !== 'wave' || !isGeneratorRaider(e)) return null;
   if (!houseEmpty && !isInsideCompound(e.x, e.y, map)) return null;
-  if (distSq(e.x, e.y, target.x, target.y) < 150 * 150) return null;
+  if (!houseEmpty && distToBarricade(e.x, e.y, gen) > 210) return null;
+  for (const id of state.playerOrder) {
+    const player = state.players[id];
+    if (player.status !== 'dead' && distSq(e.x, e.y, player.x, player.y) <= 220 ** 2 &&
+        !raycastWalls(e.x, e.y, player.x, player.y, map, state).hit) return null;
+  }
   const pad = e.radius + 10;
   const cx = gen.x + gen.w / 2;
   const cy = gen.y + gen.h / 2;
@@ -342,11 +346,11 @@ function generatorRaidGoal(
     { x: cx, y: gen.y - pad },
     { x: cx, y: gen.y + gen.h + pad },
   ];
-  let best = sides[0];
+  let best: (typeof sides)[number] | null = null;
   let bestD = Infinity;
   for (const s of sides) {
     const d = distSq(e.x, e.y, s.x, s.y);
-    if (d < bestD) {
+    if (d < bestD && (houseEmpty || !raycastWalls(e.x, e.y, s.x, s.y, map, state).hit)) {
       bestD = d;
       best = s;
     }
@@ -708,9 +712,10 @@ export function updateEnemies(
     }
 
     // ===== GENERATOR RAIDERS: a share of melee zombies goes for the power once the house is empty or breached =====
-    const raidGoal = generatorRaidGoal(state, map, e, target, houseEmpty);
-    if (raidGoal && distToBarricade(e.x, e.y, state.generator!) <= e.radius + 14) {
-      const gen = state.generator!;
+    const raidGoal = generatorRaidGoal(state, map, e, houseEmpty);
+    const gen = state.generator;
+    if (raidGoal && gen && distToBarricade(e.x, e.y, gen) <= e.radius + 14 &&
+        !raycastWalls(e.x, e.y, gen.x + gen.w / 2, gen.y + gen.h / 2, map, state).hit) {
       e.angle = Math.atan2(gen.y + gen.h / 2 - e.y, gen.x + gen.w / 2 - e.x);
       e.vx = 0;
       e.vy = 0;

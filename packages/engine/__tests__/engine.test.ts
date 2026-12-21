@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPlayerToState,
+  bashGenerator,
+  killEnemyAtIndex,
+  computeSpawnInterval,
+  getGeneratorMaxHp,
+  INTERACT_PROGRESS_DELAY_SEC,
   AMBUSH_MAX_PER_PLAYER,
   AMBUSH_MAX_TOTAL,
   EXPOSURE_AMBUSH_SEC,
@@ -809,7 +814,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(holdBuild().some((e) => e.type === 'barricade_built')).toBe(true);
     expect(northDoor.hp).toBeGreaterThan(0);
 
-    holdBuild();
+    if (northDoor.hp < northDoor.maxHp) holdBuild();
     expect(northDoor.hp).toBe(northDoor.maxHp);
 
     for (let t = 0; t < 8; t++) {
@@ -1662,7 +1667,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(WORKBENCH_T3_COST).toBe(110);
   });
 
-  it('quick-tapping unbarricaded doors toggles open/close for free while holding ~0.42s builds wood barricades', () => {
+  it('quick-tapping unbarricaded doors toggles open/close for free while holding 0.62s builds wood barricades', () => {
     const state = createGameState({ seed: 221, mapId: 'safehouse', players: [{ id: 'p1', name: 'Lead' }] });
     const map = MAPS.safehouse;
     const p = state.players.p1;
@@ -1709,6 +1714,45 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(door.hp).toBe(BARRICADE_MAX_HP);
     expect(door.doorOpen).toBe(false);
     expect(p.salvage).toBe(0);
+  });
+
+  it('consumes a between-tick touch tap once and resolves an unfinished hold as a tap', () => {
+    const state = createGameState({ seed: 221, players: [{ id: 'p1', name: 'Lead' }] });
+    const player = state.players.p1;
+    const door = state.barricades.find((entry) => entry.id === 'door_n')!;
+    Object.assign(player, { x: door.x + door.w / 2, y: door.y + door.h + 32, salvage: 50 });
+    const tap = { ...createNeutralInput(1), interactTap: true };
+    expect(stepSimulation(state, { p1: tap })).toContainEqual(
+      expect.objectContaining({ type: 'door_toggled', doorId: door.id, open: false }),
+    );
+    expect(stepSimulation(state, { p1: tap })).not.toContainEqual(
+      expect.objectContaining({ type: 'door_toggled' }),
+    );
+
+    function hold(seconds: number): void {
+      for (let i = 0; i < Math.ceil(seconds / DT); i++) {
+        stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } });
+      }
+    }
+    hold(INTERACT_PROGRESS_DELAY_SEC);
+    expect(player.interactProgress).toBe(0);
+    hold(0.30);
+    expect(player.interactProgress).toBeGreaterThan(0);
+    stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interactTap: true } });
+    expect(door.doorOpen).toBe(true);
+    expect(door.hp).toBe(0);
+    expect(player.salvage).toBe(50);
+
+    hold(0.3);
+    stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interactCancel: true } });
+    expect(door.doorOpen).toBe(true);
+    expect(player.interactProgress).toBe(0);
+
+    hold(BARRICADE_BUILD_HOLD_SEC + DT);
+    expect(door.hp).toBe(BARRICADE_MAX_HP);
+    stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interactTap: true } });
+    expect(door.doorOpen).toBe(false);
+    expect(player.salvage).toBe(50 - BARRICADE_COST);
   });
 
   it('windows shatter on shots, let standard zombies crawl in ~1.5s, block crawling when boarded, pass bullets through Steel Bars, and round-trip checkpoints', () => {
@@ -1785,9 +1829,9 @@ describe('CHOKEPOINT pure co-op engine', () => {
     p.salvage = 100;
     p.x = cx;
     p.y = cy + inDir * 44;
-    const holdWin = () => {
+    const holdWin = (duration = WINDOW_HOLD_SEC) => {
       const evs: SimEvent[] = [];
-      for (let i = 0; i < Math.ceil(WINDOW_HOLD_SEC / DT) + 1; i++) {
+      for (let i = 0; i < Math.ceil(duration / DT) + 1; i++) {
         evs.push(...stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interact: true } }));
       }
       stepSimulation(state, { p1: createNeutralInput(state.tick + 1) });
@@ -1807,7 +1851,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
 
     // 5. Upgrade Window Tier 2 (Steel Bars, 20 Salvage, Workbench T2, 190 HP) -> blocks crawl, lets bullets OUT
     state.workbenchTier = 2;
-    const steelEvs = holdWin();
+    const steelEvs = holdWin(BARRICADE_UPGRADE_SEC);
     expect(steelEvs).toContainEqual(expect.objectContaining({ type: 'window_barricaded', windowId: win.id, tier: 2 }));
     expect([win.tier, win.hp, p.salvage]).toEqual([2, WINDOW_STEEL_HP, 100 - WINDOW_WOOD_COST - WINDOW_STEEL_COST]);
 
@@ -1955,7 +1999,7 @@ describe('Defend the house: utility pockets, Compound Generator and night exposu
     expect(fromLegacy.players.p1.activeUtility).toBe('frag');
   });
 
-  it('places a solid 220 HP Compound Generator in each survival compound and none in the Training Yard', () => {
+  it('places a solid 550 HP Compound Generator in each survival compound and none in the Training Yard', () => {
     for (const mapId of ['safehouse', 'precinct', 'clinic'] as const) {
       const map = getMapById(mapId);
       const state = createGameState({ seed: 3, mapId, players: [{ id: 'p1', name: 'Tech' }] });
@@ -1976,7 +2020,7 @@ describe('Defend the house: utility pockets, Compound Generator and night exposu
     expect(createGameState({ mapId: 'tutorial', players: [{ id: 'p1', name: 'Rookie' }] }).generator).toBeNull();
   });
 
-  it('raiders bash the Generator once the house is empty, stall it into a Power Outage, and a 25 Salvage hold repairs it', () => {
+  it('raiders bash the Generator once the house is empty, stall it into a Power Outage, and a 20 Salvage hold repairs it', () => {
     const map = getMapById('safehouse');
     const state = createGameState({ seed: 21, mapId: 'safehouse', players: [{ id: 'p1', name: 'Runner' }] });
     const p = state.players.p1;
@@ -2007,7 +2051,7 @@ describe('Defend the house: utility pockets, Compound Generator and night exposu
     Object.assign(p, { x: bench.x, y: bench.y + 30 });
     expect(findBestInteractPrompt(state, p, map, bench.id)).toMatchObject({ label: 'Workbench · Power Out', affordable: false });
 
-    // Hold the action at the generator: 25 Salvage restores full HP and the lights.
+    // Hold the action at the generator: 20 Salvage restores full HP and the lights.
     Object.assign(p, { x: gen.x + gen.w / 2, y: gen.y + gen.h + PLAYER_RADIUS + 8, salvage: GENERATOR_REPAIR_COST + 5 });
     expect(findBestInteractPrompt(state, p, map)).toMatchObject({ kind: 'generator', cost: GENERATOR_REPAIR_COST, affordable: true });
     const repaired: SimEvent['type'][] = [];
@@ -2020,6 +2064,117 @@ describe('Defend the house: utility pockets, Compound Generator and night exposu
     expect(gen).toMatchObject({ hp: GENERATOR_MAX_HP, online: true });
     expect(p.salvage).toBe(5);
     expect(isPowerOut(state)).toBe(false);
+  });
+
+  it('Generator raiders prioritize a nearby reachable defender', () => {
+    const map = MAPS.safehouse;
+    const state = createGameState({ seed: 21, players: [{ id: 'p1', name: 'Guard' }] });
+    const gen = state.generator!;
+    const player = state.players.p1;
+    const enemy = spawnSpecificEnemy(state, 'swarmer', map, createRng(6), {
+      x: gen.x - 25, y: gen.y + gen.h / 2,
+    })!;
+    enemy.id = 'c'; // Deterministic raider bucket.
+    enemy.attackCooldown = 0;
+    Object.assign(player, { x: enemy.x - 38, y: enemy.y });
+    state.phase = 'wave';
+    state.enemiesRemainingToSpawn = 0;
+    stepSimulation(state, {});
+    expect(player.hp).toBe(PLAYER_MAX_HP - ENEMY_CONFIGS.swarmer.meleeDamage);
+    expect(gen.hp).toBe(gen.maxHp);
+
+    Object.assign(player, outdoorSpot(map));
+    enemy.attackCooldown = 0;
+    expect(stepSimulation(state, {})).toContainEqual(expect.objectContaining({ type: 'generator_damaged' }));
+  });
+
+  it('damps sustained Generator damage, warns at both thresholds, and upgrades with the Workbench', () => {
+    const map = MAPS.safehouse;
+    const state = createGameState({ seed: 22, players: [{ id: 'p1', name: 'Tech' }] });
+    const player = state.players.p1;
+    const gen = state.generator!;
+    const warnings: SimEvent[] = [];
+    for (let i = 0; i < 6; i++) bashGenerator(state, ENEMY_CONFIGS.brute.barricadeDamage, warnings);
+    expect(6 * ENEMY_CONFIGS.brute.barricadeDamage).toBeGreaterThan(220);
+    expect(gen).toMatchObject({ hp: 406, online: true });
+    bashGenerator(state, ENEMY_CONFIGS.breacher.barricadeDamage, warnings);
+    expect(gen.hp).toBe(382);
+    for (let i = 0; i < 17; i++) bashGenerator(state, ENEMY_CONFIGS.swarmer.barricadeDamage, warnings);
+    expect(gen.hp).toBeCloseTo(215.4);
+    expect(warnings.filter((event) => event.type === 'generator_warning').map((event) => event.threshold))
+      .toEqual([75, 40]);
+
+    const bench = map.supplyStations.find((station) => station.kind === 'workbench')!;
+    Object.assign(player, { x: bench.x, y: bench.y + 30, salvage: WORKBENCH_T2_COST + WORKBENCH_T3_COST });
+    const ratio = gen.hp / gen.maxHp;
+    for (const maxHp of [750, 950]) {
+      stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), interactTap: true } });
+      expect(gen.maxHp).toBe(maxHp);
+      expect(gen.hp / gen.maxHp).toBeCloseTo(ratio);
+    }
+    const checkpoint = serializeCheckpoint(state);
+    expect(restoreCheckpoint(checkpoint).generator?.hp).toBeCloseTo(gen.hp);
+    const legacy = JSON.parse(checkpoint);
+    legacy.generator = { hp: 110 };
+    expect(restoreCheckpoint(JSON.stringify(legacy)).generator).toMatchObject({ hp: 475, maxHp: 950 });
+    expect(GENERATOR_REPAIR_COST).toBe(20);
+  });
+
+  it.each([
+    { squad: 1, total: 13, swarmerHp: 46, bossHp: 780, genHp: 550, supply: 1, bounty: 5 },
+    { squad: 2, total: 19, swarmerHp: 53, bossHp: 897, genHp: 578, supply: 1.30, bounty: 6 },
+    { squad: 4, total: 32, swarmerHp: 67, bossHp: 1131, genHp: 633, supply: 1.90, bounty: 7 },
+    { squad: 6, total: 44, swarmerHp: 81, bossHp: 1365, genHp: 688, supply: 2.50, bounty: 9 },
+  ])('balances a squad of $squad with a fixed live cap and melee damage', (row) => {
+    const map = MAPS.safehouse;
+    const players = Array.from({ length: row.squad }, (_, i) => ({ id: `p${i}`, name: `Player ${i}` }));
+    const state = createGameState({ seed: 37, players });
+    const player = state.players.p0;
+    const solo = createGameState({ seed: 37, players: players.slice(0, 1) });
+    const ready = Object.fromEntries(players.map(({ id }) => [id, { ...createNeutralInput(1), ready: true }]));
+    stepSimulation(state, ready);
+    expect(state.enemies.length + state.enemiesRemainingToSpawn).toBe(row.total);
+    expect(state.generator?.maxHp).toBe(row.genHp);
+    expect(computeSpawnInterval(1, row.squad)).toBeCloseTo(1.15 / (1 + 0.16 * (row.squad - 1)));
+
+    Object.assign(player, outdoorSpot(map));
+    const spawn = { x: player.x + 32, y: player.y };
+    const swarmer = spawnSpecificEnemy(state, 'swarmer', map, createRng(6), spawn)!;
+    expect(swarmer.maxHp).toBe(row.swarmerHp);
+    swarmer.attackCooldown = 0;
+    stepSimulation(state, {});
+    expect(PLAYER_MAX_HP - player.hp).toBe(12);
+    const before = player.salvage;
+    killEnemyAtIndex(state, state.enemies.indexOf(swarmer), player.id, []);
+    expect(player.salvage - before).toBe(row.bounty);
+
+    state.wave = 10;
+    const boss = spawnSpecificEnemy(state, 'juggernaut', map, createRng(6), spawn)!;
+    expect(boss.maxHp).toBe(row.bossHp);
+    for (let i = 0; i < 80; i++) spawnSpecificEnemy(state, 'swarmer', map, createRng(6), spawn);
+    expect(state.enemies).toHaveLength(70);
+
+    for (const world of [solo, state]) {
+      const container = world.containers.find((entry) => entry.kind === 'supply_crate')!;
+      openContainer(world, container, map, createRng(22), []);
+    }
+    for (const kind of ['ammo', 'salvage'] as const) {
+      const base = solo.drops.find((drop) => drop.kind === kind)!.amount;
+      expect(state.drops.find((drop) => drop.kind === kind)?.amount).toBe(Math.round(base * row.supply));
+    }
+  });
+
+  it('counts AI squadmates in Generator capacity and spawn stats like humans', () => {
+    const map = MAPS.safehouse;
+    const lead = { id: 'lead', name: 'Lead' };
+    const bots = createGameState({ seed: 20, players: [lead], botCount: 2 });
+    const humans = createGameState({ seed: 20, players: [lead, { id: 'a', name: 'A' }, { id: 'b', name: 'B' }] });
+    expect(bots.playerOrder).toHaveLength(3);
+    expect(bots.generator?.maxHp).toBe(getGeneratorMaxHp(1, 3));
+    expect(bots.generator?.maxHp).toBe(humans.generator?.maxHp);
+    const spawn = outdoorSpot(map);
+    expect(spawnSpecificEnemy(bots, 'brute', map, createRng(6), spawn)?.maxHp)
+      .toBe(spawnSpecificEnemy(humans, 'brute', map, createRng(6), spawn)?.maxHp);
   });
 
   it('awards +20 Salvage to each squadmate only when the Generator stays online for the whole wave', () => {
