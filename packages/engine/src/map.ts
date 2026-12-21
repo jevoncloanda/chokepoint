@@ -23,6 +23,7 @@ import {
   WORKLAMP_COST,
   WORKLAMP_MAX_HP,
   WorklampState,
+  WorkbenchTier,
 } from './types.js';
 
 const WALL_T = 24;
@@ -765,6 +766,11 @@ export function createInitialWorklamps(map: MapDef): WorklampState[] {
     built: false,
     cost: w.cost,
   }));
+}
+
+export function getGeneratorMaxHp(workbenchTier: WorkbenchTier, squadSize: number): number {
+  const baseHp = GENERATOR_MAX_HP + (workbenchTier - 1) * 200;
+  return Math.round(baseHp * (1 + (clamp(squadSize, 1, 6) - 1) * 0.05));
 }
 
 export function createInitialGenerator(map: MapDef): GeneratorState | null {

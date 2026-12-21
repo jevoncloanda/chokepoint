@@ -1,5 +1,25 @@
 # CHOKEPOINT — Implementation Progress
 
+## Mobile touch, Compound Generator and co-op scaling
+
+- Interaction progress appears after 200 ms. Barricade building, boarding, and repairs require a 620 ms hold. Door and window tier upgrades require 720 ms. The authoritative 20 Hz simulation completes holds on the first eligible tick. A release before completion uses the door's tap action, including when both touch events occur between ticks. The Action pad and world prompt capture the pointer and allow 16 px of drift. Cancellation clears the held state.
+- Reload, utility use, dash, weapon swap, utility selection, Ready and the HUD utility controls respond to touch or pen on pointerdown. The mobile hit targets are at least 48 × 48 CSS px.
+- The Generator starts at 550 HP at Workbench T1, 750 at T2, and 950 at T3. Each additional squadmate adds 5% of tier capacity. Capacity changes and resumed saves preserve the HP percentage. Incoming zombie damage is multiplied by 0.70 and capped at 24 HP per hit. A 620 ms repair or restart costs 20 Salvage and restores full HP. Crossing below 75% or 40% produces a 1.5 s warning flash, metallic clang, and directional pulse when the Generator is off-screen. A nearby reachable defender takes priority over the Generator. Raiders focus on power when the house is empty during Siege or when they reach the Generator area without a defender nearby.
+- AI squadmates count identically to humans for all scaling. The roster counts connected humans and deployed AI squadmates, including downed or dead squad slots. A wave's regular spawn budget is set when it starts. Spawn intervals, newly spawned enemy HP, loot payouts and Generator capacity use the current roster. The tutorial keeps its solo settings.
+- Standard waves use `round((8 + 5 × wave) × (1 + 0.48 × extra squadmates))` regular spawns. Waves 10 and 15 add one boss each. Spawn interval is `clamp(1.15 / (1 + 0.14 × (wave − 1) + 0.16 × extra squadmates), 0.22, 1.20)` seconds before the live cap or blocked spawn points. Regular enemy HP uses the existing 12% per-wave increase and a 15% per-extra-squadmate multiplier. Bosses use the same squad multiplier on their base HP. Zombie melee, ranged, charge and explosion damage stay flat by squad size. The shared live cap is 70, including bosses and ambushes.
+- Kill Salvage uses the HP squad multiplier, rounded per kill. There are no ordinary zombie ammo drops. Container locations, counts, weapons and utility rolls stay fixed by map and seed. Their ammo and Salvage amounts increase by 30% per extra squadmate, rounded per stack. The ammo bench stays at its fixed payout, so the additional Salvage also buys more refills. Prep grants 15 Salvage per eligible player. An intact Generator awards 20 additional Salvage to each surviving squadmate.
+
+| Squad | Regular spawns W1 / W10 / W15 | W1 interval (s) | Squad HP and kill Salvage multiplier | W1 Swarmer HP | Juggernaut / Breacher HP | Generator HP T1 / T2 / T3 | Container ammo and Salvage multiplier | Swarmer Salvage / melee damage | Live cap |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 13 / 58 / 83 | 1.150 | 1.00× | 46 | 780 / 1020 | 550 / 750 / 950 | 1.00× | 5 / 12 | 70 |
+| 2 | 19 / 86 / 123 | 0.991 | 1.15× | 53 | 897 / 1173 | 578 / 788 / 998 | 1.30× | 6 / 12 | 70 |
+| 3 | 25 / 114 / 163 | 0.871 | 1.30× | 60 | 1014 / 1326 | 605 / 825 / 1045 | 1.60× | 7 / 12 | 70 |
+| 4 | 32 / 142 / 203 | 0.777 | 1.45× | 67 | 1131 / 1479 | 633 / 862 / 1093 | 1.90× | 7 / 12 | 70 |
+| 5 | 38 / 169 / 242 | 0.701 | 1.60× | 74 | 1248 / 1632 | 660 / 900 / 1140 | 2.20× | 8 / 12 | 70 |
+| 6 | 44 / 197 / 282 | 0.639 | 1.75× | 81 | 1365 / 1785 | 688 / 938 / 1188 | 2.50× | 9 / 12 | 70 |
+
+Verification passed with 59 engine tests, 16 Playwright specs without screenshots, typecheck, build, `ENGINE_PURE_OK`, and `RENDERER_CLEAN_OK`. The client build contains 50 files totaling 710,525 bytes.
+
 ## Defend the House: Compound Generator, Night Exposure, Utility Pockets and Spitter Fix (`feat/defend-house-multi-util-spitter-fix`)
 
 ### Spitter visual fix (`render/actors.ts`, `render/assets.ts`, `canvas-renderer.ts`)

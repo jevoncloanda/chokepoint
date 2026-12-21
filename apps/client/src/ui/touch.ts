@@ -1,9 +1,10 @@
 import { DASH_COOLDOWN_SEC, type InteractPrompt, type PlayerState, type UtilityType } from '@chokepoint/engine';
-import type { TouchInputState } from './input';
+import { bindPress, type TouchInputState } from './input';
 import { icon, type IconName } from './icons';
 
 const STICK_MAX_RADIUS = 52;
 const AUTO_FIRE_THRESHOLD = 0.7;
+const INTERACT_SLOP_PX = 16;
 
 /**
  * Mobile Landscape touch layer:
@@ -33,7 +34,8 @@ export class TouchControlsView {
   private utilityBtn: HTMLButtonElement;
   private utilityCount: HTMLElement;
   private useCost: HTMLElement;
-  private readonly heldInteractControls = new Set<HTMLButtonElement>();
+  private useRing: HTMLElement;
+  private cancelInteract: (() => void) | null = null;
 
   private movePointerId: number | null = null;
   private moveOriginX = 0;
@@ -76,7 +78,7 @@ export class TouchControlsView {
             ${icon('dash')}
           </button>
           <button type="button" class="touch-pad use-pad" data-testid="touch-use" aria-label="Interact" title="Interact">
-            <span class="touch-use-icon">${icon('hand')}</span><span class="touch-cost" hidden></span>
+            <span class="use-hold-ring" hidden></span><span class="touch-use-icon">${icon('hand')}</span><span class="touch-cost" hidden></span>
           </button>
         </div>
       </div>
@@ -110,6 +112,7 @@ export class TouchControlsView {
     this.reloadBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="touch-reload"]')!;
     this.utilityBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="touch-util"]')!;
     this.utilityCount = this.utilityBtn.querySelector<HTMLElement>('.touch-count')!;
+    this.useRing = this.useBtn.querySelector<HTMLElement>('.use-hold-ring')!;
     this.useCost = this.useBtn.querySelector<HTMLElement>('.touch-cost')!;
 
     this.rotateGuard.querySelector('[data-testid="btn-dismiss-rotate"]')?.addEventListener('click', () => {
@@ -120,9 +123,9 @@ export class TouchControlsView {
     this.bindStick(this.moveZone, 'move');
     this.bindStick(this.aimZone, 'aim');
     this.bindInteractControl(this.useBtn);
-    this.bindHoldButton(this.dashBtn, (down) => (this.touchState.dash = down));
-    this.bindHoldButton(this.reloadBtn, (down) => (this.touchState.reload = down));
-    this.bindHoldButton(this.utilityBtn, (down) => (this.touchState.useUtility = down));
+    bindPress(this.dashBtn, () => this.press('dash'));
+    bindPress(this.reloadBtn, () => this.press('reload'));
+    bindPress(this.utilityBtn, () => this.press('useUtility'));
 
     window.addEventListener('resize', () => this.setVisible(this.visible));
   }
@@ -134,6 +137,7 @@ export class TouchControlsView {
       window.innerHeight <= 520 ||
       window.innerWidth <= 900;
     this.el.hidden = !(visible && isCompactOrTouch);
+    if (this.el.hidden) this.cancelInteract?.();
     this.checkOrientation();
   }
 
@@ -142,24 +146,71 @@ export class TouchControlsView {
   }
 
   bindInteractControl(button: HTMLButtonElement, touchOnly = false): void {
-    this.bindHoldButton(button, (down) => {
-      if (down) this.heldInteractControls.add(button);
-      else this.heldInteractControls.delete(button);
-      this.touchState.interact = this.heldInteractControls.size > 0;
-    }, touchOnly);
+    let pointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    const finish = (tap: boolean) => {
+      const captured = pointerId;
+      pointerId = null;
+      this.cancelInteract = null;
+      this.touchState.interact = false;
+      if (tap) this.touchState.interactTap = true;
+      else this.touchState.interactCancel = true;
+      button.classList.remove('pressed');
+      if (captured !== null && button.hasPointerCapture(captured)) button.releasePointerCapture(captured);
+    };
+    button.addEventListener('pointerdown', (event) => {
+      if (this.cancelInteract || event.button !== 0 || (touchOnly && event.pointerType === 'mouse')) return;
+      event.preventDefault();
+      this.onUserGesture();
+      pointerId = event.pointerId;
+      startX = event.clientX;
+      startY = event.clientY;
+      this.cancelInteract = () => finish(false);
+      this.touchState.interact = true;
+      button.classList.add('pressed');
+      try {
+        button.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic pointers can still release through the window listeners.
+      }
+    });
+    const withinSlop = (event: PointerEvent) =>
+      Math.hypot(event.clientX - startX, event.clientY - startY) <= INTERACT_SLOP_PX;
+    window.addEventListener('pointermove', (event) => {
+      if (event.pointerId === pointerId && !withinSlop(event)) finish(false);
+    });
+    window.addEventListener('pointerup', (event) => {
+      if (event.pointerId === pointerId) finish(withinSlop(event));
+    });
+    const cancel = (event: PointerEvent) => {
+      if (event.pointerId === pointerId) finish(false);
+    };
+    window.addEventListener('pointercancel', cancel);
+    button.addEventListener('lostpointercapture', cancel);
+    window.addEventListener('blur', () => {
+      if (pointerId !== null) finish(false);
+    });
+    button.addEventListener('click', (event) => {
+      if (event.detail === 0 && !this.cancelInteract) {
+        this.onUserGesture();
+        this.touchState.interactTap = true;
+      }
+    });
+  }
+
+  private press(action: 'dash' | 'reload' | 'useUtility'): void {
+    this.onUserGesture();
+    this.touchState.pressed[action] = true;
   }
 
   update(
     player: PlayerState | undefined, prompt: InteractPrompt | null, action: IconName, activeUtility?: UtilityType,
   ): void {
-    for (const control of this.heldInteractControls) {
-      if (control.hidden || this.el.hidden) {
-        this.heldInteractControls.delete(control);
-        control.classList.remove('pressed');
-      }
-    }
-    this.touchState.interact = this.heldInteractControls.size > 0;
     if (this.el.hidden) return;
+    const progress = prompt?.progress ?? 0;
+    this.useRing.hidden = progress <= 0;
+    if (progress > 0) this.useRing.style.setProperty('--hold-progress', `${progress * 100}%`);
     this.useBtn.classList.toggle('has-prompt', Boolean(prompt));
     this.useBtn.classList.toggle('cant-afford', prompt?.affordable === false && !prompt.dualTapHold);
     this.updateIcon(this.useBtn, '.touch-use-icon', action, (prompt?.touchLabel ?? prompt?.label) ?? 'Interact');
@@ -202,33 +253,6 @@ export class TouchControlsView {
       button.setAttribute('aria-label', label);
       button.title = label;
     }
-  }
-
-  private bindHoldButton(btn: HTMLButtonElement, setter: (down: boolean) => void, touchOnly = false): void {
-    let pointerId: number | null = null;
-    btn.addEventListener('pointerdown', (e) => {
-      if (pointerId !== null || (touchOnly && e.pointerType === 'mouse')) return;
-      e.preventDefault();
-      this.onUserGesture();
-      pointerId = e.pointerId;
-      try {
-        btn.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore synthetic or already-canceled pointers.
-      }
-      btn.classList.add('pressed');
-      setter(true);
-    });
-    const release = (event?: PointerEvent) => {
-      if (pointerId === null || (event && event.pointerId !== pointerId)) return;
-      pointerId = null;
-      btn.classList.remove('pressed');
-      setter(false);
-    };
-    window.addEventListener('pointerup', release);
-    window.addEventListener('pointercancel', release);
-    btn.addEventListener('lostpointercapture', release);
-    window.addEventListener('blur', () => release());
   }
 
   private bindStick(zone: HTMLElement, side: 'move' | 'aim'): void {

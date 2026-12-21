@@ -48,6 +48,22 @@ export interface NetTransport {
   disconnect(): void;
 }
 
+/** Keep one-shot edges when a newer movement frame arrives before the simulation tick. */
+export function queuePlayerInput(
+  previous: PlayerInput | undefined,
+  input: PlayerInput,
+  consumedSeq: number,
+): PlayerInput | undefined {
+  if (!Number.isFinite(input.seq) || input.seq <= (previous?.seq ?? consumedSeq)) return previous;
+  if (!previous || previous.seq <= consumedSeq) return input;
+  return {
+    ...input,
+    interactTap: input.interactTap || previous.interactTap,
+    interactCancel: input.interactCancel || previous.interactCancel,
+    pressed: { ...previous.pressed, ...input.pressed },
+  };
+}
+
 export const CHECKPOINT_STORAGE_KEY = 'chokepoint_wave_checkpoint_v1';
 
 export function saveCheckpointLocal(json: string): void {
@@ -180,7 +196,7 @@ function fortChanged(snap: Snapshot, prev: Snapshot | null): boolean {
   const gen = snap.generator;
   const oldGen = prev.generator;
   if ((gen === null) !== (oldGen === null) ||
-      (gen && oldGen && (gen.hp !== oldGen.hp || gen.online !== oldGen.online || gen.intact !== oldGen.intact))) {
+      (gen && oldGen && (gen.hp !== oldGen.hp || gen.maxHp !== oldGen.maxHp || gen.online !== oldGen.online || gen.intact !== oldGen.intact))) {
     return true;
   }
   if (

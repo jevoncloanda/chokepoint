@@ -1,5 +1,5 @@
 import { addUtilityCharges, createWeaponSlot, PRIMARY_WEAPONS, WEAPONS } from './combat.js';
-import { distSq, resolveEntityCollisions } from './map.js';
+import { clamp, distSq, resolveEntityCollisions } from './map.js';
 import { Rng } from './rng.js';
 import {
   AUTO_PICKUP_RADIUS,
@@ -107,6 +107,7 @@ export function openContainer(
       break;
   }
 
+  const supplyScale = map.training ? 1 : 1 + (clamp(state.playerOrder.length, 1, 6) - 1) * 0.30;
   const baseAngle = rng.range(0, Math.PI * 2);
   for (let i = 0; i < dropsToSpawn.length; i++) {
     const angle = baseAngle + (i * Math.PI * 2) / dropsToSpawn.length;
@@ -117,6 +118,8 @@ export function openContainer(
       x: pos.x,
       y: pos.y,
       ...spec,
+      amount: spec.kind === 'ammo' || spec.kind === 'salvage'
+        ? Math.round(spec.amount * supplyScale) : spec.amount,
     });
   }
 }

@@ -412,6 +412,7 @@ class ChokepointApp {
     if (snap && this.inMatch) {
       const action = actionIcon(prompt, weaponDrop);
       const minimap = this.renderer.getMinimapBounds(w, h);
+      this.hud.positionBossBar(minimap);
       this.hud.updateTrainingObjective(snap.phase === 'gameover' ? undefined : snap.tutorialStep, touchMode, minimap);
       this.hud.positionInteractPrompt(prompt, target ? this.renderer.projectInteractTarget(target.x, target.y) : null,
         touchMode, action, minimap);

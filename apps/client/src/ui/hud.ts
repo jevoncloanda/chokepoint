@@ -1,3 +1,4 @@
+import { bindPress } from './input';
 import {
   findBestInteractPrompt,
   getActiveWeaponSlot,
@@ -217,12 +218,12 @@ export class HudView {
     this.layoutObserver.observe(this.el);
     this.layoutObserver.observe(this.loadoutEl);
     window.addEventListener('resize', invalidateLayout);
-    this.loadoutEl.addEventListener('click', (event) => {
-      if (!(event.target instanceof Element)) return;
-      if (event.target.closest('button[data-swap]')) callbacks.onSwapWeapon();
-      const util = event.target.closest<HTMLElement>('button[data-util]')?.dataset.util;
-      if (util === 'medkit' || util === 'frag' || util === 'stim') callbacks.onSelectUtility(util);
-    });
+    for (const button of this.loadoutEl.querySelectorAll<HTMLButtonElement>('button[data-swap]')) {
+      bindPress(button, callbacks.onSwapWeapon);
+    }
+    for (const { type, chip } of this.utilityChips) {
+      bindPress(chip, () => callbacks.onSelectUtility(type));
+    }
     this.interactButton = this.el.querySelector<HTMLButtonElement>('[data-testid="interact-prompt"]')!;
     this.promptText = this.interactButton.querySelector<HTMLElement>('.prompt-text')!;
     this.promptKey = this.interactButton.querySelector<HTMLElement>('.prompt-key')!;
@@ -236,8 +237,8 @@ export class HudView {
       onExitToLobby: () => callbacks.onExitToLobby(),
     });
 
-    this.readyBtn.addEventListener('click', () => callbacks.onToggleReady());
-    this.muteBtn.addEventListener('click', () => {
+    bindPress(this.readyBtn, () => callbacks.onToggleReady());
+    bindPress(this.muteBtn, () => {
       const muted = callbacks.onToggleMute();
       const label = muted ? 'Unmute sound effects' : 'Mute sound effects';
       this.muteBtn.innerHTML = icon(muted ? 'muted' : 'speaker');
@@ -250,20 +251,18 @@ export class HudView {
     for (const obstacle of this.promptObstacles) this.layoutObserver.observe(obstacle);
     this.shakeBtn = this.el.querySelector('[data-testid="btn-shake"]') as HTMLButtonElement;
     this.tensionBtn = this.el.querySelector('[data-testid="btn-tension"]') as HTMLButtonElement;
-    this.fxBtn.addEventListener('click', () => {
+    bindPress(this.fxBtn, () => {
       fxPanel.hidden = !fxPanel.hidden;
       this.fxBtn.setAttribute('aria-expanded', String(!fxPanel.hidden));
       this.promptLayout = null;
     });
-    this.shakeBtn.addEventListener('click', () => {
+    bindPress(this.shakeBtn, () => {
       this.setFxState(callbacks.onToggleShake(), null);
     });
-    this.tensionBtn.addEventListener('click', () => {
+    bindPress(this.tensionBtn, () => {
       this.setFxState(null, callbacks.onToggleTension());
     });
-    this.el.querySelector('[data-testid="btn-exit"]')?.addEventListener('click', () => {
-      callbacks.onExitToLobby();
-    });
+    bindPress(this.el.querySelector<HTMLButtonElement>('[data-testid="btn-exit"]')!, callbacks.onExitToLobby);
   }
 
   /** Reflect screen-shake / tension-pulse settings (null leaves that toggle unchanged). */
@@ -355,6 +354,16 @@ export class HudView {
       this.trainingHint.textContent = hint;
       this.trainingBanner.style.top = top;
       this.trainingBanner.hidden = false;
+      this.promptLayout = null;
+    }
+  }
+
+  positionBossBar(minimap: Box): void {
+    if (this.bossBarWrap.hidden) return;
+    const top = window.innerWidth <= 640 ? minimap.y + minimap.height + 8 : minimap.y;
+    const offset = `${top}px`;
+    if (this.bossBarWrap.style.top !== offset) {
+      this.bossBarWrap.style.top = offset;
       this.promptLayout = null;
     }
   }

@@ -18,6 +18,7 @@ import {
   type LobbyUpdate,
   type NetConnectOptions,
   type NetTransport,
+  queuePlayerInput,
 } from './transport';
 
 /**
@@ -82,7 +83,9 @@ export class LocalSoloTransport implements NetTransport {
   }
 
   sendInput(input: PlayerInput): void {
-    this.inputsByPlayer[this.localPlayerId] = input;
+    this.inputsByPlayer[this.localPlayerId] = queuePlayerInput(
+      this.inputsByPlayer[this.localPlayerId], input, this.state?.players[this.localPlayerId]?.lastProcessedSeq ?? 0,
+    );
   }
 
   onSnapshot(cb: (snapshot: Snapshot) => void): () => void {

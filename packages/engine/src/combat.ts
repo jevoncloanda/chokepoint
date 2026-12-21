@@ -282,7 +282,8 @@ export function killEnemyAtIndex(
     juggernaut: 45,
     breacher: 60,
   };
-  const salvageReward = rewardMap[enemy.kind] ?? 6;
+  const squadBonus = Math.max(0, Math.min(5, state.playerOrder.length - 1));
+  const salvageReward = Math.round(rewardMap[enemy.kind] * (1 + squadBonus * 0.15));
 
   const killer = state.players[killerId];
   if (killer) {

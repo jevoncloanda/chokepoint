@@ -25,6 +25,7 @@ import { computeBotInputs } from './bot.js';
 import { createDeployableSlots, updateDeployableTriggers } from './deployables.js';
 import {
   applyWorkbenchBarricadeBonus,
+  updateGeneratorCapacity,
   doorwayOccupied,
   getBarricadeMaxHp,
   processPlayerInteract,
@@ -130,6 +131,8 @@ export function createPlayerState(
     dashDirX: 0,
     dashDirY: 0,
     interactProgress: 0,
+    interactHeldSec: 0,
+    interactCommitted: false,
     interactTargetId: null,
     interactTargetKind: null,
     ready: false,
@@ -198,6 +201,7 @@ export function createGameState(options: CreateGameOptions): GameState {
     revives: 0,
   };
 
+  updateGeneratorCapacity(state);
   spawnContainersForPrep(state, map);
   if (!map.training) setSquadBots(state, options.botCount ?? 0, map);
   return state;
@@ -234,6 +238,7 @@ export function setSquadBots(state: GameState, count: number, map = getMapById(s
     state.playerOrder.push(id);
     bots.push(id);
   }
+  updateGeneratorCapacity(state);
 }
 
 export function addPlayerToState(
@@ -251,6 +256,7 @@ export function addPlayerToState(
   const player = createPlayerState(id, name, freeSquadSlot(state), map);
   state.players[id] = player;
   state.playerOrder.push(id);
+  updateGeneratorCapacity(state);
   return player;
 }
 
@@ -258,6 +264,7 @@ export function removePlayerFromState(state: GameState, id: string): void {
   if (!state.players[id]) return;
   delete state.players[id];
   state.playerOrder = state.playerOrder.filter((pid) => pid !== id);
+  updateGeneratorCapacity(state);
   for (const crate of state.containers) {
     if (crate.openerId !== id) continue;
     crate.openerId = null;
@@ -479,14 +486,16 @@ export function stepSimulation(
     const moveY = raw ? clamp(sanitizeFinite(raw.moveY, 0), -1, 1) : 0;
     const aimAngle = raw ? sanitizeFinite(raw.aimAngle, p.aimAngle) : p.aimAngle;
     const fire = raw ? Boolean(raw.fire) : false;
-    const reload = raw ? Boolean(raw.reload) : false;
+    const reload = Boolean(raw?.reload);
     const interact = raw ? Boolean(raw.interact) : false;
     const dash = raw ? Boolean(raw.dash) : false;
     const swap = raw ? Boolean(raw.swap) : false;
     const useUtility = raw ? Boolean(raw.useUtility) : false;
     const ready = raw ? Boolean(raw.ready) : false;
 
-    if (raw && Number.isFinite(raw.seq) && raw.seq > p.lastProcessedSeq) {
+    const freshInput = raw && Number.isFinite(raw.seq) && raw.seq > p.lastProcessedSeq;
+    const presses = freshInput ? raw.pressed : undefined;
+    if (freshInput) {
       p.lastProcessedSeq = raw.seq;
     }
 
@@ -534,10 +543,10 @@ export function stepSimulation(
       }
     }
 
-    const justSwap = swap && !p.prevSwap;
-    const justUseUtility = useUtility && !p.prevUseUtility;
-    const justReady = ready && !p.prevReady;
-    const justDash = dash && !p.prevDash;
+    const justSwap = presses?.swap || (swap && !p.prevSwap);
+    const justUseUtility = presses?.useUtility || (useUtility && !p.prevUseUtility);
+    const justReady = presses?.ready || (ready && !p.prevReady);
+    const justDash = Boolean(presses?.dash || (dash && !p.prevDash));
     const justInteract = interact && !p.prevInteract;
 
     p.prevSwap = swap;
@@ -582,7 +591,15 @@ export function stepSimulation(
     }
     processAutoPickups(state, p, events);
     const targetId = raw && 'targetId' in raw && typeof raw.targetId === 'string' ? raw.targetId : undefined;
-    processPlayerInteract(state, p, interact, justInteract, resolvedMap, DT, rng, events, targetId);
+    const interactRelease = freshInput && (raw.interactTap || raw.interactCancel);
+    if (interactRelease) {
+      processPlayerInteract(state, p, false, false, resolvedMap, DT, rng, events, targetId,
+        raw.interactTap ? 'tap' : 'cancel');
+    }
+    if (interact || !interactRelease) {
+      processPlayerInteract(state, p, interact, Boolean(justInteract || interactRelease),
+        resolvedMap, DT, rng, events, targetId);
+    }
     if (p.isBot && p.status === 'alive' && state.phase === 'prep' && p.salvage >= BARRICADE_COST * 3) {
       const ally = state.playerOrder.map((id) => state.players[id]).find((player) => !player.isBot &&
         player.status === 'alive' && player.salvage < BARRICADE_COST && distSq(p.x, p.y, player.x, player.y) < 96 ** 2);
@@ -595,7 +612,7 @@ export function stepSimulation(
     }
 
     updateReload(p, DT, events);
-    if (reload) {
+    if (reload || presses?.reload) {
       startReload(p, events);
     }
     if (fire && p.interactTargetKind === null) {
@@ -769,7 +786,7 @@ export function serializeCheckpoint(state: GameState): string {
     traps: state.traps.map((t) => ({ id: t.id, built: t.built, hp: t.hp, sprung: t.sprung, ownerId: t.ownerId })),
     worklamps: state.worklamps.map((w) => ({ id: w.id, built: w.built, hp: w.hp })),
     interiorDoors: state.interiorDoors.map((d) => ({ id: d.id, status: d.status, hp: d.hp })),
-    ...(state.generator ? { generator: { hp: state.generator.hp } } : {}),
+    ...(state.generator ? { generator: { hp: state.generator.hp, maxHp: state.generator.maxHp } } : {}),
   };
   return JSON.stringify(data);
 }
@@ -815,6 +832,7 @@ export function restoreCheckpoint(
   state.workbenchProgress = Math.max(0, Math.floor(data.workbenchProgress ?? 0));
   state.workbenchCraftIdx = Math.max(0, Math.floor(data.workbenchCraftIdx ?? 0));
   applyWorkbenchBarricadeBonus(state);
+  updateGeneratorCapacity(state);
   state.phase = 'prep';
   state.phaseTimer = PREP_DURATION_SEC;
 
@@ -914,7 +932,10 @@ export function restoreCheckpoint(
   const gen = state.generator;
   const savedGenHp = Number(data.generator?.hp);
   if (gen && Number.isFinite(savedGenHp)) {
-    gen.hp = clamp(savedGenHp, 0, gen.maxHp);
+    const savedMaxHp = Number(data.generator?.maxHp);
+    // Early v1 checkpoints recorded only HP, against the original 220 HP capacity.
+    const previousCapacity = Number.isFinite(savedMaxHp) && savedMaxHp > 0 ? savedMaxHp : 220;
+    gen.hp = clamp(savedGenHp / previousCapacity, 0, 1) * gen.maxHp;
     gen.online = gen.hp > 0;
     gen.intact = gen.online;
   }

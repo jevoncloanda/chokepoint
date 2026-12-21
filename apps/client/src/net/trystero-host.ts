@@ -30,6 +30,7 @@ import {
   type LobbyUpdate,
   type NetConnectOptions,
   type NetTransport,
+  queuePlayerInput,
 } from './transport';
 
 /**
@@ -140,7 +141,9 @@ export class TrysteroHostTransport implements NetTransport {
     onInput((raw, peerId) => {
       try {
         const input = JSON.parse(raw) as PlayerInput;
-        this.inputsByPlayer[peerId] = input;
+        this.inputsByPlayer[peerId] = queuePlayerInput(
+          this.inputsByPlayer[peerId], input, this.state?.players[peerId]?.lastProcessedSeq ?? 0,
+        );
       } catch {
         // ignore invalid peer input
       }
@@ -223,7 +226,9 @@ export class TrysteroHostTransport implements NetTransport {
   }
 
   sendInput(input: PlayerInput): void {
-    this.inputsByPlayer[this.localPlayerId] = input;
+    this.inputsByPlayer[this.localPlayerId] = queuePlayerInput(
+      this.inputsByPlayer[this.localPlayerId], input, this.state?.players[this.localPlayerId]?.lastProcessedSeq ?? 0,
+    );
   }
 
   onSnapshot(cb: (snapshot: Snapshot) => void): () => void {
