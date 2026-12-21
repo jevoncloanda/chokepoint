@@ -1,4 +1,4 @@
-import { DAWN_DURATION_SEC, MARKSMAN_LOCK_SEC, type SimEvent, type Snapshot, type WeaponId } from '@chokepoint/engine';
+import { MARKSMAN_LOCK_SEC, type SimEvent, type Snapshot, type WeaponId } from '@chokepoint/engine';
 
 interface GunProfile {
   /** High-passed transient "crack" (Hz, gain, seconds). */
@@ -51,6 +51,7 @@ export class TacticalAudio {
   private acoustics: BiquadFilterNode | null = null;
   private indoors: boolean | null = null;
   private ambience: { source: AudioBufferSourceNode; filter: BiquadFilterNode; gain: GainNode; profile: string } | null = null;
+  private lullCreakTimer = 0.9;
   private heartbeatTimer = 0;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
@@ -138,13 +139,14 @@ export class TacticalAudio {
       this.ambience = null;
     }
     this.indoors = null;
+    this.lullCreakTimer = 0.9;
     this.heartbeatTimer = 0;
     this.lockingMarksmen.clear();
     this.prepWarningPlayed = false;
     this.bomberBeepTimer = 0;
   }
 
-  private updateEnvironment(snap: Snapshot, indoors: boolean): void {
+  private updateEnvironment(snap: Snapshot, indoors: boolean, dtSec: number): void {
     const ctx = this.ctx;
     if (!ctx || !this.masterGain || !this.acoustics || !this.noiseBuffer) return;
     if (indoors !== this.indoors) {
@@ -152,9 +154,23 @@ export class TacticalAudio {
       this.acoustics.frequency.setTargetAtTime(indoors ? 4300 : 12000, ctx.currentTime, 0.13);
     }
 
-    // Night ambience settles out over the first half of DAWN BREAKING.
-    const settling = snap.phase === 'wave' && snap.dawnTimer > 0 && snap.dawnTimer < DAWN_DURATION_SEC * 0.75;
-    const type = snap.phase === 'wave' && !settling ? (snap.nightTwist === 'storm_rain' ? 'rain' : 'wind') : 'quiet';
+    const lull = snap.phase === 'wave' && snap.nightStatus === 'quiet';
+    if (!lull) {
+      this.lullCreakTimer = 0.9;
+    } else if (this.live) {
+      this.lullCreakTimer -= dtSec;
+      if (this.lullCreakTimer <= 0) {
+        this.lullCreakTimer = 5 + Math.random() * 3;
+        const pitch = 340 + Math.random() * 70;
+        this.playToneSweep(pitch, pitch * 0.72, 0.38, 'triangle', 0.014, 0, 0.09);
+        this.playNoiseBurst(0.18, 740, 0.012, 'bandpass', 0.1);
+      }
+    }
+
+    // Night ambience recedes as dawn breaks. Storms retain their rain bed through lulls.
+    const dawn = snap.phase === 'wave' && snap.dawnTimer > 0;
+    const type = snap.phase !== 'wave' || dawn ? 'quiet'
+      : snap.nightTwist === 'storm_rain' ? 'rain' : lull ? 'lull' : 'wind';
     if (!this.ambience && type !== 'quiet' && this.live) {
       const source = ctx.createBufferSource();
       source.buffer = this.noiseBuffer;
@@ -173,9 +189,11 @@ export class TacticalAudio {
     const profile = `${type}:${indoors}`;
     if (bed && profile !== bed.profile) {
       bed.profile = profile;
-      bed.filter.frequency.setTargetAtTime(type === 'rain' ? (indoors ? 650 : 2700) : (indoors ? 90 : 270), ctx.currentTime, 0.18);
-      const volume = type === 'quiet' ? 0 : type === 'rain' ? 0.105 : 0.17;
-      bed.gain.gain.setTargetAtTime(volume * (indoors ? 0.58 : 1), ctx.currentTime, 0.28);
+      const cutoff = type === 'rain' ? (indoors ? 650 : 2700)
+        : type === 'lull' ? (indoors ? 360 : 760) : (indoors ? 90 : 270);
+      bed.filter.frequency.setTargetAtTime(cutoff, ctx.currentTime, 0.18);
+      const volume = type === 'quiet' ? 0 : type === 'rain' ? 0.105 : type === 'lull' ? 0.038 : 0.17;
+      bed.gain.gain.setTargetAtTime(volume * (indoors ? 0.58 : 1), ctx.currentTime, dawn ? 0.65 : 0.28);
     }
   }
 
@@ -378,9 +396,9 @@ export class TacticalAudio {
           break;
         }
         case 'dawn_breaking':
-          // Soft rising major third, then two far-off birds as the light returns.
-          this.playToneSweep(262, 330, 0.9, 'sine', 0.09);
-          this.playToneSweep(330, 392, 1.1, 'sine', 0.07, 0.45);
+          // Two soft voices swell into a rising fifth before the far-off birds.
+          this.playToneSweep(294, 330, 2.3, 'sine', 0.052, 0, 0.8);
+          this.playToneSweep(440, 495, 2.5, 'sine', 0.034, 0.38, 0.95);
           this.playToneSweep(2900, 3500, 0.07, 'sine', 0.035, 1.8);
           this.playToneSweep(3100, 3700, 0.06, 'sine', 0.03, 2.05);
           break;
@@ -459,7 +477,7 @@ export class TacticalAudio {
     if (!snap) return;
     const live = this.live;
     const local = snap.players.find((p) => p.id === localPlayerId);
-    this.updateEnvironment(snap, indoors);
+    this.updateEnvironment(snap, indoors, dtSec);
     if (local && local.status !== 'dead' && this.tensionEnabled && (local.status === 'downed' || local.hp < local.maxHp * 0.35)) {
       this.heartbeatTimer -= dtSec;
       if (this.heartbeatTimer <= 0) {
@@ -718,7 +736,8 @@ export class TacticalAudio {
     dur: number,
     type: OscillatorType,
     gain: number,
-    delay = 0
+    delay = 0,
+    attack = 0
   ): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime + delay;
@@ -727,7 +746,8 @@ export class TacticalAudio {
     osc.frequency.setValueAtTime(f0, now);
     osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), now + dur);
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(gain, now);
+    g.gain.setValueAtTime(attack > 0 ? 0 : gain, now);
+    if (attack > 0) g.gain.linearRampToValueAtTime(gain, now + attack);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     osc.connect(g);
     g.connect(this.acoustics ?? this.masterGain);

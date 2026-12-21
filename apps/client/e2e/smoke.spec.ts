@@ -626,7 +626,7 @@ async function assertPaintedFrame(page: Page, dpr: number, night = false): Promi
   });
 }
 
-for (const dpr of [2, 3]) {
+for (const dpr of [1, 2, 3]) {
   test.describe(`Android DPR ${dpr}`, () => {
     test.use({ deviceScaleFactor: dpr, hasTouch: true, viewport: { width: 390, height: 844 } });
 
@@ -693,6 +693,68 @@ test('Survival Night Siege pill hides the exact count on desktop 1280x720 and la
     }
   }
 });
+
+for (const [width, height] of [[1280, 720], [844, 390]]) {
+  test.describe(`Dawn HUD at ${width}×${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: width < 1000 });
+
+    test('fits DAWN BREAKING on a single visible line inside the pill', async ({ page }) => {
+      await page.goto('/');
+      await page.getByTestId('map-safehouse').click();
+      await expect(page.getByTestId('btn-solo')).not.toHaveClass(/is-loading/);
+      await page.getByTestId('btn-solo').click();
+      await expect(page.getByTestId('phase-pill')).toContainText('PREP');
+      await startWave(page, 1);
+
+      await page.evaluate(() => {
+        // Substitute dawn only during rendering in this test page. Solo keeps ticking its own state.
+        const requestFrame = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (callback) => requestFrame((now) => {
+          const snap = window.__chokepointDebug?.getSnapshot();
+          if (snap?.phase !== 'wave') {
+            callback(now);
+            return;
+          }
+          const { nightStatus, dawnTimer } = snap;
+          snap.nightStatus = 'dawn';
+          snap.dawnTimer = 3;
+          try {
+            callback(now);
+          } finally {
+            snap.nightStatus = nightStatus;
+            snap.dawnTimer = dawnTimer;
+          }
+        });
+      });
+
+      const pill = page.getByTestId('phase-pill');
+      const text = pill.locator('.phase-text');
+      await expect(pill).toHaveClass(/\bis-dawn\b/);
+      await expect(text).toBeVisible();
+      await expect(text).toHaveText('DAWN BREAKING');
+      expect(await text.evaluate((label) => {
+        const pill = label.closest<HTMLElement>('.phase-pill')!;
+        const bounds = pill.getBoundingClientRect();
+        const labelBounds = label.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const textBounds = range.getBoundingClientRect();
+        return {
+          lines: range.getClientRects().length,
+          textFits: textBounds.width > 0 && textBounds.height > 0 &&
+            textBounds.left >= Math.max(bounds.left, labelBounds.left) &&
+            textBounds.right <= Math.min(bounds.right, labelBounds.right) &&
+            textBounds.top >= Math.max(bounds.top, labelBounds.top) &&
+            textBounds.bottom <= Math.min(bounds.bottom, labelBounds.bottom),
+          pillFits: pill.scrollWidth <= pill.clientWidth && pill.scrollHeight <= pill.clientHeight &&
+            bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight,
+        };
+      })).toEqual({ lines: 1, textFits: true, pillFits: true });
+      await assertHudNoOverlap(page);
+      await assertNoOverflow(page);
+    });
+  });
+}
 
 test('AI SQUAD persists and deploys two living squadmates in Solo', async ({ page }) => {
   const errors: string[] = [];
