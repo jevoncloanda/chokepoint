@@ -1,5 +1,6 @@
 import { MAX_PLAYERS, MAX_SQUAD_BOTS, type GameMode, type MapId, type SurvivalMapId } from '@chokepoint/engine';
 import { getSavedCheckpointSummary, type LobbyUpdate } from '../net/transport';
+import { commitCallsign, loadCallsign } from '../storage/callsign';
 import { loadRunRecords } from '../storage/records';
 import { formatMapName } from './menus';
 
@@ -75,7 +76,7 @@ export class LobbyView {
     this.callbacks = callbacks;
     const params = new URLSearchParams(window.location.search);
     const urlRoom = (params.get('room') ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-    const savedName = localStorage.getItem('chokepoint_callsign') || 'Operator';
+    const callsign = loadCallsign();
 
     this.el = document.createElement('section');
     this.el.className = 'lobby-screen';
@@ -101,7 +102,7 @@ export class LobbyView {
           </div>
           <div class="callsign-wrap">
             <label for="cp-callsign">CALLSIGN</label>
-            <input id="cp-callsign" data-testid="player-name" type="text" maxlength="16" value="${escapeHtml(savedName)}" placeholder="Operator" />
+            <input id="cp-callsign" data-testid="player-name" type="text" maxlength="16" value="${escapeHtml(callsign)}" placeholder="Callsign" />
           </div>
         </header>
 
@@ -188,16 +189,6 @@ export class LobbyView {
     this.copyLinkBtn = this.el.querySelector('[data-testid="btn-copy-invite"]') as HTMLButtonElement;
     this.toastEl = this.el.querySelector('[data-testid="copy-toast"]') as HTMLElement;
 
-    const getName = (): string => {
-      const val = this.nameInput.value.trim() || 'Operator';
-      try {
-        localStorage.setItem('chokepoint_callsign', val);
-      } catch {
-        // ignore
-      }
-      return val;
-    };
-
     this.botSelect = this.el.querySelector<HTMLSelectElement>('[data-testid="ai-squad"]')!;
     this.hostBotSelect = this.el.querySelector<HTMLSelectElement>('[data-testid="host-ai-squad"]')!;
     this.botSelect.value = this.hostBotSelect.value = String(loadBotCount());
@@ -232,19 +223,19 @@ export class LobbyView {
     });
 
     this.el.querySelector('[data-testid="btn-solo"]')?.addEventListener('click', () => {
-      callbacks.onPlaySolo(getName(), this.selectedMap, this.selectedMode, false, Number(this.botSelect.value));
+      callbacks.onPlaySolo(this.getPlayerName(), this.selectedMap, this.selectedMode, false, Number(this.botSelect.value));
     });
     this.el.querySelector('[data-testid="btn-tutorial"]')?.addEventListener('click', () => {
-      callbacks.onPlaySolo(getName(), 'tutorial', 'standard', false, 0);
+      callbacks.onPlaySolo(this.getPlayerName(), 'tutorial', 'standard', false, 0);
     });
     this.resumeBtn.addEventListener('click', () => {
-      callbacks.onPlaySolo(getName(), this.selectedMap, this.selectedMode, true, Number(this.botSelect.value));
+      callbacks.onPlaySolo(this.getPlayerName(), this.selectedMap, this.selectedMode, true, Number(this.botSelect.value));
     });
     this.el.querySelector('[data-testid="btn-host"]')?.addEventListener('click', () => {
-      callbacks.onHostGame(getName(), this.passwordInput.value, this.selectedMap, this.selectedMode, false, Number(this.botSelect.value));
+      callbacks.onHostGame(this.getPlayerName(), this.passwordInput.value, this.selectedMap, this.selectedMode, false, Number(this.botSelect.value));
     });
     this.hostResumeBtn.addEventListener('click', () => {
-      callbacks.onHostGame(getName(), this.passwordInput.value, this.selectedMap, this.selectedMode, true, Number(this.botSelect.value));
+      callbacks.onHostGame(this.getPlayerName(), this.passwordInput.value, this.selectedMap, this.selectedMode, true, Number(this.botSelect.value));
     });
     this.el.querySelector('[data-testid="btn-join"]')?.addEventListener('click', () => {
       const code = this.roomInput.value.trim().toUpperCase();
@@ -252,7 +243,7 @@ export class LobbyView {
         this.roomInput.focus();
         return;
       }
-      callbacks.onJoinGame(getName(), code, this.passwordInput.value);
+      callbacks.onJoinGame(this.getPlayerName(), code, this.passwordInput.value);
     });
     this.startMatchBtn.addEventListener('click', () => callbacks.onStartHostedMatch());
     this.el.querySelector('[data-testid="btn-cancel-lobby"]')?.addEventListener('click', () => {
@@ -354,6 +345,12 @@ export class LobbyView {
       this.resumeBtn.hidden = true;
       this.hostResumeBtn.hidden = true;
     }
+  }
+
+  getPlayerName(): string {
+    const name = commitCallsign(this.nameInput.value);
+    this.nameInput.value = name;
+    return name;
   }
 
   showMain(): void {

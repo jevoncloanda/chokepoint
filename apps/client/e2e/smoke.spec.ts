@@ -1184,3 +1184,45 @@ test('Quick mobile door taps and single-action presses work in both orientations
     }
   }
 });
+
+test('Callsigns stay consistent across Solo runs and saved custom names survive refresh', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('callsign-test-initialized')) {
+      localStorage.setItem('chokepoint_callsign', 'Operator');
+      sessionStorage.setItem('callsign-test-initialized', 'true');
+    }
+  });
+  await page.goto('/');
+
+  const callsign = page.getByTestId('player-name');
+  const squadName = page.locator('.squad-pill.is-local .sq-name');
+  const startSolo = async (name: string) => {
+    await page.getByTestId('btn-solo').click();
+    await expect(squadName).toHaveText(name);
+    await expect.poll(async () => (await getSnap(page))?.players[0].name).toBe(name);
+  };
+  const exitSolo = () => page.getByTestId('btn-exit').click();
+
+  const generated = await callsign.inputValue();
+  expect(generated).toMatch(/^[A-Za-z][A-Za-z0-9-]{0,11}$/);
+  expect(['Operator', 'Voss', 'Keller', 'Marek']).not.toContain(generated);
+  for (let run = 0; run < 2; run++) {
+    await startSolo(generated);
+    await exitSolo();
+    await expect(callsign).toHaveValue(generated);
+  }
+
+  await page.reload();
+  await expect(callsign).not.toHaveValue(generated);
+  const refreshed = await callsign.inputValue();
+  expect(refreshed).toMatch(/^[A-Za-z][A-Za-z0-9-]{0,11}$/);
+  expect(['Operator', 'Voss', 'Keller', 'Marek']).not.toContain(refreshed);
+
+  const custom = 'Night Watch';
+  await callsign.fill(custom);
+  await startSolo(custom);
+  await exitSolo();
+  await expect(callsign).toHaveValue(custom);
+  await page.reload();
+  await expect(callsign).toHaveValue(custom);
+});

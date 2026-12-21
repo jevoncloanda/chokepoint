@@ -1,5 +1,13 @@
 # CHOKEPOINT — Implementation Progress
 
+## Session-scoped default callsigns
+
+- CHOKEPOINT picks a short tactical callsign once per page load. Generated names are at most 12 characters and avoid the AI callsigns Voss, Keller, and Marek. The page keeps its pick through lobby transitions, retries, and subsequent Solo runs. Session storage remembers the previous pick so a full refresh can draw a different one. The page still works when browser storage is disabled.
+- Starting or joining with a custom callsign saves it across reloads. A legacy saved `Operator` is treated as the former default, and generated names are kept out of the custom-name preference.
+- Solo, co-op Host and Join, and checkpoint resumes all receive the lobby callsign. The staging list and HUD display the name from the existing lobby and match state.
+
+Verification passed with typecheck, build, 59 engine tests, and 17 Playwright specs without screenshots. The callsign spec covers migration from Operator, two Solo runs with the same name, a new default on refresh, and a saved custom name surviving refresh.
+
 ## Mobile touch, Compound Generator and co-op scaling
 
 - Interaction progress appears after 200 ms. Barricade building, boarding, and repairs require a 620 ms hold. Door and window tier upgrades require 720 ms. The authoritative 20 Hz simulation completes holds on the first eligible tick. A release before completion uses the door's tap action, including when both touch events occur between ticks. The Action pad and world prompt capture the pointer and allow 16 px of drift. Cancellation clears the held state.

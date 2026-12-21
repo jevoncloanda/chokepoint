@@ -103,7 +103,7 @@ class ChokepointApp {
         return next;
       },
       onPlayAgain: () => void this.playAgain(),
-      onDeploySafehouse: () => void this.startSolo(this.lastRunConfig?.playerName ?? 'Operator', 'safehouse', 'standard', false, 0),
+      onDeploySafehouse: () => void this.startSolo(this.lastRunConfig?.playerName ?? this.lobby.getPlayerName(), 'safehouse', 'standard', false, 0),
       onExitToLobby: () => this.leaveSession(),
     });
 
