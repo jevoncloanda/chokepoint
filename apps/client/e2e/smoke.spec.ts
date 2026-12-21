@@ -141,14 +141,24 @@ async function walkToward(page: Page, targetX: number, targetY: number, toleranc
   }
 }
 
+const SURVIVAL_PILL = /^NIGHT \d+\/\d+ · (HOSTILES|QUIET\.\.\.)$|^DAWN BREAKING$/;
+
+/** Survival nights show atmospheric status, never the exact remaining count. */
+async function expectMysteryPill(page: Page): Promise<void> {
+  const text = page.getByTestId('phase-pill').locator('.phase-text');
+  await expect(text).toHaveText(SURVIVAL_PILL);
+  await expect(page.getByTestId('phase-pill')).not.toContainText('LEFT');
+}
+
 async function startWave(page: Page, wave: number): Promise<void> {
   // Hold Ready across simulation ticks before checking the lighting transition.
   await page.keyboard.down('KeyG');
   try {
-    await expect(page.getByTestId('phase-pill')).toContainText(`WAVE ${wave}/`);
+    await expect(page.getByTestId('phase-pill')).toContainText(`NIGHT ${wave}/`);
   } finally {
     await page.keyboard.up('KeyG');
   }
+  await expectMysteryPill(page);
 }
 
 async function tapInteract(page: Page): Promise<void> {
@@ -653,6 +663,37 @@ for (const dpr of [2, 3]) {
   });
 }
 
+test('Survival Night Siege pill hides the exact count on desktop 1280x720 and landscape 844x390', async ({ browser, baseURL }) => {
+  for (const [width, height] of [[1280, 720], [844, 390]]) {
+    const context = await browser.newContext({ baseURL, viewport: { width, height }, hasTouch: width < 1000 });
+    try {
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await page.goto('/');
+      await page.getByTestId('map-safehouse').click();
+      await expect(page.getByTestId('btn-solo')).not.toHaveClass(/is-loading/);
+      await page.getByTestId('btn-solo').click();
+      await expect(page.getByTestId('phase-pill')).toContainText('PREP');
+      await startWave(page, 1);
+      // Sample the pill through the opening pulse: the engine still tracks an exact count.
+      for (let i = 0; i < 6; i++) {
+        await expectMysteryPill(page);
+        const remaining = await page.evaluate(() =>
+          (window as unknown as { __chokepointDebug: { getSnapshot: () => { enemiesRemaining: number } } })
+            .__chokepointDebug.getSnapshot().enemiesRemaining);
+        expect(remaining).toBeGreaterThan(0);
+        await page.waitForTimeout(400);
+      }
+      await assertHudNoOverlap(page);
+      await assertNoOverflow(page);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 test('AI SQUAD persists and deploys two living squadmates in Solo', async ({ page }) => {
   const errors: string[] = [];
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
@@ -864,6 +905,7 @@ test('Tutorial opens directly and fits the first objective on desktop and touch'
       await expect(objective).toContainText('MOVE & AIM');
       await expect(objective).toContainText(touch ? 'Left Stick' : 'WASD');
       await expect(objective).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('phase-pill')).toContainText('TRAINING YARD');
       await expect(page.getByTestId('btn-ready')).toBeHidden();
       await assertHudNoOverlap(page);
       await assertNoOverflow(page);

@@ -483,3 +483,34 @@ The HUD uses a single desktop loadout row and a two-row mobile grid, with the in
 - Workspace typecheck, engine tests, and production build passed, as did focused Playwright tests for tactical pings, PWA assets, offline lobby, and Best Wave badges. Live host-to-peer ping delivery and ambient visual quality were not verified.
 
 - Source audits: `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`. Production client output: 725,881 bytes across 51 files, including static assets.
+
+## Slow-burn night pacing, mystery status, dawn fade and outdoor danger
+
+Survival nights now build tension in pulses instead of one burst. Per-wave totals, the 1-6 player scaling table, zombie damage, Salvage and the 70 live-enemy cap are unchanged. The Training Yard keeps its fast continuous six-zombie drill, its `LEFT` counter and no dawn.
+
+### Pulse and tempo table (`computeNightPulsePlan` in `packages/engine/src/ai.ts`)
+| Waves | Pulses | Lull between pulses | Tempo mix |
+|---|---|---|---|
+| 1-2 | 2 (total <= 20) or 3 | 6-9 s | Runners per pulse: `round(2 + (players - 1) * 0.2)` (2 for 1-3 players, 3 for 4-6), capped at a third of the pulse. Everything else is a Shambler, about 69-80% of the wave. Runners are always Swarmers from a random perimeter angle; Shamblers gather around the pulse's spawn anchor. |
+| 3-4 | 3 | 4-6 s | About 50% Shamblers, the rest normal-speed Runners, Spitters and Shielders. |
+| 5+ | 2 | 1.5-2.5 s | About 10% Shamblers; the full heavy mix and bosses are unchanged. |
+
+- **Speeds:** a Shambler moves at `0.6x` the wave's baseline Swarmer speed (105 px/s on Wave 1 against 175 px/s for Runners). Kinds that are already slower, such as Brutes, keep their own speed.
+- **Pulse warning:** a `night_stir` event (distant groan, twig snap and a faint edge chevron toward the anchor) fires 1.75 s before each new pulse spawns.
+- **Stragglers:** once every pulse has spawned and only 1-2 regular enemies are left, all outside the compound, any Shamblers among them ramp to `1.1x` their natural speed over about 2.5 s after 27 s.
+
+### Mystery status and DAWN BREAKING
+- The survival HUD pill reads `NIGHT W/MAX · HOSTILES` while a pulse is underway or enemies are close, `NIGHT W/MAX · QUIET...` during a lull with no enemy inside the compound or within 650 px of a squadmate, and `DAWN BREAKING` during the dawn fade. The exact count stays in engine state and `Snapshot.enemiesRemaining` for tests, bots and wave completion.
+- **Dawn sub-phase:** after the last survival kill, the phase stays `wave` with `dawnTimer = 6 s`, synced in snapshots, and a `dawn_breaking` event fires. Wave-clear, the +15 Salvage, the Generator bonus and the checkpoint all happen once, when dawn ends. Bleedout pauses during dawn. The renderer eases night darkness through pre-dawn blue-grey into warm morning light; night particles and weather lift halfway through, and the ambience fades out. `createGameState({ skipDawn: true })` is the explicit test fast-forward.
+
+### Outdoor danger rules
+- Night Exposure (tighter 82 px halo, `0.65x` dash recovery, `EXPOSED · RETURN INSIDE` after 3.5 s) holds through every lull and the first 3 s of dawn.
+- Treeline ambushes start after 4.5 s outside, at most every 6 s, within the existing caps (2 per player, 6 total) and the 70-enemy cap. Each one is telegraphed for 0.85 s (`ambush_warning` event, twig snap and low snarl, pulsing red edge chevron, or a rustle ring when on screen). Going back inside cancels the tell. Stalkers always run at full Runner speed (`1.3x` Swarmer). No new ambushes start once dawn begins.
+- **Loud yard:** a gunshot outdoors during a siege trims 0.5 s off the next ambush timer (at most once per second) and for 4 s pulls outdoor enemies within 900 px toward the shot when their nearest target is over 520 px away.
+
+### Verification
+- `npm run typecheck`: PASS.
+- `npm test` (Vitest `--reporter=dot`): 66 / 66 passed. New engine tests cover the Wave 1-2 pulse and tempo mix for 1, 2 and 6 players, Wave 3 and Wave 5 lulls, straggler catch-up, dawn timing and single payout, the Tutorial and `skipDawn` skips, telegraphed full-speed ambushes during a quiet lull, the live-enemy cap and the loud-yard rules. The headless bot sims now also run with 2 bots.
+- `npm run build`: PASS. `apps/client/dist`: 51 files, 733,850 bytes.
+- Audits: `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
+- `npm run test:e2e`: 22 / 22 passed, including a new survival pill check at 1280x720 and 844x390 and the existing 390x844 DPR 2 and DPR 3 night lighting runs. The `DAWN BREAKING` pill text is covered by engine tests only, because the page has no debug hook to clear a wave.

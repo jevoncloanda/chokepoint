@@ -1,8 +1,10 @@
 import {
+  computeNightPulsePlan,
   computeSpawnInterval,
   computeWaveEnemyTotal,
+  findAmbushSpawn,
   getBossKindForWave,
-  spawnAmbusher,
+  spawnAmbusherAt,
   spawnSpecificEnemy,
   spawnWaveEnemy,
   updateEnemies,
@@ -50,9 +52,13 @@ import {
 import { createRng, Rng } from './rng.js';
 import {
   AMBUSH_INTERVAL_SEC,
+  AMBUSH_TELL_SEC,
   BARRICADE_COST,
   CheckpointData,
+  DAWN_DURATION_SEC,
+  DAWN_EXPOSURE_LINGER_SEC,
   DT,
+  EnemyTempo,
   EXPOSURE_AMBUSH_SEC,
   GameMode,
   GENERATOR_WAVE_BONUS,
@@ -64,7 +70,10 @@ import {
   MARATHON_MAX_WAVE,
   MAX_PLAYERS,
   MAX_SQUAD_BOTS,
+  NIGHT_QUIET_RANGE,
+  NIGHT_STIR_LEAD_SEC,
   NIGHT_TWIST_LABELS,
+  NightStatus,
   NightTwist,
   OUTDOOR_DASH_RECOVERY,
   PLAYER_MAX_HP,
@@ -75,11 +84,16 @@ import {
   SimEvent,
   Snapshot,
   STANDARD_MAX_WAVE,
+  STRAGGLER_CATCHUP_SEC,
+  STRAGGLER_SPEED_MUL,
   UTILITY_CAP,
   UTILITY_ORDER,
   WINDOW_STEEL_HP,
   WINDOW_WOOD_HP,
   WorkbenchTier,
+  YARD_NOISE_AMBUSH_TRIM_SEC,
+  YARD_NOISE_COOLDOWN_SEC,
+  YARD_NOISE_TTL_SEC,
 } from './types.js';
 
 export interface CreateGameOptions {
@@ -90,6 +104,8 @@ export interface CreateGameOptions {
   map?: MapDef;
   friendlyFire?: boolean;
   botCount?: number;
+  /** Test/fast-forward flag: go straight from the last kill to Prep without the dawn fade. */
+  skipDawn?: boolean;
 }
 
 export function createPlayerState(
@@ -179,6 +195,15 @@ export function createGameState(options: CreateGameOptions): GameState {
     phaseTimer: PREP_DURATION_SEC,
     enemiesRemainingToSpawn: 0,
     spawnTimer: 0,
+    pulsesLeft: 0,
+    pulseSpawnLeft: 0,
+    pulseRunnersLeft: 0,
+    lullTimer: 0,
+    pulseAnchor: -1,
+    stirPending: false,
+    stragglerTimer: 0,
+    dawnTimer: 0,
+    ...(options.skipDawn ? { skipDawn: true as const } : {}),
     nextEntitySeq: 1,
     friendlyFire: options.friendlyFire ?? false,
     players,
@@ -285,6 +310,14 @@ function sanitizeFinite(val: number, fallback = 0): number {
   return Number.isFinite(val) ? val : fallback;
 }
 
+function firedShot(events: SimEvent[], from: number, playerId: string): boolean {
+  for (let i = from; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.type === 'shot' && ev.playerId === playerId) return true;
+  }
+  return false;
+}
+
 function updateProjectiles(
   state: GameState,
   map: MapDef,
@@ -335,6 +368,169 @@ function updateProjectiles(
   }
 }
 
+function clearAmbushTell(p: PlayerState): void {
+  if (p.ambushTell === undefined) return;
+  p.ambushTell = undefined;
+  p.ambushTellX = undefined;
+  p.ambushTellY = undefined;
+}
+
+/** Opens the next spawn pulse, splitting what is left evenly across the remaining pulses. */
+function beginSpawnPulse(state: GameState): void {
+  const pulses = Math.max(1, state.pulsesLeft);
+  state.pulseSpawnLeft = Math.ceil(state.enemiesRemainingToSpawn / pulses);
+  const plan = computeNightPulsePlan(state.wave, state.enemiesRemainingToSpawn, state.playerOrder.length);
+  state.pulseRunnersLeft = state.wave <= 2
+    ? Math.min(plan.runnersPerPulse, Math.floor(state.pulseSpawnLeft / 3)) : 0;
+}
+
+function rollSpawnTempo(state: GameState, rng: Rng): EnemyTempo {
+  if (state.wave <= 2) {
+    // Exactly the pulse's Runner quota, placed unpredictably among its Shamblers.
+    const share = state.pulseSpawnLeft > 0 ? state.pulseRunnersLeft / state.pulseSpawnLeft : 0.25;
+    return rng.next() < share ? 'runner' : 'shambler';
+  }
+  const plan = computeNightPulsePlan(state.wave, state.enemiesRemainingToSpawn, state.playerOrder.length);
+  return rng.next() < plan.shamblerShare ? 'shambler' : 'runner';
+}
+
+function updateWaveSpawning(state: GameState, map: MapDef, rng: Rng, events: SimEvent[]): void {
+  if (state.enemiesRemainingToSpawn <= 0) return;
+  if (map.training) {
+    state.spawnTimer -= DT;
+    if (state.spawnTimer <= 0) {
+      spawnWaveEnemy(state, map, rng);
+      state.spawnTimer = 1.5;
+    }
+    return;
+  }
+
+  // Eerie lull between pulses, broken by a distant stir just before the next group approaches.
+  if (state.lullTimer > 0) {
+    state.lullTimer = Math.max(0, state.lullTimer - DT);
+    if (state.stirPending && state.lullTimer <= NIGHT_STIR_LEAD_SEC) {
+      state.stirPending = false;
+      const anchor = map.enemySpawns[state.pulseAnchor];
+      if (anchor) events.push({ type: 'night_stir', x: anchor.x, y: anchor.y });
+    }
+    if (state.lullTimer > 1e-6) return;
+    state.lullTimer = 0;
+    beginSpawnPulse(state);
+    state.spawnTimer = 0.25;
+    return;
+  }
+
+  state.spawnTimer -= DT;
+  if (state.spawnTimer > 0) return;
+  const tempo = rollSpawnTempo(state, rng);
+  const spawned = spawnWaveEnemy(state, map, rng, tempo);
+  state.spawnTimer = computeSpawnInterval(state.wave, state.playerOrder.length);
+  if (!spawned || state.pulseSpawnLeft <= 0) return;
+  state.pulseSpawnLeft -= 1;
+  if (tempo === 'runner' && state.pulseRunnersLeft > 0) state.pulseRunnersLeft -= 1;
+  if (state.pulseSpawnLeft > 0 || state.enemiesRemainingToSpawn <= 0) return;
+  const plan = computeNightPulsePlan(state.wave, state.enemiesRemainingToSpawn, state.playerOrder.length);
+  state.pulsesLeft = Math.max(1, state.pulsesLeft - 1);
+  state.lullTimer = plan.lullMin + rng.next() * (plan.lullMax - plan.lullMin);
+  state.pulseAnchor = map.enemySpawns.length ? rng.int(0, map.enemySpawns.length - 1) : -1;
+  state.stirPending = true;
+}
+
+/**
+ * Treeline ambushes hunt players who linger outside, including through quiet lulls, but only
+ * while the wave still has regular pressure so an exposed player can never stall it forever.
+ * Each charge is telegraphed for AMBUSH_TELL_SEC first.
+ */
+function updateAmbushes(state: GameState, map: MapDef, rng: Rng, events: SimEvent[]): void {
+  if (map.training) return;
+  const pressure = state.dawnTimer <= 0 &&
+    (state.enemiesRemainingToSpawn > 0 || state.enemies.some((e) => !e.ambush));
+  for (const pid of state.playerOrder) {
+    const p = state.players[pid];
+    if (!p) continue;
+    if (!pressure || p.status !== 'alive' || p.exposure < EXPOSURE_AMBUSH_SEC) {
+      clearAmbushTell(p);
+      continue;
+    }
+    if (p.ambushTell !== undefined) {
+      p.ambushTell = Math.max(0, p.ambushTell - DT);
+      if (p.ambushTell > 1e-6) continue;
+      const x = p.ambushTellX ?? p.x;
+      const y = p.ambushTellY ?? p.y;
+      clearAmbushTell(p);
+      const stalker = spawnAmbusherAt(state, map, rng, p, x, y);
+      if (stalker) events.push({ type: 'ambush', playerId: p.id, x: stalker.x, y: stalker.y });
+      continue;
+    }
+    p.ambushTimer -= DT;
+    if (p.ambushTimer > 0) continue;
+    p.ambushTimer = AMBUSH_INTERVAL_SEC;
+    const spot = findAmbushSpawn(state, map, rng, p);
+    if (!spot) continue;
+    p.ambushTell = AMBUSH_TELL_SEC;
+    p.ambushTellX = spot.x;
+    p.ambushTellY = spot.y;
+    events.push({ type: 'ambush_warning', playerId: p.id, x: spot.x, y: spot.y });
+  }
+}
+
+/** Once every pulse has spawned, one or two Shamblers loitering outside eventually pick up the pace. */
+function updateStragglers(state: GameState, map: MapDef): void {
+  if (map.training || state.enemiesRemainingToSpawn > 0 || state.pendingBoss) {
+    state.stragglerTimer = 0;
+    return;
+  }
+  let count = 0;
+  let outside = true;
+  for (const e of state.enemies) {
+    if (e.ambush) continue;
+    count += 1;
+    if (count > 2) break;
+    if (isInsideCompound(e.x, e.y, map)) outside = false;
+  }
+  if (count === 0 || count > 2 || !outside) {
+    state.stragglerTimer = 0;
+    return;
+  }
+  state.stragglerTimer += DT;
+  if (state.stragglerTimer < STRAGGLER_CATCHUP_SEC) return;
+  for (const e of state.enemies) {
+    if (e.ambush || e.tempo !== 'shambler' || !e.baseSpeed) continue;
+    const target = e.baseSpeed * STRAGGLER_SPEED_MUL;
+    // Smooth ~2.5s ramp up to a brisk walk.
+    if (e.speed < target) e.speed = Math.min(target, e.speed + target * 0.4 * DT);
+  }
+}
+
+function startDawn(state: GameState, events: SimEvent[]): void {
+  state.dawnTimer = DAWN_DURATION_SEC;
+  state.yardNoise = undefined;
+  state.lullTimer = 0;
+  state.stirPending = false;
+  for (const pid of state.playerOrder) {
+    const p = state.players[pid];
+    if (p) clearAmbushTell(p);
+  }
+  events.push({ type: 'dawn_breaking', wave: state.wave });
+}
+
+function computeNightStatus(state: GameState): NightStatus | undefined {
+  if (state.phase !== 'wave') return undefined;
+  const map = getMapById(state.mapId);
+  if (map.training) return undefined;
+  if (state.dawnTimer > 0) return 'dawn';
+  // QUIET only during a lull between pulses, and only while nothing is close or inside.
+  if (state.lullTimer <= 0 || state.enemiesRemainingToSpawn <= 0 || state.pendingBoss) return 'hostiles';
+  for (const e of state.enemies) {
+    if (isInsideCompound(e.x, e.y, map)) return 'hostiles';
+    for (const pid of state.playerOrder) {
+      const p = state.players[pid];
+      if (p && p.status !== 'dead' && distSq(e.x, e.y, p.x, p.y) < NIGHT_QUIET_RANGE ** 2) return 'hostiles';
+    }
+  }
+  return 'quiet';
+}
+
 function startWavePhase(state: GameState, map: MapDef, rng: Rng, events: SimEvent[]): void {
   state.phase = 'wave';
   state.nightTwist = rollNightTwist(state.seed, state.wave);
@@ -345,6 +541,21 @@ function startWavePhase(state: GameState, map: MapDef, rng: Rng, events: SimEven
 
   state.enemiesRemainingToSpawn = total;
   state.spawnTimer = 0.25;
+  state.lullTimer = 0;
+  state.stirPending = false;
+  state.pulseAnchor = -1;
+  state.stragglerTimer = 0;
+  state.dawnTimer = 0;
+  state.yardNoise = undefined;
+  if (map.training) {
+    // The Training Yard keeps its fast continuous six-zombie drill.
+    state.pulsesLeft = 0;
+    state.pulseSpawnLeft = 0;
+    state.pulseRunnersLeft = 0;
+  } else {
+    state.pulsesLeft = computeNightPulsePlan(state.wave, total, state.playerOrder.length).pulses;
+    beginSpawnPulse(state);
+  }
   if (state.generator) state.generator.intact = state.generator.online;
   for (const pid of state.playerOrder) {
     const p = state.players[pid];
@@ -368,6 +579,19 @@ function transitionToNextPrep(
   events: SimEvent[]
 ): void {
   const clearedWave = state.wave;
+  state.dawnTimer = 0;
+  state.lullTimer = 0;
+  state.pulsesLeft = 0;
+  state.pulseSpawnLeft = 0;
+  state.pulseRunnersLeft = 0;
+  state.pulseAnchor = -1;
+  state.stirPending = false;
+  state.stragglerTimer = 0;
+  state.yardNoise = undefined;
+  for (const pid of state.playerOrder) {
+    const p = state.players[pid];
+    if (p) clearAmbushTell(p);
+  }
   events.push({ type: 'wave_clear', wave: clearedWave });
 
   // Defense reward: the Generator stayed online for the whole wave.
@@ -508,15 +732,19 @@ export function stepSimulation(
     p.aimAngle = aimAngle;
 
     // OUTSIDE IN THE DARK: during a siege the exterior saps dash recovery and builds exposure.
-    const exposed = state.phase === 'wave' && !resolvedMap.training && p.status === 'alive' &&
+    // It holds through quiet lulls and the first seconds of dawn, until the light clears.
+    const dawnCleared = state.dawnTimer > 0 && DAWN_DURATION_SEC - state.dawnTimer >= DAWN_EXPOSURE_LINGER_SEC;
+    const exposed = state.phase === 'wave' && !dawnCleared && !resolvedMap.training && p.status === 'alive' &&
       !isInsideCompound(p.x, p.y, resolvedMap);
     if (exposed) {
       p.exposure += DT;
     } else {
       p.exposure = 0;
       p.ambushTimer = 0;
+      clearAmbushTell(p);
     }
 
+    if (p.yardNoiseCooldown) p.yardNoiseCooldown = Math.max(0, p.yardNoiseCooldown - DT);
     if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - DT);
     if (p.dashCooldown > 0) {
       p.dashCooldown = Math.max(0, p.dashCooldown - DT * (exposed ? OUTDOOR_DASH_RECOVERY : 1));
@@ -536,7 +764,8 @@ export function stepSimulation(
     }
 
     if (p.status === 'downed') {
-      if (!p.reviverId) {
+      // Nothing is left to finish a downed operator once dawn is breaking.
+      if (!p.reviverId && state.dawnTimer <= 0) {
         p.bleedoutTimer = Math.max(0, p.bleedoutTimer - DT);
       }
       if (p.bleedoutTimer <= 0) {
@@ -622,7 +851,16 @@ export function stepSimulation(
       startReload(p, events);
     }
     if (fire && p.interactTargetKind === null) {
+      const before = events.length;
       fireWeapon(state, p, resolvedMap, rng, events);
+      if (exposed && state.dawnTimer <= 0 && firedShot(events, before, p.id)) {
+        // LOUD YARD: the shot carries into the treeline.
+        state.yardNoise = { x: p.x, y: p.y, ttl: YARD_NOISE_TTL_SEC };
+        if (!p.yardNoiseCooldown) {
+          p.ambushTimer = Math.max(0, p.ambushTimer - YARD_NOISE_AMBUSH_TRIM_SEC);
+          p.yardNoiseCooldown = YARD_NOISE_COOLDOWN_SEC;
+        }
+      }
     }
   }
 
@@ -652,34 +890,26 @@ export function stepSimulation(
     if ((!resolvedMap.training && state.phaseTimer <= 0) || (livingCount > 0 && readyInsideCount === livingCount)) {
       startWavePhase(state, resolvedMap, rng, events);
     }
+  } else if (state.phase === 'wave' && state.dawnTimer > 0) {
+    // DAWN BREAKING: the night settles before the Prep timer, bonus and checkpoint.
+    state.dawnTimer = Math.max(0, state.dawnTimer - DT);
+    if (state.dawnTimer <= 1e-6) {
+      state.dawnTimer = 0;
+      transitionToNextPrep(state, resolvedMap, events);
+    }
   } else if (state.phase === 'wave') {
     if (state.pendingBoss && spawnSpecificEnemy(state, state.pendingBoss, resolvedMap, rng)) {
       state.pendingBoss = undefined;
     }
-    if (state.enemiesRemainingToSpawn > 0) {
-      state.spawnTimer -= DT;
-      if (state.spawnTimer <= 0) {
-        spawnWaveEnemy(state, resolvedMap, rng);
-        state.spawnTimer = resolvedMap.training ? 1.5 : computeSpawnInterval(state.wave, state.playerOrder.length);
-      }
-    }
-
-    // Treeline ambushes hunt players who linger outside, but only while the wave still has
-    // regular pressure, so an exposed player can never stall the wave forever.
-    if (!resolvedMap.training &&
-        (state.enemiesRemainingToSpawn > 0 || state.enemies.some((e) => !e.ambush))) {
-      for (const pid of state.playerOrder) {
-        const p = state.players[pid];
-        if (!p || p.status !== 'alive' || p.exposure < EXPOSURE_AMBUSH_SEC) continue;
-        p.ambushTimer -= DT;
-        if (p.ambushTimer > 0) continue;
-        p.ambushTimer = AMBUSH_INTERVAL_SEC;
-        const stalker = spawnAmbusher(state, resolvedMap, rng, p);
-        if (stalker) events.push({ type: 'ambush', playerId: p.id, x: stalker.x, y: stalker.y });
-      }
+    updateWaveSpawning(state, resolvedMap, rng, events);
+    updateAmbushes(state, resolvedMap, rng, events);
+    if (state.yardNoise) {
+      state.yardNoise.ttl -= DT;
+      if (state.yardNoise.ttl <= 1e-6) state.yardNoise = undefined;
     }
 
     updateEnemies(state, resolvedMap, DT, events);
+    updateStragglers(state, resolvedMap);
     updateDeployableTriggers(state, resolvedMap, events);
 
     let aliveCount = 0;
@@ -695,7 +925,8 @@ export function stepSimulation(
       state.phase = 'gameover';
       events.push({ type: 'game_over', wave: state.wave });
     } else if (!state.pendingBoss && state.enemiesRemainingToSpawn <= 0 && state.enemies.length === 0) {
-      transitionToNextPrep(state, resolvedMap, events);
+      if (resolvedMap.training || state.skipDawn) transitionToNextPrep(state, resolvedMap, events);
+      else startDawn(state, events);
     }
   }
 
@@ -704,6 +935,7 @@ export function stepSimulation(
 }
 
 export function createSnapshot(state: GameState): Snapshot {
+  const nightStatus = computeNightStatus(state);
   return {
     ...(state.tutorialStep === undefined ? {} : { tutorialStep: state.tutorialStep }),
     tick: state.tick,
@@ -715,6 +947,8 @@ export function createSnapshot(state: GameState): Snapshot {
     wave: state.wave,
     phaseTimer: Math.round(state.phaseTimer * 10) / 10,
     enemiesRemaining: state.enemies.length + state.enemiesRemainingToSpawn + (state.pendingBoss ? 1 : 0),
+    dawnTimer: Math.round(state.dawnTimer * 100) / 100,
+    ...(nightStatus ? { nightStatus } : {}),
     runStats: { ...state.runStats },
     totalKills: state.totalKills,
     barricadesBuilt: state.barricadesBuilt,
