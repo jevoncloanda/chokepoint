@@ -53,6 +53,7 @@ export class HudView {
   readonly el: HTMLElement;
   private topBar: HTMLElement;
   private minimapAnchor: { top: number; right: number } | null = null;
+  private indicatorInsets: { left: number; right: number; top: number; bottom: number } | null = null;
   private cameraBand: { headerBottom: number; dockTop: number } | null = null;
   private readonly loadoutSlots: Array<{ chip: HTMLElement; name: HTMLElement; detail: HTMLElement | null }>;
   private readonly loadoutStatus: HTMLElement;
@@ -211,6 +212,7 @@ export class HudView {
     const invalidateLayout = () => {
       this.minimapAnchor = null;
       this.cameraBand = null;
+      this.indicatorInsets = null;
       this.promptLayout = null;
     };
     this.layoutObserver = new ResizeObserver(invalidateLayout);
@@ -302,7 +304,24 @@ export class HudView {
     return this.cameraBand;
   }
 
+  getIndicatorInsets() {
+    if (!this.indicatorInsets) {
+      const layer = this.el.getBoundingClientRect();
+      const bar = this.topBar.getBoundingClientRect();
+      const dock = this.loadoutEl.getBoundingClientRect();
+      const pads = this.promptPads?.getBoundingClientRect();
+      this.indicatorInsets = {
+        left: bar.left - layer.left,
+        right: layer.right - bar.right,
+        top: bar.bottom - layer.top,
+        bottom: layer.bottom - (pads?.height ? Math.min(dock.top, pads.top) : dock.top),
+      };
+    }
+    return this.indicatorInsets;
+  }
+
   show(telemetry: NetTelemetry): void {
+    this.indicatorInsets = null;
     this.el.hidden = false;
     this.runRecorded = false;
     this.canPlayAgain = telemetry.mode !== 'peer';
@@ -609,11 +628,11 @@ export class HudView {
           const outcome = recordCompletedRun({
             mapId: snap.mapId,
             mode: snap.mode,
-            waveReached: snap.wave,
+            waveReached: snap.runStats.waveReached,
             targetWaves: snap.targetWaves,
             victory: snap.phase === 'victory',
-            kills: snap.totalKills,
-            revives: snap.revives,
+            kills: snap.runStats.kills,
+            revives: snap.runStats.revives,
           });
           this.postRunMenu.show(snap, outcome.isNewBest, this.canPlayAgain);
         }
@@ -677,6 +696,7 @@ function snapshotToPseudoState(snap: Snapshot): GameState {
     workbenchCraftIdx: snap.workbenchCraftIdx,
     containers: snap.containers,
     drops: snap.drops,
+    runStats: snap.runStats,
     totalKills: snap.totalKills,
     barricadesBuilt: snap.barricadesBuilt,
     revives: snap.revives,

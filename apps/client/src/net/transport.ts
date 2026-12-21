@@ -1,5 +1,7 @@
 import { parseMapId, type GameMode, type MapId, type PlayerInput, type SimEvent, type Snapshot } from '@chokepoint/engine';
 
+import type { PingRequest, TacticalPing } from '../tactical-ping';
+
 export const COOP_APP_ID = 'chokepoint-coop-v07';
 
 export interface LobbyMember {
@@ -42,6 +44,8 @@ export interface NetTransport {
   startMatch?(): void;
   setRoomConfig?(mapId: MapId, gameMode: GameMode, botCount?: number): void;
   sendInput(input: PlayerInput): void;
+  sendTacticalPing?(request: PingRequest): void;
+  onTacticalPing?(cb: (ping: TacticalPing) => void): () => void;
   onSnapshot(cb: (snapshot: Snapshot) => void): () => void;
   onEvent(cb: (events: SimEvent[]) => void): () => void;
   onLobbyUpdate(cb: (update: LobbyUpdate) => void): () => void;

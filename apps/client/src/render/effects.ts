@@ -1,4 +1,70 @@
-import type { ProjectileState, WindowState } from '@chokepoint/engine';
+import type { MapDef, ProjectileState, WindowState } from '@chokepoint/engine';
+
+const AMBIENT_TILE = 256;
+
+/** Slow, phase-shifted ballast flutter, independent of the existing hit/outage flicker. */
+export function ambientLampFlicker(x: number, y: number, nowMs: number): number {
+  const seed = x * 0.017 + y * 0.031;
+  return 0.975 + 0.016 * Math.sin(nowMs * 0.0037 + seed)
+    + 0.009 * Math.sin(nowMs * 0.011 + seed * 1.7);
+}
+
+/** Tiny motes stay in the core of the lamp pool and inherit its power and tint. */
+export function drawLampDust(
+  ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, zoom: number,
+  cold: boolean, power: number, nowMs: number, seed: number,
+): void {
+  ctx.fillStyle = cold ? '#d4ebe6' : '#ffe0a5';
+  for (let i = 0; i < 8; i++) {
+    const age = (nowMs * (0.00010 + i * 0.000006) + i * 0.618) % 1;
+    const px = x + radius * (Math.sin(seed + i * 2.4) * 0.66 + 0.15 * Math.sin(age * 6.28 + i));
+    const py = y + radius * (0.66 - age * 1.32);
+    const size = (0.9 + (i % 3) * 0.45) * zoom;
+    ctx.globalAlpha = 0.3 * power * (4 * age * (1 - age));
+    ctx.fillRect(px, py, size, size);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** World-anchored exterior drift; only visible tiles are visited, with no emitter objects. */
+export function drawExteriorNightParticles(
+  ctx: CanvasRenderingContext2D, map: MapDef, left: number, top: number,
+  right: number, bottom: number, nowMs: number,
+): void {
+  const minCol = Math.max(0, Math.floor(left / AMBIENT_TILE));
+  const minRow = Math.max(0, Math.floor(top / AMBIENT_TILE));
+  const maxCol = Math.floor(Math.min(right, map.width) / AMBIENT_TILE);
+  const maxRow = Math.floor(Math.min(bottom, map.height) / AMBIENT_TILE);
+  ctx.fillStyle = '#b8cbd2';
+  for (let row = minRow; row <= maxRow; row++) {
+    for (let col = minCol; col <= maxCol; col++) {
+      for (let i = 0; i < 5; i++) {
+        const seed = (Math.imul(col + 1, 73856093) ^ Math.imul(row + 1, 19349663)
+          ^ Math.imul(i + 1, 83492791)) >>> 0;
+        const age = (nowMs * (0.000055 + i * 0.000009) + (seed & 255) / 256) % 1;
+        // Drift within each tile; fade to zero before the motion wraps.
+        const x = col * AMBIENT_TILE + 12 + ((seed >>> 8) & 255) * 0.72 + age * 54;
+        const y = row * AMBIENT_TILE + 9 + ((seed >>> 16) & 255) * 0.89 + Math.sin(age * 6.28 + i) * 7;
+        const size = 1.25 + (i % 3) * 0.5;
+        if (x + size < left || x > right || y + size < top || y > bottom
+          || x + size > map.width || y + size > map.height) continue;
+        let indoors = false;
+        for (let z = 0; z < map.zones.length; z++) {
+          const zone = map.zones[z];
+          if ((zone.kind === 'compound_floor' || zone.kind === 'outbuilding_floor')
+            && x + size > zone.x && x < zone.x + zone.w && y + size > zone.y && y < zone.y + zone.h) {
+            indoors = true;
+            break;
+          }
+        }
+        if (indoors) continue;
+        ctx.globalAlpha = 0.22 * (4 * age * (1 - age));
+        ctx.fillRect(x, y, size, size);
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+}
 
 /**
  * Pure Canvas2D tactical FX & architectural window drawing helpers.

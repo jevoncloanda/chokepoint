@@ -31,6 +31,8 @@ export class PostRunMenuView {
   private killsValEl: HTMLElement;
   private barricadesValEl: HTMLElement;
   private revivesValEl: HTMLElement;
+  private trapsValEl: HTMLElement;
+  private generatorValEl: HTMLElement;
   private playAgainBtn: HTMLButtonElement;
   private deployBtn: HTMLButtonElement;
   private lobbyBtn: HTMLButtonElement;
@@ -44,6 +46,7 @@ export class PostRunMenuView {
 
     this.el.innerHTML = `
       <div class="gameover-card postrun-card" data-testid="postrun-card">
+        <p class="postrun-kicker">RUN BREAKDOWN</p>
         <div class="postrun-head">
           <h2 data-testid="end-title">SQUAD ELIMINATED</h2>
           <span class="new-best-badge" data-testid="new-best-badge" hidden>NEW BEST WAVE</span>
@@ -59,18 +62,26 @@ export class PostRunMenuView {
             <span class="stat-v" data-testid="stat-kills">0</span>
           </div>
           <div class="postrun-stat">
-            <span class="stat-k">BARRICADES</span>
+            <span class="stat-k">BARRICADES BUILT</span>
             <span class="stat-v" data-testid="stat-barricades">0</span>
           </div>
           <div class="postrun-stat">
             <span class="stat-k">REVIVES</span>
             <span class="stat-v" data-testid="stat-revives">0</span>
           </div>
+          <div class="postrun-stat">
+            <span class="stat-k">TRAPS TRIGGERED</span>
+            <span class="stat-v" data-testid="stat-traps">0</span>
+          </div>
+          <div class="postrun-stat">
+            <span class="stat-k">GENERATOR WAVES HELD</span>
+            <span class="stat-v" data-testid="stat-generator-held">0</span>
+          </div>
         </div>
         <div class="postrun-actions">
           <button type="button" class="btn btn-amber" data-testid="btn-play-again">PLAY AGAIN</button>
           <button type="button" class="btn btn-amber" data-testid="btn-deploy-safehouse" hidden>DEPLOY TO SAFEHOUSE</button>
-          <button type="button" class="btn btn-steel" data-testid="btn-gameover-lobby">RETURN TO LOBBY</button>
+          <button type="button" class="btn btn-steel" data-testid="btn-gameover-lobby">BACK TO LOBBY</button>
         </div>
       </div>
     `;
@@ -84,6 +95,8 @@ export class PostRunMenuView {
     this.killsValEl = this.el.querySelector('[data-testid="stat-kills"]') as HTMLElement;
     this.barricadesValEl = this.el.querySelector('[data-testid="stat-barricades"]') as HTMLElement;
     this.revivesValEl = this.el.querySelector('[data-testid="stat-revives"]') as HTMLElement;
+    this.trapsValEl = this.el.querySelector<HTMLElement>('[data-testid="stat-traps"]')!;
+    this.generatorValEl = this.el.querySelector<HTMLElement>('[data-testid="stat-generator-held"]')!;
     this.playAgainBtn = this.el.querySelector('[data-testid="btn-play-again"]') as HTMLButtonElement;
     this.deployBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-deploy-safehouse"]')!;
     this.lobbyBtn = this.el.querySelector<HTMLButtonElement>('[data-testid="btn-gameover-lobby"]')!;
@@ -109,13 +122,15 @@ export class PostRunMenuView {
 
     this.waveValEl.textContent = isVictory
       ? `CLEARED ${snap.targetWaves}W`
-      : `W${snap.wave}/${snap.targetWaves}`;
-    this.killsValEl.textContent = String(snap.totalKills);
-    this.barricadesValEl.textContent = String(snap.barricadesBuilt);
-    this.revivesValEl.textContent = String(snap.revives);
+      : `W${snap.runStats.waveReached}/${snap.targetWaves}`;
+    this.killsValEl.textContent = String(snap.runStats.kills);
+    this.barricadesValEl.textContent = String(snap.runStats.doorsReinforced);
+    this.revivesValEl.textContent = String(snap.runStats.revives);
+    this.trapsValEl.textContent = String(snap.runStats.trapsTriggered);
+    this.generatorValEl.textContent = String(snap.runStats.generatorSavedCount);
     this.playAgainBtn.hidden = !canPlayAgain;
     this.playAgainBtn.textContent = 'PLAY AGAIN';
-    this.lobbyBtn.textContent = 'RETURN TO LOBBY';
+    this.lobbyBtn.textContent = 'BACK TO LOBBY';
     this.statsGrid.hidden = false;
     this.deployBtn.hidden = true;
   }

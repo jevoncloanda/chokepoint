@@ -1,3 +1,5 @@
+import { PING_DURATION_MS, type TacticalPing } from '../tactical-ping';
+import { edgeIndicator, type IndicatorInsets } from './edge-indicator';
 import {
   CONTAINER_PROMPTS,
   DEFAULT_MAP,
@@ -18,7 +20,7 @@ import {
 import { ActorPainter, SQUAD_COLORS } from './actors';
 import { DecalPool } from './decals';
 import { FloorPickupPainter } from './floor-pickups';
-import { drawOrganicAcidGlobule, drawWindowUnit } from './effects';
+import { ambientLampFlicker, drawExteriorNightParticles, drawLampDust, drawOrganicAcidGlobule, drawWindowUnit } from './effects';
 import { drawConcertinaWire, drawDeployable, drawHingedDoor } from './fortification-art';
 import type { SnapshotInterpolator } from './interp';
 import { CHUNK_BLEED, CHUNK_SIZE, MapChunkCache } from './map-chunks';
@@ -139,6 +141,10 @@ export class CutawayRenderer {
   private exteriorMist = 0;
   private lampFlickerTimer = 0;
   private generatorWarningUntil = 0;
+  private generatorDamageUntil = 0;
+  private readonly breaches: Array<{ x: number; y: number; until: number }> = [];
+  private readonly tacticalPings: Array<TacticalPing & { since: number }> = [];
+  private indicatorInsets: IndicatorInsets = { left: 10, right: 10, top: 50, bottom: 54 };
   private cursorScreenX = 0;
   private cursorScreenY = 0;
   private cursorActive = false;
@@ -187,6 +193,7 @@ export class CutawayRenderer {
     this.chunks.setMap(nextMap);
     this.doorAngles.clear();
     this.impactShudder.clear();
+    this.clearTacticalMarkers();
     this.generatorWarningUntil = 0;
   }
 
@@ -277,13 +284,62 @@ export class CutawayRenderer {
     this.localPlayerId = id;
   }
 
+  setIndicatorInsets(insets: IndicatorInsets): void {
+    this.indicatorInsets = insets;
+  }
+
+  pushTacticalPing(ping: TacticalPing, since: number): void {
+    if (this.tacticalPings.length >= 24) this.tacticalPings.shift();
+    this.tacticalPings.push({ ...ping, since });
+  }
+
+  clearTacticalMarkers(): void {
+    this.generatorDamageUntil = 0;
+    this.breaches.length = 0;
+    this.tacticalPings.length = 0;
+  }
+
+  private drawTacticalPings(ctx: CanvasRenderingContext2D, nowMs: number): void {
+    while (this.tacticalPings[0] && nowMs - this.tacticalPings[0].since >= PING_DURATION_MS) this.tacticalPings.shift();
+    for (const ping of this.tacticalPings) {
+      const elapsed = Math.max(0, nowMs - ping.since);
+      const pos = this.projectInteractTarget(ping.x, ping.y);
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.globalAlpha = Math.min(1, (PING_DURATION_MS - elapsed) / 350);
+      ctx.strokeStyle = '#101210';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 15 + 8 * (1 + Math.sin(elapsed * 0.008)) / 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#9eece1';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'center';
+      const width = ctx.measureText(ping.kind).width + 14;
+      ctx.fillStyle = '#101210';
+      ctx.fillRect(-width / 2, -42, width, 16);
+      ctx.fillStyle = '#9eece1';
+      ctx.fillText(ping.kind, 0, -30);
+      ctx.restore();
+    }
+  }
+
   pushEvents(events: readonly SimEvent[]): void {
     this.eventBatch += 1;
     for (const ev of events) {
+      if (ev.type === 'zombie_breach') {
+        if (this.breaches.length >= 16) this.breaches.shift();
+        this.breaches.push({ x: ev.x, y: ev.y, until: performance.now() + 3000 });
+      } else if (ev.type === 'generator_damaged') {
+        this.generatorDamageUntil = performance.now() + 1100;
+      }
       if (ev.type === 'generator_warning') {
         this.generatorWarningUntil = performance.now() + GENERATOR_WARNING_SEC * 1000;
       } else if (ev.type === 'generator_repaired') {
         this.generatorWarningUntil = 0;
+        this.generatorDamageUntil = 0;
       } else if (ev.type === 'shot') {
         const dur = ev.weaponId === 'm24' ? 0.17 : ev.weaponId === 'm870' ? 0.11 : 0.095;
         // Anchor the tracer & flash to the drawn barrel tip (visual only; hits stay engine-side).
@@ -788,6 +844,14 @@ export class CutawayRenderer {
         dtSec
       );
 
+      if (snap.phase === 'wave') {
+        ctx.save();
+        ctx.translate(screenX, screenY);
+        ctx.scale(this.zoom, this.zoom);
+        drawExteriorNightParticles(ctx, this.map, left, top, right, bottom, nowMs);
+        ctx.restore();
+      }
+
       if (snap.phase === 'wave' && snap.nightTwist && snap.nightTwist !== 'power_outage') {
         const local = snap.players.find((p) => p.id === localPlayerId);
         const pos = local && interpolator.getInterpolatedPlayerPos(local, localPlayerId, alpha);
@@ -814,6 +878,7 @@ export class CutawayRenderer {
 
       // 4. Screen-space reticle, backed directional chevrons & minimap
       this.drawAimReticle(ctx, snap, interpolator, localPlayerId, localAimAngle);
+      this.drawTacticalPings(ctx, nowMs);
       this.drawEdgeChevrons(ctx, viewportW, viewportH, snap, interpolator, localPlayerId, alpha, nowMs);
       this.drawMinimap(ctx, viewportW, viewportH, snap, localPlayerId);
     }
@@ -1895,7 +1960,7 @@ export class CutawayRenderer {
     for (let i = 0; lampPower > 0 && i < lamps.length; i++) {
       const lamp = lamps[i];
       const f = i === 1 ? flickerWave : 0.92 + 0.08 * flickerWave;
-      cutoutCircle(lamp.x, lamp.y, lamp.r * f, 0.82 * f * lampPower);
+      cutoutCircle(lamp.x, lamp.y, lamp.r * f, 0.82 * f * lampPower * ambientLampFlicker(lamp.x, lamp.y, nowMs));
     }
 
     // Deployed Tactical Worklamps: steady directional floodlights that stay ON even during POWER OUTAGE!
@@ -1982,6 +2047,11 @@ export class CutawayRenderer {
         ctx.beginPath();
         ctx.arc(x, y, sr, 0, Math.PI * 2);
         ctx.fill();
+        if (x + sr >= 0 && x - sr <= viewportW && y + sr >= 0 && y - sr <= viewportH) {
+          drawLampDust(ctx, x, y, sr * 0.44, this.zoom, lamp.tint === 'cold',
+            flickerWave * lampPower * ambientLampFlicker(lamp.x, lamp.y, nowMs),
+            nowMs, lamp.x * 0.007 + lamp.y * 0.013);
+        }
       }
     }
 
@@ -2034,13 +2104,7 @@ export class CutawayRenderer {
     nowMs: number
   ): void {
     const isDesktop = viewportW >= 960 && viewportH >= 600;
-    const padX = isDesktop ? 25 : 22;
-    const padTop = isDesktop ? 66 : viewportH < 480 ? 47 : 56;
-    const padBottom = isDesktop ? 82 : viewportH < 480 ? 58 : 66;
-    const cx = viewportW * 0.5;
-    const cy = viewportH * 0.5;
-    const rx = Math.max(40, viewportW * 0.5 - padX);
-    const ry = Math.max(40, viewportH * 0.5 - Math.max(padTop, padBottom));
+    const minimap = this.getMinimapBounds(viewportW, viewportH);
 
     const drawChevron = (
       wx: number,
@@ -2051,23 +2115,9 @@ export class CutawayRenderer {
       label?: string
     ) => {
       const sp = this.worldToScreen(wx, wy, viewportW, viewportH);
-      if (
-        sp.x >= padX &&
-        sp.x <= viewportW - padX &&
-        sp.y >= padTop &&
-        sp.y <= viewportH - padBottom
-      ) {
-        return;
-      }
-
-      const dx = sp.x - cx;
-      const dy = sp.y - cy;
-      const angle = Math.atan2(dy, dx);
-      const tx = Math.abs(dx) > 1e-4 ? rx / Math.abs(dx) : Infinity;
-      const ty = Math.abs(dy) > 1e-4 ? ry / Math.abs(dy) : Infinity;
-      const t = Math.min(tx, ty);
-      const ex = Math.max(padX, Math.min(viewportW - padX, cx + dx * t));
-      const ey = Math.max(padTop, Math.min(viewportH - padBottom, cy + dy * t));
+      const point = edgeIndicator(sp.x, sp.y, viewportW, viewportH, this.indicatorInsets, minimap);
+      if (!point) return;
+      const { x: ex, y: ey, angle } = point;
 
       // Crisp dark backing disc so chevrons never blend into dark world edges
       ctx.save();
@@ -2099,9 +2149,13 @@ export class CutawayRenderer {
         ctx.font = 'bold 10px monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = '#101210';
-        ctx.fillRect(ex - 14, ey + 12, 28, 14);
+        const width = ctx.measureText(label).width + 8;
+        // Keep wide labels inside the indicator band rather than over adjacent HUD elements.
+        const lx = ex - Math.cos(angle) * (width / 2 + 16);
+        const ly = ey - Math.sin(angle) * 24;
+        ctx.fillRect(lx - width / 2, ly - 7, width, 14);
         ctx.fillStyle = accent;
-        ctx.fillText(label, ex, ey + 22);
+        ctx.fillText(label, lx, ly + 4);
         ctx.restore();
       }
       if (isDownedCross) {
@@ -2119,17 +2173,19 @@ export class CutawayRenderer {
     };
 
     const gen = snap.generator;
-    if (gen && snap.phase === 'wave' && nowMs < this.generatorWarningUntil) {
-      const color = gen.hp / gen.maxHp < 0.40 ? '#ff7060' : '#ffd070';
-      const fill = Math.sin(nowMs * 0.016) > 0 ? color : '#6c392c';
-      drawChevron(gen.x + gen.w / 2, gen.y + gen.h / 2, fill, color, false, 'GEN');
+    const crimson = Math.sin(nowMs * 0.012) > 0 ? '#ff6b6b' : '#be3145';
+    if (gen && snap.phase === 'wave' && nowMs < this.generatorDamageUntil) {
+      drawChevron(gen.x + gen.w / 2, gen.y + gen.h / 2, crimson, '#ff9f98', false, 'GEN');
+    }
+    while (this.breaches[0] && this.breaches[0].until <= nowMs) this.breaches.shift();
+    if (snap.phase === 'wave') {
+      for (const breach of this.breaches) drawChevron(breach.x, breach.y, '#ffc65b', '#613900', false);
     }
 
-    const pulse = Math.sin(nowMs * 0.012) > 0;
     for (const p of snap.players) {
       if (p.status !== 'downed' || p.id === localPlayerId) continue;
       const pos = interpolator.getInterpolatedPlayerPos(p, localPlayerId, alpha);
-      drawChevron(pos.x, pos.y, pulse ? '#ef4444' : '#ffffff', '#7f1d1d', true);
+      drawChevron(pos.x, pos.y, crimson, '#ff9f98', true);
     }
 
     for (const e of snap.enemies) {

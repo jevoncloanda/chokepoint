@@ -1,6 +1,7 @@
 import { closedDoorHitT, distSq, raycastWalls, rayCircleT, rayRectT } from './map.js';
 import { Rng } from './rng.js';
 import {
+  EnemyState,
   GameState,
   MapDef,
   PLAYER_MAX_HP,
@@ -226,7 +227,7 @@ export function triggerExplosion(
     if (d2 <= hitR * hitR) {
       const falloff = 1 - 0.45 * (Math.sqrt(d2) / Math.max(1, hitR));
       const dmg = Math.round(damage * Math.max(0.45, falloff));
-      enemy.hp -= dmg;
+      applyDamageToEnemy(state, enemy, dmg);
       events.push({ type: 'enemy_hit', enemyId: enemy.id, x: enemy.x, y: enemy.y, damage: dmg });
       if (enemy.hp <= 0) {
         killEnemyAtIndex(state, liveIndex, ownerId, events);
@@ -255,10 +256,17 @@ export function triggerExplosion(
       if (d2 > 1 && d2 <= r2) {
         trap.built = false;
         trap.hp = 0;
+        state.runStats.trapsTriggered += 1;
         triggerExplosion(state, trap.x, trap.y, 175, 165, ownerId, events, false);
       }
     }
   }
+}
+
+/** Apply enemy damage without changing combat behavior; exclude overkill from stats. */
+export function applyDamageToEnemy(state: GameState, enemy: EnemyState, damage: number): void {
+  state.runStats.damageDealt += Math.min(Math.max(0, enemy.hp), damage);
+  enemy.hp -= damage;
 }
 
 export function killEnemyAtIndex(
@@ -271,6 +279,7 @@ export function killEnemyAtIndex(
   if (!enemy) return;
   state.enemies.splice(index, 1);
   state.totalKills += 1;
+  state.runStats.kills += 1;
 
   const rewardMap: Record<typeof enemy.kind, number> = {
     swarmer: 5,
@@ -443,7 +452,7 @@ export function fireWeapon(
       }
 
       anyEnemyHit = true;
-      enemy.hp -= dmg;
+      applyDamageToEnemy(state, enemy, dmg);
       if (blockedByShield) {
         lastSurface = 'metal';
         events.push({ type: 'shield_block', enemyId: enemy.id, x: hitX, y: hitY });
@@ -491,6 +500,7 @@ export function fireWeapon(
         if (barrel.hp <= 0) {
           barrel.built = false;
           barrel.hp = 0;
+          state.runStats.trapsTriggered += 1;
           triggerExplosion(state, barrel.x, barrel.y, 180, 175, player.id, events, false);
         }
         continue;

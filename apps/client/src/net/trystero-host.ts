@@ -19,6 +19,7 @@ import {
   type SimEvent,
   type Snapshot,
 } from '@chokepoint/engine';
+import { PingGate, type PingRequest, type TacticalPing } from '../tactical-ping';
 import { joinRoom, selfId, type Room } from 'trystero/nostr';
 import {
   COOP_APP_ID,
@@ -59,6 +60,10 @@ export class TrysteroHostTransport implements NetTransport {
   private sendSnapAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
   private sendEventsAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
   private sendLobbyAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
+
+  private pingGate = new PingGate();
+  private sendPingEvent: ((payload: string, target?: string[]) => Promise<void[]>) | null = null;
+  private pingListeners = new Set<(ping: TacticalPing) => void>();
 
   private snapListeners = new Set<(s: Snapshot) => void>();
   private eventListeners = new Set<(e: SimEvent[]) => void>();
@@ -108,6 +113,13 @@ export class TrysteroHostTransport implements NetTransport {
     const [sendLobby] = room.makeAction<string>('lobby');
     const [, onHello] = room.makeAction<string>('hello');
     const [, onInput] = room.makeAction<string>('inp');
+    const [, onPingRequest] = room.makeAction<string>('pingreq');
+    const [sendPingEvent] = room.makeAction<string>('pingevent');
+    this.sendPingEvent = sendPingEvent;
+    onPingRequest((raw, peerId) => {
+      if (typeof raw !== 'string' || raw.length > 128) return;
+      try { this.acceptPing(peerId, JSON.parse(raw)); } catch { /* malformed request */ }
+    });
 
     this.sendSnapAction = sendSnap;
     this.sendEventsAction = sendEv;
@@ -162,6 +174,7 @@ export class TrysteroHostTransport implements NetTransport {
 
     room.onPeerLeave((peerId) => {
       this.members.delete(peerId);
+      this.pingGate.forget(peerId);
       delete this.inputsByPlayer[peerId];
       if (this.state) {
         removePlayerFromState(this.state, peerId);
@@ -231,6 +244,28 @@ export class TrysteroHostTransport implements NetTransport {
     );
   }
 
+  sendTacticalPing(request: PingRequest): void {
+    this.acceptPing(this.localPlayerId, request);
+  }
+
+  onTacticalPing(cb: (ping: TacticalPing) => void): () => void {
+    this.pingListeners.add(cb);
+    return () => this.pingListeners.delete(cb);
+  }
+
+  private acceptPing(playerId: string, value: unknown): void {
+    const state = this.state;
+    if (!state || (state.phase !== 'prep' && state.phase !== 'wave') || !this.members.has(playerId)) return;
+    const player = state.players[playerId];
+    if (!player || player.status === 'dead') return;
+    const map = getMapById(state.mapId);
+    const ping = this.pingGate.accept(playerId, value, performance.now(), map.width, map.height);
+    if (!ping) return;
+    for (const cb of this.pingListeners) cb(ping);
+    const peers = Array.from(this.members.keys()).filter((id) => id !== this.localPlayerId);
+    if (peers.length) void this.sendPingEvent?.(JSON.stringify(ping), peers);
+  }
+
   onSnapshot(cb: (snapshot: Snapshot) => void): () => void {
     this.snapListeners.add(cb);
     return () => this.snapListeners.delete(cb);
@@ -259,6 +294,8 @@ export class TrysteroHostTransport implements NetTransport {
     this.fortTick = 0;
     this.started = false;
     this.inputsByPlayer = {};
+    this.pingGate.clear();
+    this.sendPingEvent = null;
     this.members.clear();
   }
 

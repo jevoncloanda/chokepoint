@@ -177,6 +177,12 @@ export class TacticalAudio {
     }
   }
 
+  playTacticalPing(): void {
+    if (!this.live) return;
+    this.playToneSweep(760, 980, 0.062, 'triangle', 0.11);
+    this.playToneSweep(1060, 860, 0.08, 'sine', 0.09, 0.066);
+  }
+
   playEvents(events: readonly SimEvent[], localPlayerId: string, listener?: { x: number; y: number }): void {
     if (!this.live) return;
 

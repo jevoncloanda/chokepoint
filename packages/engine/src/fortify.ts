@@ -1,4 +1,4 @@
-import { addUtilityCharges, createWeaponSlot, killEnemyAtIndex, utilityPocketFull, WEAPONS } from './combat.js';
+import { addUtilityCharges, applyDamageToEnemy, createWeaponSlot, killEnemyAtIndex, utilityPocketFull, WEAPONS } from './combat.js';
 import { DEPLOYABLES, isDeployable } from './deployables.js';
 import { CONTAINER_PROMPTS, openContainer, pickupInteractiveDrop } from './loot.js';
 import { circleIntersectsRect, clamp, dist, distSq, getGeneratorMaxHp } from './map.js';
@@ -86,6 +86,7 @@ export function applyWorkbenchBarricadeBonus(state: GameState): void {
 export function bashBarricade(
   state: GameState, door: DoorwayBarricadeState, enemy: EnemyState, damage: number, events: SimEvent[],
 ): void {
+  const wasIntact = door.hp > 0;
   const { tier, id, x, y, w, h } = door;
   const woodBreaker = tier === 1 && (enemy.kind === 'brute' || enemy.kind === 'breacher' || enemy.isBoss);
   door.hp = Math.max(0, door.hp - damage * (woodBreaker ? WOOD_BREAKER_MULTIPLIER : 1));
@@ -93,6 +94,7 @@ export function bashBarricade(
   events.push({ type: 'barricade_damaged', barricadeId: id, tier, x: x + w / 2, y: y + h / 2, hp: door.hp });
   if (door.hp === 0) {
     events.push({ type: 'barricade_broken', barricadeId: id, tier, x: x + w / 2, y: y + h / 2 });
+    if (wasIntact) events.push({ type: 'zombie_breach', x: x + w / 2, y: y + h / 2 });
     door.tier = 1;
     door.doorOpen = true;
     door.maxHp = getBarricadeMaxHp(state.workbenchTier);
@@ -105,7 +107,7 @@ export function bashBarricade(
     }
   }
   if (tier === 3) {
-    enemy.hp -= BULKHEAD_THORNS_DAMAGE;
+    applyDamageToEnemy(state, enemy, BULKHEAD_THORNS_DAMAGE);
     events.push({ type: 'enemy_hit', enemyId: enemy.id, x: enemy.x, y: enemy.y, damage: BULKHEAD_THORNS_DAMAGE });
     if (enemy.hp <= 0) killEnemyAtIndex(state, state.enemies.indexOf(enemy), '', events);
   }
@@ -125,6 +127,7 @@ export function bashWindow(
     win.tier = 0;
     win.maxHp = 0;
     events.push({ type: 'window_broken', windowId: win.id, tier, x: cx, y: cy });
+    events.push({ type: 'zombie_breach', x: cx, y: cy });
   }
 }
 
@@ -719,6 +722,7 @@ export function processPlayerInteract(
       if (b.hp > b.maxHp - 15) b.hp = b.maxHp;
       state.barricadesBuilt += 1;
     }
+    state.runStats.doorsReinforced += 1;
     events.push({
       type: 'barricade_built', barricadeId: b.id, tier: b.tier,
       x: b.x + b.w / 2, y: b.y + b.h / 2, hp: b.hp,
@@ -819,6 +823,7 @@ export function processPlayerInteract(
       player.interactTargetId = null;
       player.interactTargetKind = null;
       state.revives += 1;
+      state.runStats.revives += 1;
       events.push({
         type: 'player_revived',
         playerId: ally.id,
@@ -1056,7 +1061,7 @@ export function updateBarbedWire(
       const radSum = hitR + enemy.radius;
       if (distSq(trap.x, trap.y, enemy.x, enemy.y) <= radSum * radSum) {
         enemy.slowTimer = 0.45;
-        enemy.hp -= 10 * dt;
+        applyDamageToEnemy(state, enemy, 10 * dt);
         trap.hp -= 2.2 * dt;
         if (enemy.hp <= 0) {
           killEnemyAtIndex(state, i, '', events);

@@ -629,6 +629,7 @@ export function updateEnemies(
             b.leafHp = 0;
             b.doorOpen = true;
             events.push({ type: 'door_broken', doorId: b.id, x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 });
+            events.push({ type: 'zombie_breach', x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 });
           }
         }
         if (e.hp <= 0) continue;
@@ -654,6 +655,7 @@ export function updateEnemies(
               x: d.x + d.w * 0.5,
               y: d.y + d.h * 0.5,
             });
+            events.push({ type: 'zombie_breach', x: d.x + d.w * 0.5, y: d.y + d.h * 0.5 });
           }
         }
         for (const wl of state.worklamps) {
@@ -754,6 +756,7 @@ export function updateEnemies(
         if (win.glassIntact) {
           win.glassIntact = false;
           events.push({ type: 'window_shattered', windowId: win.id, x: wcx, y: wcy });
+          events.push({ type: 'zombie_breach', x: wcx, y: wcy });
         }
         e.crawlWindowId = win.id;
         e.crawlTimer = WINDOW_CRAWL_SEC;
@@ -843,6 +846,7 @@ export function updateEnemies(
         if (nextHp <= 0) {
           blockingClosedExterior.doorOpen = true;
           events.push({ type: 'door_broken', doorId: blockingClosedExterior.id, x: dx, y: dy });
+          events.push({ type: 'zombie_breach', x: dx, y: dy });
         }
       } else if (e.animState === 'move') {
         e.animState = 'bash';
@@ -897,6 +901,7 @@ export function updateEnemies(
             x: dx,
             y: dy,
           });
+          events.push({ type: 'zombie_breach', x: dx, y: dy });
         }
       } else if (e.animState === 'move') {
         e.animState = 'bash';

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addPlayerToState,
   bashGenerator,
+  triggerExplosion,
   killEnemyAtIndex,
   computeSpawnInterval,
   getGeneratorMaxHp,
@@ -232,6 +233,26 @@ function assertMapInvariants(map: MapDef, extraTargets: Array<{ x: number; y: nu
     expect(reachable, `${map.id} unreachable room at (${room.x}, ${room.y})`).toBe(true);
   }
 }
+
+describe('run stats', () => {
+  it('counts actual enemy HP removed, copies snapshots, and preserves checkpoint stats', () => {
+    const state = createGameState({ seed: 8, players: [{ id: 'p', name: 'A' }] });
+    const initial = createSnapshot(state);
+    expect(initial.runStats).toEqual({
+      kills: 0, revives: 0, doorsReinforced: 0, trapsTriggered: 0,
+      damageDealt: 0, waveReached: 1, generatorSavedCount: 0,
+    });
+    const enemy = spawnSpecificEnemy(state, 'swarmer', DEFAULT_MAP, createRng(1), DEFAULT_MAP.playerSpawns[0])!;
+    triggerExplosion(state, enemy.x, enemy.y, 100, 500, 'p', []);
+    expect(state.runStats).toMatchObject({ damageDealt: enemy.maxHp, kills: 1 });
+    expect(initial.runStats.kills).toBe(0);
+    const saved = serializeCheckpoint(state);
+    expect(restoreCheckpoint(saved).runStats).toEqual(state.runStats);
+    const legacy = JSON.parse(saved);
+    delete legacy.runStats;
+    expect(restoreCheckpoint(legacy).runStats).toEqual({ ...initial.runStats, kills: 1 });
+  });
+});
 
 describe('CHOKEPOINT pure co-op engine', () => {
   it('uses distinct L-, U-, and Cross-wing compound footprints and asymmetric outbuildings across all 3 maps', () => {
@@ -1093,6 +1114,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     const blast = stepSimulation(state, {});
     expect(blast).toContainEqual(expect.objectContaining({ type: 'explosion', x: mine.x, y: mine.y }));
     expect(mine.built).toBe(false);
+    expect(state.runStats.trapsTriggered).toBe(2);
     expect(victim.hp).toBeLessThan(victim.maxHp);
     expect(nearby.hp).toBeLessThan(nearby.maxHp);
     expect(Math.hypot(nearby.x - mine.x, nearby.y - mine.y)).toBeGreaterThan(80);
@@ -1162,6 +1184,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
       }
     }
     expect(revived).toBe(true);
+    expect(state.runStats.revives).toBe(1);
     expect(p1.status).toBe('alive');
     expect(p1.hp).toBe(Math.round(PLAYER_MAX_HP * 0.4));
   });
@@ -1519,6 +1542,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
       expect(ticksUntilBroken, mapId).toBeGreaterThan(10);
       expect(enemyEvents.some((e) => e.type === 'door_damaged' && e.doorId === door.id), mapId).toBe(true);
       expect(enemyEvents.some((e) => e.type === 'door_broken' && e.doorId === door.id), mapId).toBe(true);
+      expect(enemyEvents.filter((e) => e.type === 'zombie_breach'), mapId)
+        .toEqual([{ type: 'zombie_breach', x: cx, y: cy }]);
       expect(door.status, mapId).toBe('broken');
       expect(door.hp, mapId).toBe(0);
 
@@ -1615,6 +1640,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     stepSimulation(state, {});
     expect(doorN.hp).toBe(BARRICADE_MAX_HP);
     expect(state.barricadesBuilt).toBe(1);
+    expect(state.runStats.doorsReinforced).toBe(1);
 
     // Upgrade Workbench Tier 2 -> Tier 3 (110 Salvage)
     p1.x = bench.x;
@@ -1788,6 +1814,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(outsideTarget.hp).toBe(hpBefore - WEAPONS.glock17.damage);
     expect(win.glassIntact).toBe(false);
     expect(shotEvs).toContainEqual(expect.objectContaining({ type: 'window_shattered', windowId: win.id }));
+    expect(shotEvs.some((e) => e.type === 'zombie_breach')).toBe(false);
     state.enemies.length = 0;
 
     // 2. Standard zombie (swarmer) crawls over unboarded window in ~1.5s and is shootable mid-crawl
@@ -2194,6 +2221,7 @@ describe('Defend the house: utility pockets, Compound Generator and night exposu
       const bonus = intact ? GENERATOR_WAVE_BONUS : 0;
       expect([state.players.p1.salvage, state.players.p2.salvage]).toEqual(before.map((s) => s + 15 + bonus));
       expect(events.some((e) => e.type === 'generator_bonus')).toBe(intact);
+      expect(state.runStats).toMatchObject({ waveReached: 2, generatorSavedCount: intact ? 1 : 0 });
     }
   });
 

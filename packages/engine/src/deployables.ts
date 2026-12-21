@@ -1,4 +1,4 @@
-import { killEnemyAtIndex, triggerExplosion } from './combat.js';
+import { applyDamageToEnemy, killEnemyAtIndex, triggerExplosion } from './combat.js';
 import { circleIntersectsRect, distSq, isInsideCompound, raycastWalls, resolveEntityCollisions } from './map.js';
 import {
   BEAR_TRAP_DAMAGE, BEAR_TRAP_ROOT_SEC, type DeployableKind, type GameState, type MapDef, type Rect,
@@ -90,7 +90,8 @@ export function updateDeployableTriggers(state: GameState, map: MapDef, events: 
       if (trap.kind === 'bear_trap') {
         if (distSq(enemy.x, enemy.y, trap.x, trap.y) > (enemy.radius + trap.radius) ** 2) continue;
         trap.sprung = true;
-        enemy.hp -= BEAR_TRAP_DAMAGE;
+        state.runStats.trapsTriggered += 1;
+        applyDamageToEnemy(state, enemy, BEAR_TRAP_DAMAGE);
         enemy.rootTimer = BEAR_TRAP_ROOT_SEC;
         enemy.vx = 0;
         enemy.vy = 0;
@@ -103,6 +104,7 @@ export function updateDeployableTriggers(state: GameState, map: MapDef, events: 
         if (!trap.bounds || !circleIntersectsRect(enemy.x, enemy.y, enemy.radius, trap.bounds)) continue;
         trap.built = false;
         trap.hp = 0;
+        state.runStats.trapsTriggered += 1;
         triggerExplosion(state, trap.x, trap.y, MINE_BLAST_RADIUS, MINE_BLAST_DAMAGE, trap.ownerId ?? '', events);
         pushMineSurvivors(state, map, trap.x, trap.y);
       }
