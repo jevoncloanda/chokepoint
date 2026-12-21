@@ -9,7 +9,17 @@ import {
   INTERACT_PROGRESS_DELAY_SEC,
   AMBUSH_MAX_PER_PLAYER,
   AMBUSH_MAX_TOTAL,
+  AMBUSH_TELL_SEC,
+  computeNightPulsePlan,
+  computeWaveEnemyTotal,
+  DAWN_DURATION_SEC,
+  DAWN_EXPOSURE_LINGER_SEC,
   EXPOSURE_AMBUSH_SEC,
+  NIGHT_STIR_LEAD_SEC,
+  SHAMBLER_SPEED_MUL,
+  STRAGGLER_CATCHUP_SEC,
+  STRAGGLER_SPEED_MUL,
+  YARD_NOISE_AMBUSH_TRIM_SEC,
   GENERATOR_MAX_HP,
   GENERATOR_REPAIR_COST,
   GENERATOR_REPAIR_SEC,
@@ -122,6 +132,14 @@ function assertStateHealthy(state: GameState, checkDoors = false): void {
 
 function overlapsRect(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+/** Steps a cleared survival wave through its DAWN BREAKING fade, returning every event. */
+function stepThroughDawn(state: GameState, inputs: Record<string, PlayerInput>): SimEvent[] {
+  const events: SimEvent[] = [];
+  const limit = Math.ceil(DAWN_DURATION_SEC / DT) + 4;
+  for (let t = 0; t < limit && state.phase === 'wave'; t++) events.push(...stepSimulation(state, inputs));
+  return events;
 }
 
 function assertMapInvariants(map: MapDef, extraTargets: Array<{ x: number; y: number }> = []): void {
@@ -750,19 +768,21 @@ describe('CHOKEPOINT pure co-op engine', () => {
     expect(evW10.some((e) => e.type === 'wave_start' && e.bossKind === 'juggernaut')).toBe(true);
     expect(std.enemies.some((e) => e.kind === 'juggernaut' && e.isBoss)).toBe(true);
 
-    // Clear remaining wave 10 enemies -> Standard Victory
+    // Clear remaining wave 10 enemies -> DAWN BREAKING -> Standard Victory
     std.enemies = [];
     std.enemiesRemainingToSpawn = 0;
-    const evVicStd = stepSimulation(std, { p1: createNeutralInput(2) });
+    const evVicStd = stepThroughDawn(std, { p1: createNeutralInput(2) });
     expect(std.phase).toBe('victory');
+    expect(evVicStd.some((e) => e.type === 'dawn_breaking' && e.wave === 10)).toBe(true);
     expect(evVicStd.some((e) => e.type === 'victory' && e.mode === 'standard')).toBe(true);
 
-    // Marathon Wave 15 -> Breacher -> Victory
+    // Marathon Wave 15 -> Breacher -> Victory (explicit fast-forward flag skips the dawn fade)
     const mar = createGameState({
       seed: 1515,
       mapId: 'precinct',
       mode: 'marathon',
       players: [{ id: 'p1', name: 'Lead' }],
+      skipDawn: true,
     });
     expect(mar.targetWaves).toBe(MARATHON_MAX_WAVE);
     mar.wave = 15;
@@ -1393,8 +1413,8 @@ describe('CHOKEPOINT pure co-op engine', () => {
   }
 
   for (const mapId of ['safehouse', 'precinct', 'clinic'] as MapId[]) {
-    it(`clears wave one deterministically with 1, 4, and 6 headless bots on ${mapId}`, () => {
-      for (const count of [1, 4, 6]) {
+    it(`clears wave one deterministically with 1, 2, 4, and 6 headless bots on ${mapId}`, () => {
+      for (const count of [1, 2, 4, 6]) {
         const players = Array.from({ length: count }, (_, i) => ({
           id: `p${i + 1}`,
           name: `Op${i + 1}`,
@@ -1547,9 +1567,9 @@ describe('CHOKEPOINT pure co-op engine', () => {
       expect(door.status, mapId).toBe('broken');
       expect(door.hp, mapId).toBe(0);
 
-      // Clear wave -> interior door resets cleanly to closed with full HP
+      // Clear wave -> dawn -> interior door resets cleanly to closed with full HP
       state.enemies = [];
-      stepSimulation(state, {});
+      stepThroughDawn(state, {});
       expect(state.phase, mapId).toBe('prep');
       expect(door.status, mapId).toBe('closed');
       expect(door.hp, mapId).toBe(door.maxHp);
@@ -2216,8 +2236,10 @@ describe('Defend the house: utility pockets, Compound Generator and night exposu
       state.pendingBoss = undefined;
       if (!intact) state.generator!.intact = false;
       const before = [state.players.p1.salvage, state.players.p2.salvage];
-      const events = stepSimulation(state, {});
+      const events = stepThroughDawn(state, {});
       expect(state.phase).toBe('prep');
+      expect(events.filter((e) => e.type === 'wave_clear')).toHaveLength(1);
+      expect(events.filter((e) => e.type === 'generator_bonus')).toHaveLength(intact ? 1 : 0);
       const bonus = intact ? GENERATOR_WAVE_BONUS : 0;
       expect([state.players.p1.salvage, state.players.p2.salvage]).toEqual(before.map((s) => s + 15 + bonus));
       expect(events.some((e) => e.type === 'generator_bonus')).toBe(intact);
@@ -2273,5 +2295,296 @@ describe('Defend the house: utility pockets, Compound Generator and night exposu
     Object.assign(training.players.p1, { x: 1000, y: 300 });
     for (let t = 0; t < 10; t++) stepSimulation(training, {});
     expect(training.players.p1.exposure).toBe(0);
+  });
+});
+
+describe('Slow-burn night pacing, mystery status, dawn fade and outdoor danger', () => {
+  const squad = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `p${i}`, name: `Op ${i}` }));
+  const readyAll = (ids: string[]) =>
+    Object.fromEntries(ids.map((id) => [id, { ...createNeutralInput(1), ready: true }]));
+  const yardSpot = (map: MapDef) => {
+    const b = map.compoundBounds;
+    const solids = [...map.walls, ...map.lowCover, ...map.windows];
+    for (let d = 360; d < 900; d += 40) {
+      for (const [x, y] of [[b.x - d, b.y + b.h / 2], [b.x + b.w + d, b.y + b.h / 2], [b.x + b.w / 2, b.y - d], [b.x + b.w / 2, b.y + b.h + d]]) {
+        if (x < 80 || y < 80 || x > map.width - 80 || y > map.height - 80) continue;
+        if (solids.some((r) => circleIntersectsRect(x, y, PLAYER_RADIUS + 6, r))) continue;
+        if (map.zones.some((z) => (z.kind === 'compound_floor' || z.kind === 'outbuilding_floor') &&
+            circleIntersectsRect(x, y, PLAYER_RADIUS + 6, z))) continue;
+        return { x, y };
+      }
+    }
+    throw new Error(`no yard spot on ${map.id}`);
+  };
+  const startWave = (count: number, wave: number, mapId: MapId = 'safehouse', seed = 4242) => {
+    const players = squad(count);
+    const state = createGameState({ seed: seed + wave * 7 + count, mapId, players });
+    state.wave = wave;
+    stepSimulation(state, readyAll(players.map((p) => p.id)));
+    expect(state.phase).toBe('wave');
+    return state;
+  };
+
+  /** Lets a whole wave spawn while the squad stays alive indoors, recording every regular spawn. */
+  const recordSpawns = (count: number, wave: number) => {
+    const state = startWave(count, wave);
+    const total = state.enemies.length + state.enemiesRemainingToSpawn;
+    const seen = new Set<string>();
+    const spawns: Array<{ tick: number; tempo?: string; kind: string; speed: number }> = [];
+    const stirs: number[] = [];
+    const record = () => {
+      for (const e of state.enemies) {
+        if (seen.has(e.id) || e.ambush) continue;
+        seen.add(e.id);
+        spawns.push({ tick: state.tick, tempo: e.tempo, kind: e.kind, speed: e.speed });
+      }
+    };
+    record();
+    for (let t = 0; t < 4000 && state.enemiesRemainingToSpawn > 0; t++) {
+      for (const id of state.playerOrder) Object.assign(state.players[id], { hp: PLAYER_MAX_HP, status: 'alive' });
+      const events = stepSimulation(state, {});
+      if (events.some((e) => e.type === 'night_stir')) stirs.push(state.tick);
+      record();
+    }
+    expect(state.enemiesRemainingToSpawn).toBe(0);
+    const gaps: Array<{ from: number; to: number }> = [];
+    for (let i = 1; i < spawns.length; i++) {
+      if ((spawns[i].tick - spawns[i - 1].tick) * DT > 3) gaps.push({ from: spawns[i - 1].tick, to: spawns[i].tick });
+    }
+    return { state, total, spawns, stirs, gaps };
+  };
+
+  it('mixes slow Shamblers with a few fast Runners across staggered Wave 1-2 pulses with eerie lulls', () => {
+    for (const { count, wave } of [{ count: 1, wave: 1 }, { count: 2, wave: 2 }, { count: 6, wave: 1 }]) {
+      const label = `${count}p W${wave}`;
+      const { total, spawns, stirs, gaps } = recordSpawns(count, wave);
+      const plan = computeNightPulsePlan(wave, total, count);
+      // Total per-wave count and the 1-6 player scaling table are untouched.
+      expect(total, label).toBe(computeWaveEnemyTotal(wave, count));
+      expect(spawns, label).toHaveLength(total);
+      expect(gaps.length + 1, label).toBe(plan.pulses);
+      for (const gap of gaps) {
+        const sec = (gap.to - gap.from) * DT;
+        expect(sec, label).toBeGreaterThanOrEqual(6);
+        expect(sec, label).toBeLessThanOrEqual(9.5);
+      }
+      // A distant stir lands ~1.75s before each new pulse arrives.
+      expect(stirs, label).toHaveLength(gaps.length);
+      stirs.forEach((tick, i) => {
+        const lead = (gaps[i].to - tick) * DT;
+        expect(lead, label).toBeGreaterThanOrEqual(NIGHT_STIR_LEAD_SEC - 0.1);
+        expect(lead, label).toBeLessThanOrEqual(NIGHT_STIR_LEAD_SEC + 0.45);
+      });
+
+      const runners = spawns.filter((s) => s.tempo === 'runner');
+      const shamblers = spawns.filter((s) => s.tempo === 'shambler');
+      expect(runners.length, label).toBe(plan.runnersPerPulse * plan.pulses);
+      expect(plan.runnersPerPulse, label).toBeGreaterThanOrEqual(2);
+      expect(plan.runnersPerPulse, label).toBeLessThanOrEqual(3);
+      expect(runners.every((s) => s.kind === 'swarmer'), label).toBe(true);
+      const share = shamblers.length / total;
+      expect(share, label).toBeGreaterThanOrEqual(0.68);
+      expect(share, label).toBeLessThanOrEqual(0.82);
+
+      const runnerSpeed = runners[0].speed;
+      for (const s of shamblers.filter((entry) => entry.kind === 'swarmer')) {
+        expect(s.speed / runnerSpeed, label).toBeGreaterThanOrEqual(0.55);
+        expect(s.speed / runnerSpeed, label).toBeLessThanOrEqual(0.65);
+      }
+      expect(SHAMBLER_SPEED_MUL).toBeCloseTo(0.6);
+    }
+  }, 30_000);
+
+  it('tightens lulls to 4-6s on Waves 3-4 and keeps near-continuous pressure on Waves 5+', () => {
+    const w3 = recordSpawns(1, 3);
+    expect(w3.gaps).toHaveLength(2);
+    for (const gap of w3.gaps) {
+      const sec = (gap.to - gap.from) * DT;
+      expect(sec).toBeGreaterThanOrEqual(4);
+      expect(sec).toBeLessThanOrEqual(6.5);
+    }
+    const w3Shamblers = w3.spawns.filter((s) => s.tempo === 'shambler').length / w3.total;
+    expect(w3Shamblers).toBeGreaterThan(0.25);
+    expect(w3Shamblers).toBeLessThan(0.75);
+
+    const w5 = recordSpawns(1, 5);
+    for (let i = 1; i < w5.spawns.length; i++) {
+      expect((w5.spawns[i].tick - w5.spawns[i - 1].tick) * DT).toBeLessThanOrEqual(3);
+    }
+    expect(w5.spawns.filter((s) => s.tempo === 'shambler').length / w5.total).toBeLessThan(0.3);
+  }, 30_000);
+
+  it('speeds up one stranded final Shambler after ~27s so no walker stalls the wave', () => {
+    const state = startWave(1, 1);
+    state.enemies = [];
+    Object.assign(state, { enemiesRemainingToSpawn: 1, pulseSpawnLeft: 1, pulseRunnersLeft: 0, lullTimer: 0, spawnTimer: 0 });
+    stepSimulation(state, {});
+    const walker = state.enemies[0];
+    expect(walker.tempo).toBe('shambler');
+    expect(state.enemiesRemainingToSpawn).toBe(0);
+    const slow = walker.speed;
+    walker.rootTimer = 1000;
+    for (let t = 0; t < Math.round((STRAGGLER_CATCHUP_SEC - 1) / DT); t++) stepSimulation(state, {});
+    expect(walker.speed).toBe(slow);
+    for (let t = 0; t < Math.round(1.5 / DT); t++) stepSimulation(state, {});
+    expect(walker.speed).toBeGreaterThan(slow);
+    expect(walker.speed).toBeLessThanOrEqual(walker.baseSpeed! * STRAGGLER_SPEED_MUL + 1e-9);
+    for (let t = 0; t < Math.round(4 / DT); t++) stepSimulation(state, {});
+    expect(walker.speed).toBeCloseTo(walker.baseSpeed! * STRAGGLER_SPEED_MUL, 5);
+    expect(walker.speed / walker.baseSpeed!).toBeGreaterThanOrEqual(1);
+    expect(walker.speed / walker.baseSpeed!).toBeLessThanOrEqual(1.15);
+  });
+
+  it('breaks dawn for ~6s after the last survival kill, then pays wave-clear and the Generator bonus once', () => {
+    const map = getMapById('precinct');
+    const state = createGameState({ seed: 8, mapId: 'precinct', players: squad(2) });
+    stepSimulation(state, readyAll(['p0', 'p1']));
+    const [lead, scout] = [state.players.p0, state.players.p1];
+    expect(['hostiles', 'quiet']).toContain(createSnapshot(state).nightStatus);
+    Object.assign(scout, yardSpot(map), { exposure: 10, ambushTimer: 0 });
+    state.enemies = [];
+    state.enemiesRemainingToSpawn = 0;
+    const before = [lead.salvage, scout.salvage];
+
+    const first = stepSimulation(state, {});
+    expect(first).toContainEqual({ type: 'dawn_breaking', wave: 1 });
+    expect(first.some((e) => e.type === 'wave_clear' || e.type === 'generator_bonus')).toBe(false);
+    expect(state.phase).toBe('wave');
+    const snap = createSnapshot(state);
+    expect(snap.nightStatus).toBe('dawn');
+    expect(snap.dawnTimer).toBeCloseTo(DAWN_DURATION_SEC, 5);
+    expect([lead.salvage, scout.salvage]).toEqual(before);
+
+    const events: SimEvent[] = [...first];
+    let ticks = 1;
+    let lingered = false;
+    while (state.phase === 'wave' && ticks < 400) {
+      events.push(...stepSimulation(state, {}));
+      ticks++;
+      const elapsed = DAWN_DURATION_SEC - state.dawnTimer;
+      if (state.phase === 'wave' && elapsed < DAWN_EXPOSURE_LINGER_SEC - DT) {
+        expect(scout.exposure).toBeGreaterThan(EXPOSURE_AMBUSH_SEC);
+        lingered = true;
+      }
+      if (state.phase === 'wave' && elapsed > DAWN_EXPOSURE_LINGER_SEC + DT) expect(scout.exposure).toBe(0);
+    }
+    expect(lingered).toBe(true);
+    expect(ticks * DT).toBeGreaterThanOrEqual(DAWN_DURATION_SEC);
+    expect(ticks * DT).toBeLessThanOrEqual(DAWN_DURATION_SEC + 0.15);
+    expect(state.phase).toBe('prep');
+    // No new ambushes once dawn begins, even for an exposed operator.
+    expect(events.some((e) => e.type === 'ambush' || e.type === 'ambush_warning')).toBe(false);
+    expect(state.enemies).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'wave_clear')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'generator_bonus')).toHaveLength(1);
+    const paid = 15 + GENERATOR_WAVE_BONUS;
+    expect([lead.salvage, scout.salvage]).toEqual(before.map((s) => s + paid));
+    const prepEvents = Array.from({ length: 40 }, () => stepSimulation(state, {})).flat();
+    expect(prepEvents.some((e) => e.type === 'wave_clear' || e.type === 'generator_bonus')).toBe(false);
+    expect([lead.salvage, scout.salvage]).toEqual(before.map((s) => s + paid));
+    expect(createSnapshot(state).nightStatus).toBeUndefined();
+
+    // Tutorial and the explicit fast-forward flag both skip straight past dawn.
+    const training = createGameState({ mapId: 'tutorial', players: [{ id: 'p1', name: 'Rookie' }] });
+    Object.assign(training, { phase: 'wave', enemiesRemainingToSpawn: 0, enemies: [] });
+    expect(createSnapshot(training).nightStatus).toBeUndefined();
+    expect(stepSimulation(training, {}).some((e) => e.type === 'dawn_breaking')).toBe(false);
+    expect(training.phase).toBe('victory');
+    const fast = createGameState({ seed: 8, players: squad(1), skipDawn: true });
+    stepSimulation(fast, readyAll(['p0']));
+    Object.assign(fast, { enemies: [], enemiesRemainingToSpawn: 0 });
+    stepSimulation(fast, {});
+    expect(fast.phase).toBe('prep');
+  });
+
+  it('keeps Night Exposure and full-speed telegraphed treeline ambushes active through a quiet Wave 1 lull', () => {
+    const map = getMapById('clinic');
+    const state = startWave(2, 1, 'clinic');
+    const scout = state.players.p0;
+    state.enemies = [];
+    Object.assign(state, { lullTimer: 60, stirPending: false });
+    expect(state.enemiesRemainingToSpawn).toBeGreaterThan(0);
+    expect(createSnapshot(state).nightStatus).toBe('quiet');
+    Object.assign(scout, yardSpot(map), { exposure: 0, ambushTimer: 0, dashCooldown: 1 });
+
+    const start = state.tick;
+    let warning: { tick: number; x: number; y: number } | null = null;
+    let ambushTick = -1;
+    let tellSeen = false;
+    for (let t = 0; t < 200 && ambushTick < 0; t++) {
+      scout.hp = PLAYER_MAX_HP;
+      const events = stepSimulation(state, {});
+      const warn = events.find((e) => e.type === 'ambush_warning');
+      if (warn && warn.type === 'ambush_warning') warning = { tick: state.tick, x: warn.x, y: warn.y };
+      if (warning && state.tick > warning.tick) tellSeen ||= (createSnapshot(state).players[0].ambushTell ?? 0) > 0;
+      if (events.some((e) => e.type === 'ambush' && e.playerId === scout.id)) ambushTick = state.tick;
+      if (t === 19) expect(scout.dashCooldown).toBeCloseTo(1 - OUTDOOR_DASH_RECOVERY, 5);
+    }
+    expect(state.lullTimer).toBeGreaterThan(0);
+    expect(warning).not.toBeNull();
+    expect((warning!.tick - start) * DT).toBeCloseTo(EXPOSURE_AMBUSH_SEC, 1);
+    expect(tellSeen).toBe(true);
+    const tell = (ambushTick - warning!.tick) * DT;
+    expect(tell).toBeGreaterThanOrEqual(AMBUSH_TELL_SEC - 1e-6);
+    expect(tell).toBeLessThanOrEqual(AMBUSH_TELL_SEC + DT + 1e-6);
+    expect(AMBUSH_TELL_SEC).toBeCloseTo(0.85);
+    const stalker = state.enemies.find((e) => e.ambush)!;
+    expect(stalker.tempo).toBe('runner');
+    // Wave 1 Shambler ratio never slows the treeline Stalker.
+    expect(stalker.speed).toBeCloseTo(ENEMY_CONFIGS.swarmer.speed * 1.3, 5);
+
+    // The live-enemy cap of 70 blocks any further tell or ambush.
+    const capped = startWave(1, 1, 'clinic');
+    capped.enemies = [];
+    Object.assign(capped, { lullTimer: 60, stirPending: false });
+    const far = capped.players.p0;
+    for (let i = 0; i < MAX_ACTIVE_ENEMIES + 5; i++) spawnSpecificEnemy(capped, 'swarmer', map, createRng(i), map.enemySpawns[0]);
+    for (const e of capped.enemies) e.rootTimer = 1000;
+    expect(capped.enemies).toHaveLength(MAX_ACTIVE_ENEMIES);
+    Object.assign(far, yardSpot(map), { exposure: 10, ambushTimer: 0 });
+    const cappedEvents = Array.from({ length: 80 }, () => {
+      far.hp = PLAYER_MAX_HP;
+      return stepSimulation(capped, {});
+    }).flat();
+    expect(cappedEvents.some((e) => e.type === 'ambush' || e.type === 'ambush_warning')).toBe(false);
+    expect(capped.enemies.length).toBeLessThanOrEqual(MAX_ACTIVE_ENEMIES);
+  });
+
+  it('makes outdoor gunfire loud: it trims the ambush cooldown and lures unalerted enemies to the shot', () => {
+    const map = getMapById('safehouse');
+    const run = (shoot: boolean) => {
+      const state = startWave(1, 1, 'safehouse', 77);
+      state.enemies = [];
+      Object.assign(state, { lullTimer: 60, stirPending: false });
+      const p = state.players.p0;
+      const spot = yardSpot(map);
+      Object.assign(p, spot, { exposure: 6, ambushTimer: 4 });
+      if (shoot) {
+        const fire = { ...createNeutralInput(10), fire: true, aimAngle: Math.PI / 2 };
+        const events = stepSimulation(state, { p0: fire });
+        expect(events.some((e) => e.type === 'shot' && e.playerId === 'p0')).toBe(true);
+        expect(p.ambushTimer).toBeCloseTo(4 - DT - YARD_NOISE_AMBUSH_TRIM_SEC, 5);
+        expect(state.yardNoise).toMatchObject({ x: spot.x, y: spot.y });
+        // Rapid follow-up shots inside the 1s cooldown do not stack the trim.
+        for (let t = 0; t < 10; t++) stepSimulation(state, { p0: { ...fire, seq: 11 + t } });
+        expect(p.ambushTimer).toBeCloseTo(4 - 11 * DT - YARD_NOISE_AMBUSH_TRIM_SEC, 5);
+      }
+      // The shooter slips back inside; an unalerted walker near the yard heads for the shot instead.
+      Object.assign(p, map.playerSpawns[0]);
+      const c = map.compoundBounds;
+      const cx = c.x + c.w / 2;
+      const cy = c.y + c.h / 2;
+      const len = Math.hypot(spot.x - cx, spot.y - cy);
+      const walker = spawnSpecificEnemy(state, 'swarmer', map, createRng(3), {
+        x: spot.x - ((spot.x - cx) / len) * 220, y: spot.y - ((spot.y - cy) / len) * 220,
+      })!;
+      expect(isInsideCompound(walker.x, walker.y, map)).toBe(false);
+      expect(Math.hypot(walker.x - p.x, walker.y - p.y)).toBeGreaterThan(520);
+      const startD = Math.hypot(walker.x - spot.x, walker.y - spot.y);
+      for (let t = 0; t < 20; t++) stepSimulation(state, {});
+      return Math.hypot(walker.x - spot.x, walker.y - spot.y) - startD;
+    };
+    expect(run(true)).toBeLessThan(-60);
+    expect(run(false)).toBeGreaterThan(0);
   });
 });

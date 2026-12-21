@@ -472,9 +472,17 @@ export class HudView {
       const ss = String(secs % 60).padStart(2, '0');
       this.phaseText.textContent = map.training ? 'TRAINING YARD' : `PREP W${snap.wave}/${snap.targetWaves} · ${mm}:${ss}`;
       this.phasePill.className = 'phase-pill is-prep';
-    } else if (snap.phase === 'wave') {
+    } else if (snap.phase === 'wave' && map.training) {
+      // The Training Yard keeps its explicit objective counter.
       this.phaseText.textContent = `WAVE ${snap.wave}/${snap.targetWaves} · ${snap.enemiesRemaining} LEFT`;
       this.phasePill.className = 'phase-pill is-wave';
+    } else if (snap.phase === 'wave') {
+      // Survival nights never reveal the exact remaining count.
+      const night = `NIGHT ${snap.wave}/${snap.targetWaves}`;
+      this.phaseText.textContent = snap.nightStatus === 'dawn' ? 'DAWN BREAKING'
+        : snap.nightStatus === 'quiet' ? `${night} · QUIET...` : `${night} · HOSTILES`;
+      this.phasePill.className = snap.nightStatus === 'dawn' ? 'phase-pill is-dawn'
+        : snap.nightStatus === 'quiet' ? 'phase-pill is-wave is-quiet' : 'phase-pill is-wave';
     } else if (snap.phase === 'victory') {
       this.phaseText.textContent = `VICTORY · ${snap.targetWaves}W CLEARED`;
       this.phasePill.className = 'phase-pill is-prep';
@@ -679,6 +687,14 @@ function snapshotToPseudoState(snap: Snapshot): GameState {
     phaseTimer: snap.phaseTimer,
     enemiesRemainingToSpawn: 0,
     spawnTimer: 0,
+    pulsesLeft: 0,
+    pulseSpawnLeft: 0,
+    pulseRunnersLeft: 0,
+    lullTimer: 0,
+    pulseAnchor: -1,
+    stirPending: false,
+    stragglerTimer: 0,
+    dawnTimer: snap.dawnTimer ?? 0,
     nextEntitySeq: 0,
     friendlyFire: false,
     players,

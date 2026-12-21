@@ -1,4 +1,4 @@
-import { MARKSMAN_LOCK_SEC, type SimEvent, type Snapshot, type WeaponId } from '@chokepoint/engine';
+import { DAWN_DURATION_SEC, MARKSMAN_LOCK_SEC, type SimEvent, type Snapshot, type WeaponId } from '@chokepoint/engine';
 
 interface GunProfile {
   /** High-passed transient "crack" (Hz, gain, seconds). */
@@ -152,7 +152,9 @@ export class TacticalAudio {
       this.acoustics.frequency.setTargetAtTime(indoors ? 4300 : 12000, ctx.currentTime, 0.13);
     }
 
-    const type = snap.phase === 'wave' ? (snap.nightTwist === 'storm_rain' ? 'rain' : 'wind') : 'quiet';
+    // Night ambience settles out over the first half of DAWN BREAKING.
+    const settling = snap.phase === 'wave' && snap.dawnTimer > 0 && snap.dawnTimer < DAWN_DURATION_SEC * 0.75;
+    const type = snap.phase === 'wave' && !settling ? (snap.nightTwist === 'storm_rain' ? 'rain' : 'wind') : 'quiet';
     if (!this.ambience && type !== 'quiet' && this.live) {
       const source = ctx.createBufferSource();
       source.buffer = this.noiseBuffer;
@@ -357,6 +359,31 @@ export class TacticalAudio {
             this.playToneSweep(1400, 760, 0.32, 'sawtooth', 0.07, 0.12);
           }
           break;
+        case 'ambush_warning':
+          if (ev.playerId === localPlayerId) {
+            // Fair tell: a sharp twig snap, then a low snarl building in the dark.
+            this.playNoiseBurst(0.025, 3400, 0.26, 'highpass');
+            this.playNoiseBurst(0.018, 2600, 0.16, 'highpass', 0.06);
+            this.playToneSweep(92, 138, 0.5, 'sawtooth', 0.1, 0.14);
+            this.playNoiseBurst(0.4, 420, 0.07, 'bandpass', 0.16);
+          }
+          break;
+        case 'night_stir': {
+          // A distant groan and a twig snap out past the flashlights.
+          const distance = listener ? Math.hypot(ev.x - listener.x, ev.y - listener.y) : 1400;
+          const gain = 0.16 * Math.max(0.35, 1 - distance / 3200);
+          this.playToneSweep(118, 72, 0.85, 'sawtooth', gain * 0.5);
+          this.playToneSweep(96, 64, 0.7, 'triangle', gain * 0.6, 0.2);
+          this.playNoiseBurst(0.022, 3000, gain, 'highpass', 0.62);
+          break;
+        }
+        case 'dawn_breaking':
+          // Soft rising major third, then two far-off birds as the light returns.
+          this.playToneSweep(262, 330, 0.9, 'sine', 0.09);
+          this.playToneSweep(330, 392, 1.1, 'sine', 0.07, 0.45);
+          this.playToneSweep(2900, 3500, 0.07, 'sine', 0.035, 1.8);
+          this.playToneSweep(3100, 3700, 0.06, 'sine', 0.03, 2.05);
+          break;
         case 'workbench_upgraded':
           this.playHammering(2);
           this.playToneSweep(380, 760, 0.22, 'triangle', 0.24, 0.14);
@@ -504,7 +531,7 @@ export class TacticalAudio {
     }
 
     // Subtle low tension pulse during waves (toggleable).
-    if (this.tensionEnabled && snap.phase === 'wave' && this.heartbeatTimer === 0) {
+    if (this.tensionEnabled && snap.phase === 'wave' && !snap.dawnTimer && this.heartbeatTimer === 0) {
       this.tensionTimer -= dtSec;
       if (this.tensionTimer <= 0) {
         const pressure = Math.min(1, snap.enemiesRemaining / 40);

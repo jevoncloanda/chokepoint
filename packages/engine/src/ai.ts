@@ -22,6 +22,7 @@ import {
   EnemyAnimState,
   EnemyKind,
   EnemyState,
+  EnemyTempo,
   GameState,
   INTERIOR_DOOR_MAX_HP,
   MapDef,
@@ -30,10 +31,13 @@ import {
   PLAYER_RADIUS,
   PlayerState,
   Rect,
+  SHAMBLER_SPEED_MUL,
   SimEvent,
   TrapSlotState,
   WINDOW_CRAWL_SEC,
   WindowState,
+  YARD_NOISE_ALERT_RANGE,
+  YARD_NOISE_RADIUS,
 } from './types.js';
 
 export interface EnemyArchetypeConfig {
@@ -155,6 +159,43 @@ export function getBossKindForWave(wave: number): EnemyKind | null {
   return null;
 }
 
+export interface NightPulsePlan {
+  /** Distinct spawn pulses in the wave. */
+  pulses: number;
+  /** Quiet lull range between pulses, in seconds. */
+  lullMin: number;
+  lullMax: number;
+  /** Fast Runners per pulse on Waves 1-2 (0 when tempo is rolled per spawn instead). */
+  runnersPerPulse: number;
+  /** Share of regular spawns rolled as Shamblers on Waves 3+. */
+  shamblerShare: number;
+}
+
+/**
+ * Slow-burn night tempo. Waves 1-2 arrive in 2-3 Shambler-heavy pulses with 6-9s eerie lulls and
+ * 2-3 Runners per pulse; Waves 3-4 run a ~50/50 mix with 4-6s gaps; Waves 5+ keep near-continuous
+ * heavy pressure. Totals are unchanged: pulses only split `computeWaveEnemyTotal`.
+ */
+export function computeNightPulsePlan(wave: number, total: number, playerCount: number): NightPulsePlan {
+  const players = clamp(playerCount, 1, 6);
+  if (wave <= 2) {
+    return {
+      pulses: total <= 20 ? 2 : 3,
+      lullMin: 6,
+      lullMax: 9,
+      runnersPerPulse: Math.round(2 + (players - 1) * 0.2),
+      shamblerShare: 0,
+    };
+  }
+  if (wave <= 4) return { pulses: 3, lullMin: 4, lullMax: 6, runnersPerPulse: 0, shamblerShare: 0.5 };
+  return { pulses: 2, lullMin: 1.5, lullMax: 2.5, runnersPerPulse: 0, shamblerShare: 0.1 };
+}
+
+/** Shambler speed for a wave: a fraction of that wave's baseline Swarmer speed. */
+export function shamblerSpeed(wave: number): number {
+  return ENEMY_CONFIGS.swarmer.speed * (1 + Math.min(0.24, (wave - 1) * 0.025)) * SHAMBLER_SPEED_MUL;
+}
+
 /**
  * Staggered tactical enemy unlocks across Waves 1-15:
  * - W1-3: swarmer, spitter, brute
@@ -201,9 +242,10 @@ export function chooseEnemyKind(wave: number, rng: Rng): EnemyKind {
 // Conservative sight clearance for players away from the compound too.
 export const ENEMY_SPAWN_PLAYER_CLEARANCE = 1000;
 
-function findWaveSpawn(state: GameState, map: MapDef, rng: Rng, radius: number) {
+function findWaveSpawn(state: GameState, map: MapDef, rng: Rng, radius: number, preferStart = -1) {
   if (!map.enemySpawns.length) return null;
-  const start = rng.int(0, map.enemySpawns.length - 1);
+  const start = preferStart >= 0 && preferStart < map.enemySpawns.length
+    ? preferStart : rng.int(0, map.enemySpawns.length - 1);
   const playerClearance = map.training ? 260 : ENEMY_SPAWN_PLAYER_CLEARANCE;
   for (let i = 0; i < map.enemySpawns.length; i++) {
     const spawn = map.enemySpawns[(start + i) % map.enemySpawns.length];
@@ -225,12 +267,13 @@ export function spawnSpecificEnemy(
   kind: EnemyKind,
   map: MapDef,
   rng: Rng,
-  overridePos?: { x: number; y: number }
+  overridePos?: { x: number; y: number },
+  preferSpawn = -1,
 ): EnemyState | null {
   if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return null;
 
   const cfg = ENEMY_CONFIGS[kind];
-  const spawn = overridePos ?? findWaveSpawn(state, map, rng, cfg.radius);
+  const spawn = overridePos ?? findWaveSpawn(state, map, rng, cfg.radius, preferSpawn);
   if (!spawn) return null;
   const waveHpScale = cfg.isBoss ? 1 : 1 + (state.wave - 1) * 0.12;
   const squadHpScale = map.training ? 1 : 1 + (clamp(state.playerOrder.length, 1, 6) - 1) * 0.15;
@@ -268,15 +311,25 @@ export function spawnSpecificEnemy(
 export function spawnWaveEnemy(
   state: GameState,
   map: MapDef,
-  rng: Rng
+  rng: Rng,
+  tempo?: EnemyTempo,
 ): EnemyState | null {
   if (state.enemiesRemainingToSpawn <= 0) return null;
   if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return null;
 
-  const kind = map.training ? 'swarmer' : chooseEnemyKind(state.wave, rng);
-  const spawned = spawnSpecificEnemy(state, kind, map, rng);
+  // Waves 1-2 Runners are always fast Swarmers sprinting in from a random perimeter angle.
+  const kind = map.training ? 'swarmer'
+    : tempo === 'runner' && state.wave <= 2 ? 'swarmer' : chooseEnemyKind(state.wave, rng);
+  // Shamblers gather around the pulse anchor; Runners keep a random angle.
+  const prefer = !map.training && tempo === 'shambler' ? state.pulseAnchor : -1;
+  const spawned = spawnSpecificEnemy(state, kind, map, rng, undefined, prefer);
   if (spawned) {
     if (map.training) spawned.speed *= 0.82;
+    else if (tempo) {
+      spawned.tempo = tempo;
+      spawned.baseSpeed = spawned.speed;
+      if (tempo === 'shambler') spawned.speed = Math.min(spawned.speed, shamblerSpeed(state.wave));
+    }
     state.enemiesRemainingToSpawn -= 1;
   }
   return spawned;
@@ -363,7 +416,12 @@ function generatorRaidGoal(
  * lingering outside during a siege. Bounded per player and overall so it never floods the wave.
  */
 export function spawnAmbusher(state: GameState, map: MapDef, rng: Rng, player: PlayerState): EnemyState | null {
-  if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return null;
+  const spot = findAmbushSpawn(state, map, rng, player);
+  return spot ? spawnAmbusherAt(state, map, rng, player, spot.x, spot.y) : null;
+}
+
+function ambushCapReached(state: GameState, player: PlayerState): boolean {
+  if (state.enemies.length >= MAX_ACTIVE_ENEMIES) return true;
   let total = 0;
   let near = 0;
   for (const e of state.enemies) {
@@ -371,8 +429,14 @@ export function spawnAmbusher(state: GameState, map: MapDef, rng: Rng, player: P
     total++;
     if (distSq(e.x, e.y, player.x, player.y) < 1000 * 1000) near++;
   }
-  if (total >= AMBUSH_MAX_TOTAL || near >= AMBUSH_MAX_PER_PLAYER) return null;
+  return total >= AMBUSH_MAX_TOTAL || near >= AMBUSH_MAX_PER_PLAYER;
+}
 
+/** Off-screen treeline spot on the far side of `player`, or null when the ambush caps are reached. */
+export function findAmbushSpawn(
+  state: GameState, map: MapDef, rng: Rng, player: PlayerState,
+): { x: number; y: number } | null {
+  if (ambushCapReached(state, player)) return null;
   const b = map.compoundBounds;
   const away = Math.atan2(player.y - (b.y + b.h / 2), player.x - (b.x + b.w / 2));
   const radius = ENEMY_CONFIGS.swarmer.radius;
@@ -391,15 +455,28 @@ export function spawnAmbusher(state: GameState, map: MapDef, rng: Rng, player: P
       const p = state.players[id];
       return p && p.status !== 'dead' && distSq(x, y, p.x, p.y) < 560 * 560;
     })) continue;
-    const stalker = spawnSpecificEnemy(state, 'swarmer', map, rng, { x, y });
-    if (!stalker) return null;
-    stalker.ambush = true;
-    stalker.speed *= 1.3;
-    stalker.maxHp = Math.round(stalker.maxHp * 0.8);
-    stalker.hp = stalker.maxHp;
-    return stalker;
+    return { x, y };
   }
   return null;
+}
+
+/**
+ * Spawns the telegraphed Stalker. It always runs at full Runner speed, even on Shambler-heavy
+ * Waves 1-2, and re-checks the caps because the 0.85s tell may have let others arrive.
+ */
+export function spawnAmbusherAt(
+  state: GameState, map: MapDef, rng: Rng, player: PlayerState, x: number, y: number,
+): EnemyState | null {
+  if (ambushCapReached(state, player)) return null;
+  const stalker = spawnSpecificEnemy(state, 'swarmer', map, rng, { x, y });
+  if (!stalker) return null;
+  stalker.ambush = true;
+  stalker.tempo = 'runner';
+  stalker.speed *= 1.3;
+  stalker.baseSpeed = stalker.speed;
+  stalker.maxHp = Math.round(stalker.maxHp * 0.8);
+  stalker.hp = stalker.maxHp;
+  return stalker;
 }
 
 function distToBarricade(px: number, py: number, b: Rect): number {
@@ -715,6 +792,12 @@ export function updateEnemies(
 
     // ===== GENERATOR RAIDERS: a share of melee zombies goes for the power once the house is empty or breached =====
     const raidGoal = generatorRaidGoal(state, map, e, houseEmpty);
+    // ===== LOUD YARD: outdoor gunfire pulls nearby unalerted enemies toward the last shot =====
+    const noise = state.yardNoise;
+    const lure = !raidGoal && noise && noise.ttl > 0 && !e.ambush && !e.isBoss &&
+      distSq(e.x, e.y, target.x, target.y) > YARD_NOISE_ALERT_RANGE ** 2 &&
+      distSq(e.x, e.y, noise.x, noise.y) < YARD_NOISE_RADIUS ** 2 &&
+      !isInsideCompound(e.x, e.y, map) ? noise : null;
     const gen = state.generator;
     if (raidGoal && gen && distToBarricade(e.x, e.y, gen) <= e.radius + 14 &&
         !raycastWalls(e.x, e.y, gen.x + gen.w / 2, gen.y + gen.h / 2, map, state).hit) {
@@ -732,7 +815,7 @@ export function updateEnemies(
     }
 
     // ===== WINDOW BREACH / CRAWL ROUTE FOR STANDARD ZOMBIES =====
-    const breachWin = raidGoal ? null : pickBreachWindow(state, map, e, target);
+    const breachWin = raidGoal || lure ? null : pickBreachWindow(state, map, e, target);
     if (breachWin) {
       const { win, outside, inside } = breachWin;
       const dToWin = distToBarricade(e.x, e.y, win);
@@ -771,7 +854,7 @@ export function updateEnemies(
       }
     }
 
-    const navTarget = raidGoal ?? (breachWin ? breachWin.outside : target);
+    const navTarget = raidGoal ?? lure ?? (breachWin ? breachWin.outside : target);
     const goal = navigationWaypoint(map, e, navTarget, e.radius);
     const blockingBarricade = state.barricades.find((b) =>
       b.hp > 0 && b.doorOpen === false && distToBarricade(e.x, e.y, b) <= e.radius + 26 &&

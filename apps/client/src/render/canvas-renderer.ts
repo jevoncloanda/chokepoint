@@ -2,6 +2,7 @@ import { PING_DURATION_MS, type TacticalPing } from '../tactical-ping';
 import { edgeIndicator, type IndicatorInsets } from './edge-indicator';
 import {
   CONTAINER_PROMPTS,
+  DAWN_DURATION_SEC,
   DEFAULT_MAP,
   GENERATOR_WARNING_SEC,
   getMapById,
@@ -25,6 +26,20 @@ import { drawConcertinaWire, drawDeployable, drawHingedDoor } from './fortificat
 import type { SnapshotInterpolator } from './interp';
 import { CHUNK_BLEED, CHUNK_SIZE, MapChunkCache } from './map-chunks';
 import { drawNightWeather } from './night-weather';
+
+/** 0 at the last kill of a survival wave, 1 when DAWN BREAKING hands over to Prep. */
+function dawnProgress(snap: Snapshot): number {
+  if (snap.phase !== 'wave' || !snap.dawnTimer) return 0;
+  return Math.min(1, Math.max(0, 1 - snap.dawnTimer / DAWN_DURATION_SEC));
+}
+
+function mixRgb(a: readonly number[], b: readonly number[], t: number): string {
+  return `${Math.round(a[0] + (b[0] - a[0]) * t)}, ${Math.round(a[1] + (b[1] - a[1]) * t)}, ${Math.round(a[2] + (b[2] - a[2]) * t)}`;
+}
+
+const NIGHT_TINT = [6, 9, 13] as const;
+const PREDAWN_TINT = [30, 38, 52] as const;
+const PREP_TINT = [14, 19, 18] as const;
 
 /** Per-shot local screen shake (screen px) by weapon; total trauma is capped. */
 const SHAKE_BY_WEAPON: Record<WeaponId, number> = {
@@ -143,6 +158,7 @@ export class CutawayRenderer {
   private generatorWarningUntil = 0;
   private generatorDamageUntil = 0;
   private readonly breaches: Array<{ x: number; y: number; until: number }> = [];
+  private readonly stirs: Array<{ x: number; y: number; until: number }> = [];
   private readonly tacticalPings: Array<TacticalPing & { since: number }> = [];
   private indicatorInsets: IndicatorInsets = { left: 10, right: 10, top: 50, bottom: 54 };
   private cursorScreenX = 0;
@@ -332,6 +348,10 @@ export class CutawayRenderer {
       if (ev.type === 'zombie_breach') {
         if (this.breaches.length >= 16) this.breaches.shift();
         this.breaches.push({ x: ev.x, y: ev.y, until: performance.now() + 3000 });
+      } else if (ev.type === 'night_stir') {
+        // Faint directional hint toward the next pulse's treeline.
+        if (this.stirs.length >= 4) this.stirs.shift();
+        this.stirs.push({ x: ev.x, y: ev.y, until: performance.now() + 1800 });
       } else if (ev.type === 'generator_damaged') {
         this.generatorDamageUntil = performance.now() + 1100;
       }
@@ -844,7 +864,9 @@ export class CutawayRenderer {
         dtSec
       );
 
-      if (snap.phase === 'wave') {
+      // Night particles and weather lift halfway through the dawn fade.
+      const nightFx = snap.phase === 'wave' && dawnProgress(snap) < 0.5;
+      if (nightFx) {
         ctx.save();
         ctx.translate(screenX, screenY);
         ctx.scale(this.zoom, this.zoom);
@@ -852,7 +874,7 @@ export class CutawayRenderer {
         ctx.restore();
       }
 
-      if (snap.phase === 'wave' && snap.nightTwist && snap.nightTwist !== 'power_outage') {
+      if (nightFx && snap.nightTwist && snap.nightTwist !== 'power_outage') {
         const local = snap.players.find((p) => p.id === localPlayerId);
         const pos = local && interpolator.getInterpolatedPlayerPos(local, localPlayerId, alpha);
         const screen = pos ? this.worldToScreen(pos.x, pos.y) : null;
@@ -1895,13 +1917,11 @@ export class CutawayRenderer {
       ? (outageAge < 280 && Math.floor(outageAge / 45) % 2 === 0 ? 0.32 * (1 - outageAge / 280) : 0)
       : 1;
 
-    const targetDarkness =
-      twistOutage ? 0.86 : snap.phase === 'prep'
-        ? 0.3
-        : generatorDown ? 0.84
-          : hasBoss || snap.wave >= 4
-            ? 0.8
-            : 0.68;
+    // DAWN BREAKING eases full night into cool pre-dawn blue-grey, then warm morning Prep light.
+    const dawn = dawnProgress(snap);
+    const dawnEase = dawn * dawn * (3 - 2 * dawn);
+    const nightDarkness = twistOutage ? 0.86 : generatorDown ? 0.84 : hasBoss || snap.wave >= 4 ? 0.8 : 0.68;
+    const targetDarkness = snap.phase === 'prep' ? 0.3 : nightDarkness + (0.3 - nightDarkness) * dawnEase;
 
     if (this.currentDarkness === 0) {
       this.currentDarkness = targetDarkness;
@@ -1924,9 +1944,12 @@ export class CutawayRenderer {
     lctx.clearRect(0, 0, lw, lh);
     // Cool desaturated forest-fog gloom in Prep, deepening into cold survival night in Waves
     const isPrepTint = this.currentDarkness < 0.42;
-    lctx.fillStyle = isPrepTint
-      ? `rgba(14, 19, 18, ${this.currentDarkness.toFixed(3)})`
-      : `rgba(6, 9, 13, ${this.currentDarkness.toFixed(3)})`;
+    const alphaText = this.currentDarkness.toFixed(3);
+    lctx.fillStyle = dawn > 0
+      ? `rgba(${dawn < 0.5 ? mixRgb(NIGHT_TINT, PREDAWN_TINT, dawn / 0.5) : mixRgb(PREDAWN_TINT, PREP_TINT, (dawn - 0.5) / 0.5)}, ${alphaText})`
+      : isPrepTint
+        ? `rgba(14, 19, 18, ${alphaText})`
+        : `rgba(6, 9, 13, ${alphaText})`;
     lctx.fillRect(0, 0, lw, lh);
 
     lctx.save();
@@ -2030,6 +2053,15 @@ export class CutawayRenderer {
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.drawImage(this.lightCanvas, 0, 0, viewportW, viewportH);
+
+    // Warm first light washes over the yard late in the dawn fade.
+    if (dawn > 0.4) {
+      const warmth = Math.sin((Math.PI * (dawn - 0.4)) / 0.6) * 0.07;
+      if (warmth > 0.004) {
+        ctx.fillStyle = `rgba(255, 184, 112, ${warmth.toFixed(3)})`;
+        ctx.fillRect(0, 0, viewportW, viewportH);
+      }
+    }
 
     // Subtle warm tungsten / cold fluorescent tint over compound lamp pools
     const tintStrength = Math.min(0.11, this.currentDarkness * 0.14) * flickerWave * lampPower;
@@ -2180,6 +2212,37 @@ export class CutawayRenderer {
     while (this.breaches[0] && this.breaches[0].until <= nowMs) this.breaches.shift();
     if (snap.phase === 'wave') {
       for (const breach of this.breaches) drawChevron(breach.x, breach.y, '#ffc65b', '#613900', false);
+    }
+    while (this.stirs[0] && this.stirs[0].until <= nowMs) this.stirs.shift();
+    if (snap.phase === 'wave' && !snap.dawnTimer) {
+      for (const stir of this.stirs) {
+        ctx.save();
+        ctx.globalAlpha = 0.28 + 0.22 * Math.min(1, (stir.until - nowMs) / 900);
+        drawChevron(stir.x, stir.y, '#8c96a3', '#1e2630', false);
+        ctx.restore();
+      }
+    }
+
+    // Treeline ambush tell: a dark-edge rustle pulse toward the Stalker before it charges.
+    const me = snap.players.find((p) => p.id === localPlayerId);
+    if (me && (me.ambushTell ?? 0) > 0 && me.ambushTellX !== undefined && me.ambushTellY !== undefined) {
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.028);
+      const sp = this.worldToScreen(me.ambushTellX, me.ambushTellY, viewportW, viewportH);
+      if (edgeIndicator(sp.x, sp.y, viewportW, viewportH, this.indicatorInsets, minimap)) {
+        ctx.save();
+        ctx.globalAlpha = 0.6 + 0.4 * pulse;
+        drawChevron(me.ambushTellX, me.ambushTellY, pulse > 0.5 ? '#7f1d1d' : '#3f0d0d', '#f87171', false);
+        ctx.restore();
+      } else {
+        // Already on screen: brush rustle ring at the treeline spot.
+        ctx.save();
+        ctx.strokeStyle = `rgba(248, 113, 113, ${(0.35 + 0.45 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sp.x + this.shakeX, sp.y + this.shakeY, (16 + 8 * pulse) * Math.max(0.6, this.zoom), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     for (const p of snap.players) {

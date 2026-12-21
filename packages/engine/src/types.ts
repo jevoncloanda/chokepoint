@@ -65,8 +65,32 @@ export const GENERATOR_REPAIR_SEC = BARRICADE_BUILD_HOLD_SEC;
 export const GENERATOR_WAVE_BONUS = 20;
 /** Seconds outside the compound during a siege before the HUD warns, and before ambushes start. */
 export const EXPOSURE_WARN_SEC = 3.5;
-export const EXPOSURE_AMBUSH_SEC = 5;
+export const EXPOSURE_AMBUSH_SEC = 4.5;
 export const AMBUSH_INTERVAL_SEC = 6;
+/** Warning tell (twig snap, snarl, edge rustle) before a treeline Stalker charges in. */
+export const AMBUSH_TELL_SEC = 0.85;
+/** A gunshot outdoors during a siege trims this much off the next ambush, at most once per cooldown. */
+export const YARD_NOISE_AMBUSH_TRIM_SEC = 0.5;
+export const YARD_NOISE_COOLDOWN_SEC = 1;
+/** Outdoor gunfire pulls unalerted enemies within this radius toward the shot for this long. */
+export const YARD_NOISE_RADIUS = 900;
+export const YARD_NOISE_TTL_SEC = 4;
+/** An enemy farther than this from its nearest target counts as unalerted. */
+export const YARD_NOISE_ALERT_RANGE = 520;
+
+/** Slow-burn tempo: Shamblers move at this fraction of the wave's baseline Swarmer speed. */
+export const SHAMBLER_SPEED_MUL = 0.6;
+/** Lone Shamblers left outside after every pulse has spawned speed up after this long. */
+export const STRAGGLER_CATCHUP_SEC = 27;
+export const STRAGGLER_SPEED_MUL = 1.1;
+/** Seconds before a new pulse spawns that the `night_stir` cue fires. */
+export const NIGHT_STIR_LEAD_SEC = 1.75;
+/** Enemies within this range of a squadmate (or inside the compound) keep the HUD on HOSTILES. */
+export const NIGHT_QUIET_RANGE = 650;
+/** Survival-only dawn fade between the last kill and Prep. */
+export const DAWN_DURATION_SEC = 6;
+/** Outdoor Night Exposure lingers this long into the dawn fade. */
+export const DAWN_EXPOSURE_LINGER_SEC = 3;
 export const AMBUSH_MAX_PER_PLAYER = 2;
 export const AMBUSH_MAX_TOTAL = 6;
 /** Dash cooldown recovers at this rate while outside the compound during a siege. */
@@ -112,6 +136,9 @@ export const NIGHT_TWIST_LABELS = {
 export type NightTwist = keyof typeof NIGHT_TWIST_LABELS;
 
 export type GamePhase = 'prep' | 'wave' | 'victory' | 'gameover';
+export type EnemyTempo = 'shambler' | 'runner';
+/** Atmospheric survival siege status shown instead of an exact enemy count. */
+export type NightStatus = 'hostiles' | 'quiet' | 'dawn';
 export type PlayerStatus = 'alive' | 'downed' | 'dead';
 export type SurfaceMaterial = 'wall' | 'metal' | 'wood' | 'flesh';
 
@@ -201,6 +228,12 @@ export interface PlayerState {
   exposure: number;
   /** Countdown to the next treeline ambush while exposed. */
   ambushTimer: number;
+  /** Seconds left on a telegraphed treeline ambush (0 when none is preparing). */
+  ambushTell?: number;
+  ambushTellX?: number;
+  ambushTellY?: number;
+  /** Cooldown before outdoor gunfire can trim the ambush timer again. */
+  yardNoiseCooldown?: number;
   fireCooldown: number;
   reloadTimer: number;
   stimTimer: number;
@@ -264,6 +297,10 @@ export interface EnemyState {
   chargeDirY?: number;
   /** Treeline ambusher spawned against a player lingering outside during a siege. */
   ambush?: true;
+  /** Night tempo archetype for regular wave spawns. */
+  tempo?: EnemyTempo;
+  /** Natural (non-Shambler) speed, used by the straggler catch-up. */
+  baseSpeed?: number;
   /** Juggernaut burst state. */
   burstRemaining?: number;
   burstCooldown?: number;
@@ -547,6 +584,9 @@ export type SimEvent =
   | { type: 'generator_repaired'; playerId: string; x: number; y: number }
   | { type: 'generator_bonus'; wave: number; amount: number }
   | { type: 'ambush'; playerId: string; x: number; y: number }
+  | { type: 'ambush_warning'; playerId: string; x: number; y: number }
+  | { type: 'night_stir'; x: number; y: number }
+  | { type: 'dawn_breaking'; wave: number }
   | { type: 'wave_start'; wave: number; totalEnemies: number; bossKind?: EnemyKind; nightTwist?: NightTwist }
   | { type: 'wave_clear'; wave: number }
   | { type: 'victory'; wave: number; mode: GameMode }
@@ -582,6 +622,25 @@ export interface GameState {
   phaseTimer: number;
   enemiesRemainingToSpawn: number;
   spawnTimer: number;
+  /** Spawn pulses left in this wave, including the one underway. */
+  pulsesLeft: number;
+  /** Regular spawns left in the current pulse (0 = no pulse cap, spawn continuously). */
+  pulseSpawnLeft: number;
+  /** Fast Runners still owed to the current Waves 1-2 pulse. */
+  pulseRunnersLeft: number;
+  /** Quiet lull countdown between pulses. */
+  lullTimer: number;
+  /** enemySpawns index the next Shambler pulse gathers around (-1 = random). */
+  pulseAnchor: number;
+  stirPending: boolean;
+  /** Seconds the last one or two regular enemies have loitered outside after all pulses spawned. */
+  stragglerTimer: number;
+  /** Seconds left in the survival `dawn` sub-phase (0 when not breaking). */
+  dawnTimer: number;
+  /** Explicit test fast-forward: skip the dawn fade. */
+  skipDawn?: true;
+  /** Last outdoor gunshot during a siege, luring unalerted enemies. */
+  yardNoise?: { x: number; y: number; ttl: number };
   pendingBoss?: EnemyKind;
   nextEntitySeq: number;
   friendlyFire: boolean;
@@ -617,6 +676,10 @@ export interface Snapshot {
   wave: number;
   phaseTimer: number;
   enemiesRemaining: number;
+  /** Seconds left in the survival dawn fade (0 when not breaking). */
+  dawnTimer: number;
+  /** Survival siege status for the HUD (absent in Prep and the Training Yard). */
+  nightStatus?: NightStatus;
   runStats: RunStats;
   totalKills: number;
   barricadesBuilt: number;

@@ -567,6 +567,18 @@ input[type='password']:focus {
   background: var(--grunge), rgba(32, 14, 14, 0.94);
 }
 
+.phase-pill.is-wave.is-quiet {
+  border-color: rgba(150, 70, 70, 0.7);
+  color: #b9a2a2;
+  background: var(--grunge), rgba(20, 16, 18, 0.94);
+}
+
+.phase-pill.is-dawn {
+  border-color: #c9a46a;
+  color: #f2dcb4;
+  background: var(--grunge), linear-gradient(90deg, rgba(38, 48, 62, 0.94), rgba(64, 46, 30, 0.94));
+}
+
 .hud-right-tools {
   position: relative;
   display: flex;
