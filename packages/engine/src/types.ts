@@ -537,6 +537,7 @@ export type SimEvent =
   | { type: 'worklamp_broken'; worklampId: string; x: number; y: number }
   | { type: 'door_kicked'; doorId: string; x: number; y: number }
   | { type: 'door_damaged'; doorId: string; x: number; y: number; hp: number }
+  | { type: 'zombie_breach'; x: number; y: number }
   | { type: 'door_broken'; doorId: string; x: number; y: number }
   | { type: 'workbench_upgraded'; tier: WorkbenchTier; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number }
@@ -550,6 +551,21 @@ export type SimEvent =
   | { type: 'wave_clear'; wave: number }
   | { type: 'victory'; wave: number; mode: GameMode }
   | { type: 'game_over'; wave: number };
+
+export interface RunStats {
+  kills: number;
+  revives: number;
+  /** Completed doorway builds, repairs, and upgrades, excluding windows. */
+  doorsReinforced: number;
+  /** Bear traps sprung, tripwire mines detonated, and barrels exploded. */
+  trapsTriggered: number;
+  /** Enemy HP removed, excluding overkill. */
+  damageDealt: number;
+  /** Highest wave entered, including the initial prep. */
+  waveReached: number;
+  /** Waves cleared without allowing the generator to go offline. */
+  generatorSavedCount: number;
+}
 
 export interface GameState {
   tutorialStep?: TutorialStep;
@@ -584,6 +600,7 @@ export interface GameState {
   workbenchCraftIdx: number;
   containers: LootContainerState[];
   drops: FloorDropState[];
+  runStats: RunStats;
   totalKills: number;
   barricadesBuilt: number;
   revives: number;
@@ -600,6 +617,7 @@ export interface Snapshot {
   wave: number;
   phaseTimer: number;
   enemiesRemaining: number;
+  runStats: RunStats;
   totalKills: number;
   barricadesBuilt: number;
   revives: number;
@@ -629,6 +647,7 @@ export interface CheckpointData {
   mode?: GameMode;
   wave: number;
   totalKills: number;
+  runStats?: RunStats;
   barricadesBuilt?: number;
   revives?: number;
   workbenchTier?: WorkbenchTier;

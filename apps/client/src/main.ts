@@ -15,6 +15,7 @@ import { actionIcon } from './ui/icons';
 import { interactTarget } from './ui/interact-target';
 import { LobbyView } from './ui/lobby';
 import { TouchControlsView } from './ui/touch';
+import { TacticalPingMenu } from './ui/tactical-ping-menu';
 
 declare global {
   interface Window {
@@ -44,6 +45,8 @@ class ChokepointApp {
   private lobby: LobbyView;
   private hud: HudView;
   private touch: TouchControlsView;
+  private pingMenu: TacticalPingMenu;
+  private pingSessionReady = false;
   private readonly coarsePointer = window.matchMedia('(pointer: coarse)');
 
   private transport: NetTransport | null = null;
@@ -109,6 +112,22 @@ class ChokepointApp {
 
     this.touch = new TouchControlsView(appEl, this.input.touch, unlockAudio);
     this.hud.observeTouchPads(this.touch.pads);
+    this.pingMenu = new TacticalPingMenu(this.hud.el, (useCursor) => {
+      const player = this.interpolator.getLatestSnapshot()?.players.find((p) => p.id === this.transport?.localPlayerId);
+      if (!player) return null;
+      const cursor = this.input.getMouseScreenPos();
+      return useCursor && cursor.active && !this.coarsePointer.matches
+        ? this.renderer.screenToWorld(cursor.x, cursor.y) : { x: player.x, y: player.y };
+    }, (kind, point) => {
+      unlockAudio();
+      this.transport?.sendTacticalPing?.({ kind, ...point });
+    });
+    this.canvas.addEventListener('pointerdown', (event) => {
+      if (event.button !== 1 || !this.inMatch || !this.transport?.sendTacticalPing) return;
+      event.preventDefault();
+      const rect = this.canvas.getBoundingClientRect();
+      this.pingMenu.open(this.renderer.screenToWorld(event.clientX - rect.left, event.clientY - rect.top));
+    });
     this.touch.bindInteractControl(this.hud.interactButton, true);
 
     this.lobby = new LobbyView(appEl, {
@@ -196,9 +215,12 @@ class ChokepointApp {
         if (update.mapId) {
           this.renderer.setMap(update.mapId);
         }
+        this.pingSessionReady = update.started && Boolean(transport.sendTacticalPing);
         if (update.started) {
-          this.enterMatchUI();
+          if (!this.inMatch) this.enterMatchUI();
         } else {
+          this.pingMenu.setVisible(false);
+          this.renderer.clearTacticalMarkers();
           this.lobby.showWaiting(update);
         }
         if (this.inMatch) {
@@ -228,6 +250,12 @@ class ChokepointApp {
       })
     );
 
+    const offPing = transport.onTacticalPing?.((ping) => {
+      if (!this.inMatch) return;
+      this.renderer.pushTacticalPing(ping, performance.now());
+      this.audio.playTacticalPing();
+    });
+    if (offPing) this.unsubs.push(offPing);
     this.inputTimer = window.setInterval(() => this.pumpInput(), DT * 1000);
   }
 
@@ -236,6 +264,7 @@ class ChokepointApp {
     this.lobby.hide();
     this.hud.show(this.telemetry);
     this.touch.setVisible(true);
+    this.pingMenu.setVisible(this.pingSessionReady);
   }
 
   private async startSolo(
@@ -319,6 +348,9 @@ class ChokepointApp {
     this.transport?.disconnect();
     this.transport = null;
     this.inMatch = false;
+    this.pingSessionReady = false;
+    this.pingMenu.setVisible(false);
+    this.renderer.clearTacticalMarkers();
     this.input.resetForMatch();
     this.interpolator.reset();
     this.hud.hide();
@@ -360,6 +392,7 @@ class ChokepointApp {
       this.renderer.setCameraLead(lead.x, lead.y);
       const band = this.hud.getCameraBand();
       this.renderer.setCameraBand(band.headerBottom, band.dockTop);
+      this.renderer.setIndicatorInsets(this.hud.getIndicatorInsets());
       this.renderer.updateCamera(w, h, snap, this.interpolator, localId, nowMs, dtSec);
       if (localPlayer) {
         const pos = this.interpolator.getInterpolatedPlayerPos(localPlayer, localId);
@@ -417,6 +450,8 @@ class ChokepointApp {
       this.hud.positionInteractPrompt(prompt, target ? this.renderer.projectInteractTarget(target.x, target.y) : null,
         touchMode, action, minimap);
       this.touch.update(localPlayer, prompt, action, this.input.displayedUtility(localPlayer));
+      this.pingMenu.setVisible(Boolean(this.pingSessionReady && localPlayer && localPlayer.status !== 'dead' &&
+        (snap.phase === 'wave' || snap.phase === 'prep')));
     }
 
     requestAnimationFrame((t) => this.frame(t));

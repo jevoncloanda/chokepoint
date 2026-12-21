@@ -1,4 +1,5 @@
-import type { PlayerInput, SimEvent, Snapshot } from '@chokepoint/engine';
+import { parsePingRequest, type PingRequest, type TacticalPing } from '../tactical-ping';
+import { getMapById, type PlayerInput, type SimEvent, type Snapshot } from '@chokepoint/engine';
 import { joinRoom, selfId, type Room } from 'trystero/nostr';
 import {
   COOP_APP_ID,
@@ -30,6 +31,9 @@ export class TrysteroPeerTransport implements NetTransport {
 
   private sendInputAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
   private sendHelloAction: ((payload: string, target?: string | string[] | null) => Promise<void[]>) | null = null;
+
+  private sendPingRequest: ((payload: string, target: string) => Promise<void[]>) | null = null;
+  private pingListeners = new Set<(ping: TacticalPing) => void>();
 
   private snapListeners = new Set<(s: Snapshot) => void>();
   private eventListeners = new Set<(e: SimEvent[]) => void>();
@@ -67,13 +71,28 @@ export class TrysteroPeerTransport implements NetTransport {
     const [, onLobby] = room.makeAction<string>('lobby');
     const [sendHello] = room.makeAction<string>('hello');
     const [sendInp] = room.makeAction<string>('inp');
+    const [sendPingRequest] = room.makeAction<string>('pingreq');
+    const [, onPingEvent] = room.makeAction<string>('pingevent');
+    this.sendPingRequest = sendPingRequest;
+    onPingEvent((raw, peerId) => {
+      if (peerId !== this.hostPeerId || !this.lastSnapshot || typeof raw !== 'string' || raw.length > 256) return;
+      try {
+        const value = JSON.parse(raw);
+        const map = getMapById(this.lastSnapshot.mapId);
+        const ping = parsePingRequest(value, map.width, map.height);
+        if (!ping || typeof value.playerId !== 'string') return;
+        for (const cb of this.pingListeners) cb({ ...ping, playerId: value.playerId });
+      } catch { /* malformed event */ }
+    });
 
     this.sendHelloAction = sendHello;
     this.sendInputAction = sendInp;
 
     onLobby((raw, peerId) => {
+      if (this.hostPeerId && peerId !== this.hostPeerId) return;
       try {
         const update = JSON.parse(raw) as LobbyUpdate;
+        if (!Array.isArray(update.members) || !update.members.some((member) => member?.isHost === true && member.id === peerId)) return;
         this.hostPeerId = peerId;
         this.emitLobby({
           ...update,
@@ -86,6 +105,7 @@ export class TrysteroPeerTransport implements NetTransport {
     });
 
     onSnap((raw, peerId) => {
+      if (!this.hostPeerId || peerId !== this.hostPeerId) return;
       try {
         const { lootTick, fortTick, ...frame } = JSON.parse(raw) as WireSnapshot;
         const previous = this.lastSnapshot;
@@ -129,14 +149,14 @@ export class TrysteroPeerTransport implements NetTransport {
         this.lastSnapshot = snap;
         this.lootTick = lootTick;
         this.fortTick = fortTick;
-        this.hostPeerId = peerId;
         for (const cb of this.snapListeners) cb(snap);
       } catch {
         // ignore malformed snapshot
       }
     });
 
-    onEv((raw) => {
+    onEv((raw, peerId) => {
+      if (peerId !== this.hostPeerId) return;
       try {
         const events = JSON.parse(raw) as SimEvent[];
         if (Array.isArray(events) && events.length > 0) {
@@ -196,6 +216,15 @@ export class TrysteroPeerTransport implements NetTransport {
     void this.sendInputAction(JSON.stringify(input), this.hostPeerId);
   }
 
+  sendTacticalPing(request: PingRequest): void {
+    if (this.hostPeerId) void this.sendPingRequest?.(JSON.stringify(request), this.hostPeerId);
+  }
+
+  onTacticalPing(cb: (ping: TacticalPing) => void): () => void {
+    this.pingListeners.add(cb);
+    return () => this.pingListeners.delete(cb);
+  }
+
   onSnapshot(cb: (snapshot: Snapshot) => void): () => void {
     this.snapListeners.add(cb);
     return () => this.snapListeners.delete(cb);
@@ -226,6 +255,7 @@ export class TrysteroPeerTransport implements NetTransport {
     this.lastLobby = null;
     this.sendInputAction = null;
     this.sendHelloAction = null;
+    this.sendPingRequest = null;
   }
 
   private emitLobby(u: LobbyUpdate): void {

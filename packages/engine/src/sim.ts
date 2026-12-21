@@ -196,6 +196,10 @@ export function createGameState(options: CreateGameOptions): GameState {
     workbenchCraftIdx: 0,
     containers: [],
     drops: [],
+    runStats: {
+      kills: 0, revives: 0, doorsReinforced: 0, trapsTriggered: 0,
+      damageDealt: 0, waveReached: 1, generatorSavedCount: 0,
+    },
     totalKills: 0,
     barricadesBuilt: 0,
     revives: 0,
@@ -369,6 +373,7 @@ function transitionToNextPrep(
   // Defense reward: the Generator stayed online for the whole wave.
   const gen = state.generator;
   if (gen && gen.online && gen.intact) {
+    state.runStats.generatorSavedCount += 1;
     for (const pid of state.playerOrder) {
       const p = state.players[pid];
       if (!p) continue;
@@ -390,6 +395,7 @@ function transitionToNextPrep(
   }
 
   state.wave += 1;
+  state.runStats.waveReached = state.wave;
   state.nightTwist = rollNightTwist(state.seed, state.wave);
   state.phase = 'prep';
   state.phaseTimer = PREP_DURATION_SEC;
@@ -709,6 +715,7 @@ export function createSnapshot(state: GameState): Snapshot {
     wave: state.wave,
     phaseTimer: Math.round(state.phaseTimer * 10) / 10,
     enemiesRemaining: state.enemies.length + state.enemiesRemainingToSpawn + (state.pendingBoss ? 1 : 0),
+    runStats: { ...state.runStats },
     totalKills: state.totalKills,
     barricadesBuilt: state.barricadesBuilt,
     revives: state.revives,
@@ -747,6 +754,7 @@ export function serializeCheckpoint(state: GameState): string {
     mapId: state.mapId,
     mode: state.mode,
     wave: state.wave,
+    runStats: { ...state.runStats },
     totalKills: state.totalKills,
     barricadesBuilt: state.barricadesBuilt,
     revives: state.revives,
@@ -827,6 +835,18 @@ export function restoreCheckpoint(
   state.totalKills = Math.max(0, Math.floor(data.totalKills));
   state.barricadesBuilt = Math.max(0, Math.floor(data.barricadesBuilt ?? 0));
   state.revives = Math.max(0, Math.floor(data.revives ?? 0));
+  const savedStats = data.runStats;
+  const nonnegative = (value: number | undefined): number =>
+    value !== undefined && Number.isFinite(value) ? Math.max(0, value) : 0;
+  state.runStats = {
+    kills: state.totalKills,
+    revives: state.revives,
+    doorsReinforced: Math.floor(nonnegative(savedStats?.doorsReinforced)),
+    trapsTriggered: Math.floor(nonnegative(savedStats?.trapsTriggered)),
+    damageDealt: nonnegative(savedStats?.damageDealt),
+    waveReached: state.wave,
+    generatorSavedCount: Math.floor(nonnegative(savedStats?.generatorSavedCount)),
+  };
   const tier = data.workbenchTier;
   state.workbenchTier = tier === 2 || tier === 3 ? (tier as WorkbenchTier) : 1;
   state.workbenchProgress = Math.max(0, Math.floor(data.workbenchProgress ?? 0));

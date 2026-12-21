@@ -473,3 +473,13 @@ The HUD uses a single desktop loadout row and a two-row mobile grid, with the in
   - `dist/manifest.webmanifest`: `0.44 kB`
   - `dist/assets/index-*.css`: `12.71 kB` (`3.12 kB` gzip)
   - `dist/assets/index-*.js`: `143.00 kB` (`44.08 kB` gzip)
+
+## V1 polish: tactical pings, run breakdown, and PWA
+
+- Tactical callouts use a separate host-validated event channel, not recurring snapshot data. Off-screen indicators highlight downed allies, Generator damage, and fresh zombie breaches.
+- Run statistics accumulate in the deterministic engine and survive checkpoint restores. The end-of-run card displays the squad breakdown, while existing Best Wave records remain scoped by map and mode.
+- Production PWA testing covers install assets and reopening the lobby offline after an online visit. TURN and multiplayer requests remain network-only.
+- Added independently flickering lamps, lamp-lit dust, and drifting outdoor night particles without changing game balance.
+- Workspace typecheck, engine tests, and production build passed, as did focused Playwright tests for tactical pings, PWA assets, offline lobby, and Best Wave badges. Live host-to-peer ping delivery and ambient visual quality were not verified.
+
+- Source audits: `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`. Production client output: 725,881 bytes across 51 files, including static assets.

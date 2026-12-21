@@ -932,6 +932,14 @@ button.slot-chip {
   border-top-color: var(--tungsten-bright);
 }
 
+.postrun-kicker {
+  margin: 0;
+  color: var(--ash);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+}
+
 .postrun-head {
   display: flex;
   align-items: center;
@@ -1437,7 +1445,7 @@ button.slot-chip {
   }
 
   .postrun-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
   }
 
@@ -1638,4 +1646,29 @@ button.slot-chip,
     min-width: 48px;
     min-height: 48px;
   }
+}
+
+/* Compact co-op radio shortcuts, clear of the upper-right minimap and lower touch pads. */
+.tactical-ping-menu {
+  position: absolute;
+  z-index: 17;
+  left: calc(10px + var(--safe-l));
+  top: 42%;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.tactical-ping-menu .hud-btn { min-height: 32px; touch-action: manipulation; }
+#tactical-ping-choices:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--panel-border);
+  background: rgba(16, 18, 16, 0.96);
+}
+@media (pointer: coarse) {
+  .tactical-ping-menu .hud-btn { min-height: 40px; }
 }

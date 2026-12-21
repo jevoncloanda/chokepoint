@@ -315,14 +315,15 @@ async function runSoloSmokeFlow(
     .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.doorOpen)
     .toBe(true);
 
-  // Hold E (0.62s plus sampling time) to build barricade on North Door
+  // Hold E until the fixed-step simulation confirms the barricade was built.
   await page.keyboard.down('KeyE');
-  await page.waitForTimeout(800);
-  await page.keyboard.up('KeyE');
-
-  await expect
-    .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.hp ?? 0)
-    .toBeGreaterThan(0);
+  try {
+    await expect
+      .poll(async () => (await getSnap(page))?.barricades.find((b) => b.id === 'door_n')?.hp ?? 0)
+      .toBeGreaterThan(0);
+  } finally {
+    await page.keyboard.up('KeyE');
+  }
 
   // 5. Swing the reinforced leaf open before crossing to the yard crate.
   await tapInteract(page);
@@ -725,9 +726,63 @@ test('Wave 3 checkpoints restore all night twists with readable DPR 2 lighting',
   }
 });
 
-test('PWA manifest, horror icons, Best Wave lobby badges, and zero-scroll 3-map layout across viewports', async ({
-  page,
-}) => {
+test('PWA assets are served and the production worker registers without errors', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/');
+  await expect(page.getByTestId('btn-solo')).toBeVisible();
+  await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', './manifest.webmanifest');
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', './apple-touch-icon.png');
+
+  const manifestUrl = new URL('./manifest.webmanifest', page.url());
+  const manifestRes = await page.request.get(manifestUrl.href);
+  expect(manifestRes.status()).toBe(200);
+  expect(manifestRes.headers()['content-type']).toMatch(/application\/(?:manifest\+json|json)/);
+  const manifest = await manifestRes.json();
+  expect(manifest).toMatchObject({
+    start_url: './',
+    scope: './',
+    display: 'standalone',
+    theme_color: '#141716',
+    background_color: '#141716',
+  });
+  expect(manifest.icons).toEqual(expect.arrayContaining([
+    expect.objectContaining({ src: './icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }),
+    expect.objectContaining({ src: './icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' }),
+    expect.objectContaining({ src: './icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }),
+  ]));
+  for (const { src, type } of [...manifest.icons, { src: './apple-touch-icon.png', type: 'image/png' }]) {
+    const res = await page.request.get(new URL(src, manifestUrl).href);
+    expect(res.status(), src).toBe(200);
+    expect(res.headers()['content-type']?.split(';')[0], src).toBe(type);
+  }
+
+  const workerUrl = new URL('./sw.js', page.url());
+  const workerRes = await page.request.get(workerUrl.href);
+  expect(workerRes.status()).toBe(200);
+  expect(workerRes.headers()['content-type']).toMatch(/javascript/);
+  await expect.poll(() => page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    return registration?.active?.scriptURL;
+  })).toBe(workerUrl.href);
+  await page.reload();
+  await expect(page.getByTestId('btn-solo')).toBeVisible();
+  expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(workerUrl.href);
+  expect(errors).toEqual([]);
+
+  // Only the shell is available offline; gameplay resources may still need the network.
+  await page.context().setOffline(true);
+  try {
+    await page.goto('/?offline=1');
+    await expect(page.getByTestId('btn-solo')).toBeVisible();
+  } finally {
+    await page.context().setOffline(false);
+  }
+});
+
+test('Best Wave lobby badges and zero-scroll 3-map layout across viewports', async ({ page }) => {
   const errors: string[] = [];
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
   page.on('pageerror', (error) => errors.push(error.message));
@@ -735,27 +790,7 @@ test('PWA manifest, horror icons, Best Wave lobby badges, and zero-scroll 3-map 
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto('/');
 
-  // 1. Verify manifest.webmanifest and all horror PWA icons return HTTP 200 via relative paths
-  const manifestRes = await page.request.get('./manifest.webmanifest');
-  expect(manifestRes.status()).toBe(200);
-  const manifest = await manifestRes.json() as {
-    theme_color?: string;
-    background_color?: string;
-    icons?: Array<{ src: string; sizes: string; type: string }>;
-  };
-  expect(manifest.theme_color).toBe('#101210');
-  expect(manifest.background_color).toBe('#101210');
-  const iconUrls = ['./icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
-  for (const iconUrl of iconUrls) {
-    const res = await page.request.get(iconUrl);
-    expect(res.status(), iconUrl).toBe(200);
-    expect((await res.body()).byteLength, iconUrl).toBeGreaterThan(200);
-  }
-  expect(manifest.icons?.map((i) => i.src)).toEqual(
-    expect.arrayContaining(['./icon.svg', './icon-192.png', './icon-512.png']),
-  );
-
-  // 2. Seed localStorage records and verify compact Best Wave badges appear on Lobby map buttons
+  // Seed localStorage records and verify compact Best Wave badges appear on Lobby map buttons.
   await page.evaluate(() => {
     localStorage.setItem(
       'chokepoint_records_v1',
@@ -776,8 +811,13 @@ test('PWA manifest, horror icons, Best Wave lobby badges, and zero-scroll 3-map 
   await expect(page.getByTestId('map-safehouse')).toContainText('W4');
   await expect(page.getByTestId('map-precinct')).toContainText('W7');
   await expect(page.getByTestId('map-clinic')).toContainText('W5');
+  await page.getByTestId('mode-marathon').click();
+  await expect(page.getByTestId('map-precinct')).toContainText('W2');
+  await expect(page.getByTestId('map-safehouse')).not.toContainText('W4');
+  await page.getByTestId('mode-standard').click();
+  await expect(page.getByTestId('map-safehouse')).toContainText('W4');
 
-  // 3. Verify all 3 map buttons + controls stay in-bounds with zero overflow on Desktop, Mobile Landscape & Portrait
+  // Verify all three map buttons and controls stay in bounds across viewports.
   for (const viewport of [
     { width: 1280, height: 720 },
     { width: 844, height: 390 },
