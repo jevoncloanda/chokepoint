@@ -514,3 +514,10 @@ Survival nights now build tension in pulses instead of one burst. Per-wave total
 - `npm run build`: PASS. `apps/client/dist`: 51 files, 733,850 bytes.
 - Audits: `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
 - `npm run test:e2e`: 22 / 22 passed, including a new survival pill check at 1280x720 and 844x390 and the existing 390x844 DPR 2 and DPR 3 night lighting runs. The `DAWN BREAKING` pill text is covered by engine tests only, because the page has no debug hook to clear a wave.
+
+## Night-lull and dawn audio polish
+
+- Quiet survival lulls use a softer wind bed and occasional wood creaks. Storms keep their rain bed. At dawn, the night ambience fades under a gentle two-tone swell. The cues share the existing SFX mute and limiter.
+- Playwright covers 390×844 night lighting at DPR 1, 2, and 3 and checks that `DAWN BREAKING` fits on one line at 1280×720 and 844×390. The dawn fixture temporarily supplies the status to the client frame through its existing snapshot accessor.
+- An offline Chromium audio render peaked at −26.4 dBFS for dawn and −8.9 dBFS with the new cues, three gunshots, and an explosion. It also verified silence with SFX muted at startup and after muting during the swell. Physical phone speakers were not tested.
+- `npm run typecheck`, `npm test` (66 / 66), `npm run build`, and `npm run test:e2e` (25 / 25, no screenshots) passed. The source audits returned `ENGINE_PURE_OK` and `RENDERER_CLEAN_OK`.
