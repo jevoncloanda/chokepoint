@@ -952,7 +952,7 @@ test('Tutorial opens directly and fits the first objective on desktop and touch'
       page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
       page.on('response', (response) => { if (response.status() === 404) missing.push(response.url()); });
       await page.goto('/');
-      const tutorial = page.getByRole('button', { name: /^tutorial$/i });
+      const tutorial = page.getByRole('button', { name: /^training$/i });
       await expect(tutorial).toBeInViewport({ ratio: 1 });
       await assertNoOverflow(page);
       if (touch) await tutorial.tap();

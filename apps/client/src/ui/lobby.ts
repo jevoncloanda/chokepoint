@@ -18,6 +18,7 @@ export interface LobbyCallbacks {
   onRoomConfigChange: (mapId: MapId, gameMode: GameMode, botCount?: number) => void;
   onStartHostedMatch: () => void;
   onCancelLobby: () => void;
+  onMapPreview?: (mapId: MapId) => void;
   onUiTap?: () => void;
 }
 
@@ -33,17 +34,16 @@ function loadBotCount(): number {
 }
 
 function squadSelector(testId: string): string {
-  return `<label class="ai-squad-select">AI SQUAD
-    <select data-testid="${testId}">
+  return `<label class="ai-squad-select"><span>AI</span>
+    <select data-testid="${testId}" aria-label="AI Squad">
       ${Array.from({ length: MAX_SQUAD_BOTS + 1 }, (_, count) => `<option value="${count}">${count}</option>`).join('')}
     </select>
   </label>`;
 }
 
 /**
- * Zero-scroll Darkwood survival-horror Lobby UI for 1280x720, 844x390, and 390x844.
- * Features Map (Safehouse/Precinct/Clinic with Best Wave badges) & Mode (Standard 10W / Marathon 15W)
- * selectors, one-click Copy Invite Link toast, peer count, and Wave Checkpoint restore badge.
+ * Sparse, atmospheric title screen floating over the live cutaway compound.
+ * Left-aligned editorial stack on desktop/landscape, clean zero-overflow vertical stack on portrait.
  */
 export class LobbyView {
   readonly el: HTMLElement;
@@ -54,7 +54,9 @@ export class LobbyView {
   private passwordInput: HTMLInputElement;
   private resumeBtn: HTMLButtonElement;
   private hostResumeBtn: HTMLButtonElement;
-  private checkpointBanner: HTMLElement;
+  private checkpointMeta: HTMLElement;
+  private controlsToggle: HTMLButtonElement;
+  private controlsSheet: HTMLElement;
   private mainGrid: HTMLElement;
   private waitingPanel: HTMLElement;
   private roomCodeOut: HTMLElement;
@@ -86,80 +88,84 @@ export class LobbyView {
       <div class="lobby-shell">
         <header class="lobby-header">
           <div class="brand">
-            <span class="brand-badge">HOLD THE LINE · 1–6 CO-OP</span>
             <h1>CHOKEPOINT</h1>
           </div>
           <div class="mission-selectors">
-            <div class="seg-group" role="group" aria-label="Compound Map">
-              <button type="button" class="seg-btn is-active" data-testid="map-safehouse" data-map="safehouse">SAFEHOUSE<span class="map-best" data-best-map="safehouse" hidden></span></button>
-              <button type="button" class="seg-btn" data-testid="map-precinct" data-map="precinct">PRECINCT<span class="map-best" data-best-map="precinct" hidden></span></button>
-              <button type="button" class="seg-btn" data-testid="map-clinic" data-map="clinic">CLINIC<span class="map-best" data-best-map="clinic" hidden></span></button>
+            <div class="tab-strip map-tabs" role="group" aria-label="Compound Map">
+              <button type="button" class="tab-btn is-active" aria-pressed="true" data-testid="map-safehouse" data-map="safehouse">SAFEHOUSE<span class="map-best" data-best-map="safehouse" hidden></span></button>
+              <button type="button" class="tab-btn" aria-pressed="false" data-testid="map-precinct" data-map="precinct">PRECINCT<span class="map-best" data-best-map="precinct" hidden></span></button>
+              <button type="button" class="tab-btn" aria-pressed="false" data-testid="map-clinic" data-map="clinic">CLINIC<span class="map-best" data-best-map="clinic" hidden></span></button>
             </div>
-            <div class="seg-group" role="group" aria-label="Wave Mode">
-              <button type="button" class="seg-btn is-active" data-testid="mode-standard" data-mode="standard">STANDARD 10W</button>
-              <button type="button" class="seg-btn" data-testid="mode-marathon" data-mode="marathon">MARATHON 15W</button>
+            <div class="meta-bar">
+              <div class="tab-strip mode-tabs" role="group" aria-label="Wave Mode">
+                <button type="button" class="tab-btn is-active" aria-pressed="true" data-testid="mode-standard" data-mode="standard" aria-label="Standard 10W">10W</button>
+                <button type="button" class="tab-btn" aria-pressed="false" data-testid="mode-marathon" data-mode="marathon" aria-label="Marathon 15W">15W</button>
+              </div>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              ${squadSelector('ai-squad')}
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <label class="callsign-wrap" for="cp-callsign">
+                <span>CALLSIGN</span>
+                <input id="cp-callsign" data-testid="player-name" type="text" maxlength="16" value="${escapeHtml(callsign)}" placeholder="Callsign" />
+              </label>
             </div>
-            ${squadSelector('ai-squad')}
-          </div>
-          <div class="callsign-wrap">
-            <label for="cp-callsign">CALLSIGN</label>
-            <input id="cp-callsign" data-testid="player-name" type="text" maxlength="16" value="${escapeHtml(callsign)}" placeholder="Callsign" />
           </div>
         </header>
 
-        <div class="checkpoint-banner" data-testid="checkpoint-banner" hidden></div>
-
-        <div class="lobby-grid" data-testid="lobby-main">
-          <div class="lobby-card primary-card">
-            <div class="card-title">SOLO DEPLOYMENT</div>
-            <p class="card-sub">Offline 20 Hz simulation. Scavenge outside, fortify doors, clear boss sieges.</p>
-            <div class="btn-row">
-              <button type="button" class="btn btn-amber" data-testid="btn-solo">PLAY SOLO</button>
-              <button type="button" class="btn btn-ghost" data-testid="btn-tutorial" title="Solo Training Yard">TUTORIAL</button>
-              <button type="button" class="btn btn-ghost" data-testid="btn-resume-solo" hidden>RESUME WAVE</button>
+        <div class="lobby-main" data-testid="lobby-main">
+          <div class="menu-section">
+            <div class="section-label">SOLO</div>
+            <div class="action-row">
+              <button type="button" class="btn btn-play" data-testid="btn-solo">PLAY</button>
+              <button type="button" class="btn btn-resume" data-testid="btn-resume-solo" hidden>CONTINUE</button>
+              <button type="button" class="btn btn-quiet" data-testid="btn-tutorial">TRAINING</button>
             </div>
-            <div class="controls-hint">PC: WASD · Mouse Aim/Fire · E Use · F Ready · 3/4/5 + Q Util · R Reload · Space Dash · Mobile: Dual Sticks</div>
+            <div class="checkpoint-meta" data-testid="checkpoint-banner" hidden></div>
           </div>
 
-          <div class="lobby-card">
-            <div class="card-title">CO-OP SQUAD (HOST-AS-SERVER)</div>
+          <div class="menu-section coop-section">
+            <div class="section-label">CO-OP</div>
             <div class="field-row">
               <input type="text" data-testid="room-code-input" maxlength="8" placeholder="ROOM CODE" value="${escapeHtml(urlRoom)}" />
-              <input type="password" data-testid="room-pass-input" maxlength="24" placeholder="Password (optional)" />
+              <input type="password" data-testid="room-pass-input" maxlength="24" placeholder="PASSWORD" />
             </div>
-            <div class="btn-row">
-              <button type="button" class="btn btn-steel" data-testid="btn-host">HOST GAME</button>
-              <button type="button" class="btn btn-steel" data-testid="btn-join">JOIN GAME</button>
-              <button type="button" class="btn btn-ghost" data-testid="btn-resume-host" hidden>HOST RESUME</button>
+            <div class="action-row">
+              <button type="button" class="btn btn-quiet" data-testid="btn-host">HOST</button>
+              <button type="button" class="btn btn-quiet" data-testid="btn-join">JOIN</button>
+              <button type="button" class="btn btn-resume" data-testid="btn-resume-host" hidden>HOST · W1</button>
             </div>
-            <div class="host-tip">Tip: Host on PC for best 6-player stability. Invite friends with ?room=XXXX.</div>
+          </div>
+
+          <div class="lobby-footer">
+            <button type="button" class="controls-toggle" data-testid="btn-controls-help" aria-expanded="false">? CONTROLS</button>
+            <p class="controls-sheet" data-testid="controls-sheet" hidden>WASD Move · Mouse Aim/Fire · E Use · F Ready · 3/4/5 + Q Util · R Reload · Space Dash · Mobile: Dual Sticks</p>
           </div>
         </div>
 
         <div class="lobby-waiting" data-testid="lobby-waiting" hidden>
           <div class="waiting-top">
             <div class="waiting-id">
-              <div class="card-title">STAGING ROOM <span class="peer-count-badge" data-testid="peer-count-badge">1/${MAX_PLAYERS}</span></div>
+              <div class="section-label">STAGING <span class="peer-count-badge" data-testid="peer-count-badge">1/${MAX_PLAYERS}</span></div>
               <div class="room-code-row">
                 <span class="room-code-display" data-testid="room-code-display">----</span>
                 <span class="waiting-config-badges" data-testid="waiting-config-badges"></span>
               </div>
             </div>
             <div class="waiting-actions">
-              <button type="button" class="btn btn-ghost" data-testid="btn-copy-invite">COPY INVITE LINK</button>
-              <button type="button" class="btn btn-amber" data-testid="btn-start-match">START MATCH</button>
-              <button type="button" class="btn btn-danger" data-testid="btn-cancel-lobby">LEAVE</button>
+              <button type="button" class="btn btn-play" data-testid="btn-start-match">START</button>
+              <button type="button" class="btn btn-quiet" data-testid="btn-copy-invite">COPY LINK</button>
+              <button type="button" class="btn btn-quiet btn-leave" data-testid="btn-cancel-lobby">LEAVE</button>
             </div>
           </div>
           <div class="waiting-host-config" data-testid="waiting-host-config" hidden>
-            <div class="seg-group">
-              <button type="button" class="seg-btn is-active" data-host-map="safehouse">SAFEHOUSE</button>
-              <button type="button" class="seg-btn" data-host-map="precinct">PRECINCT</button>
-              <button type="button" class="seg-btn" data-host-map="clinic">CLINIC</button>
+            <div class="tab-strip">
+              <button type="button" class="tab-btn is-active" aria-pressed="true" data-host-map="safehouse">SAFEHOUSE</button>
+              <button type="button" class="tab-btn" aria-pressed="false" data-host-map="precinct">PRECINCT</button>
+              <button type="button" class="tab-btn" aria-pressed="false" data-host-map="clinic">CLINIC</button>
             </div>
-            <div class="seg-group">
-              <button type="button" class="seg-btn is-active" data-host-mode="standard">STANDARD 10W</button>
-              <button type="button" class="seg-btn" data-host-mode="marathon">MARATHON 15W</button>
+            <div class="tab-strip">
+              <button type="button" class="tab-btn is-active" aria-pressed="true" data-host-mode="standard">10W</button>
+              <button type="button" class="tab-btn" aria-pressed="false" data-host-mode="marathon">15W</button>
             </div>
             ${squadSelector('host-ai-squad')}
           </div>
@@ -167,7 +173,7 @@ export class LobbyView {
           <div class="member-chips" data-testid="member-list"></div>
         </div>
       </div>
-      <div class="copy-toast" data-testid="copy-toast" hidden>Invite link copied!</div>
+      <div class="copy-toast" data-testid="copy-toast" hidden>Invite link copied</div>
     `;
 
     root.appendChild(this.el);
@@ -177,7 +183,9 @@ export class LobbyView {
     this.passwordInput = this.el.querySelector('[data-testid="room-pass-input"]') as HTMLInputElement;
     this.resumeBtn = this.el.querySelector('[data-testid="btn-resume-solo"]') as HTMLButtonElement;
     this.hostResumeBtn = this.el.querySelector('[data-testid="btn-resume-host"]') as HTMLButtonElement;
-    this.checkpointBanner = this.el.querySelector('[data-testid="checkpoint-banner"]') as HTMLElement;
+    this.checkpointMeta = this.el.querySelector('[data-testid="checkpoint-banner"]') as HTMLElement;
+    this.controlsToggle = this.el.querySelector('[data-testid="btn-controls-help"]') as HTMLButtonElement;
+    this.controlsSheet = this.el.querySelector('[data-testid="controls-sheet"]') as HTMLElement;
     this.mainGrid = this.el.querySelector('[data-testid="lobby-main"]') as HTMLElement;
     this.waitingPanel = this.el.querySelector('[data-testid="lobby-waiting"]') as HTMLElement;
     this.roomCodeOut = this.el.querySelector('[data-testid="room-code-display"]') as HTMLElement;
@@ -265,6 +273,11 @@ export class LobbyView {
       void navigator.clipboard?.writeText(url.toString());
       this.showToast(`Invite link copied (?room=${this.currentRoomCode})`);
     });
+    this.controlsToggle.addEventListener('click', () => {
+      this.controlsSheet.hidden = !this.controlsSheet.hidden;
+      this.controlsToggle.setAttribute('aria-expanded', String(!this.controlsSheet.hidden));
+      this.callbacks.onUiTap?.();
+    });
 
     this.refreshCheckpointButtons();
     this.refreshBestBadges();
@@ -297,6 +310,7 @@ export class LobbyView {
   }
 
   private setSelection(mapId: MapId, gameMode: GameMode): void {
+    const mapChanged = mapId !== this.selectedMap;
     this.selectedMap = mapId;
     this.selectedMode = gameMode;
     this.el.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((b) => {
@@ -319,6 +333,7 @@ export class LobbyView {
       b.classList.toggle('is-active', active);
       b.setAttribute('aria-pressed', String(active));
     });
+    if (mapChanged) this.callbacks.onMapPreview?.(mapId);
     this.refreshBestBadges();
   }
 
@@ -350,15 +365,15 @@ export class LobbyView {
     const summary = getSavedCheckpointSummary();
     if (summary) {
       const mapLabel = formatMapName(summary.mapId);
-      const modeLabel = summary.gameMode === 'marathon' ? 'Marathon 15W' : 'Standard 10W';
-      this.checkpointBanner.hidden = false;
-      this.checkpointBanner.textContent = `SAVED CHECKPOINT · Wave ${summary.wave} · ${mapLabel} (${modeLabel}) · ${summary.players} Op`;
+      const modeLabel = summary.gameMode === 'marathon' ? '15W' : '10W';
+      this.checkpointMeta.hidden = false;
+      this.checkpointMeta.textContent = `Saved: ${mapLabel} · W${summary.wave} · ${modeLabel}`;
       this.resumeBtn.hidden = false;
-      this.resumeBtn.textContent = `RESUME W${summary.wave}`;
+      this.resumeBtn.textContent = `CONTINUE · W${summary.wave}`;
       this.hostResumeBtn.hidden = false;
-      this.hostResumeBtn.textContent = `HOST W${summary.wave}`;
+      this.hostResumeBtn.textContent = `HOST · W${summary.wave}`;
     } else {
-      this.checkpointBanner.hidden = true;
+      this.checkpointMeta.hidden = true;
       this.resumeBtn.hidden = true;
       this.hostResumeBtn.hidden = true;
     }
