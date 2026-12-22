@@ -5,9 +5,11 @@ import {
   DAWN_DURATION_SEC,
   DEFAULT_MAP,
   GENERATOR_WARNING_SEC,
+  getActiveWeaponSlot,
   getMapById,
   getWorkbenchUpgradeCost,
   MARKSMAN_LOCK_SEC,
+  WEAPONS,
   WORKLAMP_LIGHT_RADIUS,
   type EnemyKind,
   type LootContainerKind,
@@ -21,7 +23,17 @@ import {
 import { ActorPainter, SQUAD_COLORS } from './actors';
 import { DecalPool } from './decals';
 import { FloorPickupPainter } from './floor-pickups';
-import { ambientLampFlicker, drawExteriorNightParticles, drawLampDust, drawOrganicAcidGlobule, drawWindowUnit } from './effects';
+import {
+  ambientLampFlicker,
+  drawDamageVignette,
+  drawExteriorNightParticles,
+  drawHitMarker,
+  drawLampDust,
+  drawOrganicAcidGlobule,
+  drawReloadArc,
+  drawWindowUnit,
+  drawWorldKillPop,
+} from './effects';
 import { drawConcertinaWire, drawDeployable, drawHingedDoor } from './fortification-art';
 import type { SnapshotInterpolator } from './interp';
 import { CHUNK_BLEED, CHUNK_SIZE, MapChunkCache } from './map-chunks';
@@ -105,6 +117,16 @@ interface ImpactParticle {
 }
 
 const MAX_PARTICLES = 160;
+const MAX_KILL_POPS = 6;
+
+interface KillPopFx {
+  active: boolean;
+  x: number;
+  y: number;
+  age: number;
+  maxAge: number;
+  heavy: boolean;
+}
 
 /**
  * Darkwood-inspired gritty cutaway 2D Canvas renderer.
@@ -170,6 +192,12 @@ export class CutawayRenderer {
   private texts: FloatingTextFx[] = [];
   private particles: ImpactParticle[] = [];
   private particleCursor = 0;
+  private killPops: KillPopFx[] = [];
+  private killPopCursor = 0;
+  private damagePulse = 0;
+  private hitMarkerTimer = 0;
+  private hitMarkerMax = 0.14;
+  private hitMarkerKind: 'hit' | 'kill' | 'heavy' = 'hit';
 
   // Reusable low-res offscreen canvas for single-pass Darkwood lighting
   private lightCanvas: HTMLCanvasElement;
@@ -194,6 +222,9 @@ export class CutawayRenderer {
         color: '#fde047',
         material: 'wall',
       });
+    }
+    for (let i = 0; i < MAX_KILL_POPS; i++) {
+      this.killPops.push({ active: false, x: 0, y: 0, age: 0, maxAge: 0.22, heavy: false });
     }
 
     this.lightCanvas = document.createElement('canvas');
@@ -408,13 +439,35 @@ export class CutawayRenderer {
           }
           if (ev.playerId === this.localPlayerId) this.addShake(SHAKE_BY_WEAPON[ev.weaponId]);
         }
+        if (ev.playerId === this.localPlayerId && ev.hitEnemy && (this.hitMarkerTimer <= 0 || this.hitMarkerKind === 'hit')) {
+          this.hitMarkerTimer = 0.14;
+          this.hitMarkerMax = 0.14;
+          this.hitMarkerKind = 'hit';
+        }
       } else if (ev.type === 'enemy_hit') {
         this.actors.onEnemyHit(ev.enemyId);
       } else if (ev.type === 'enemy_killed') {
+        const heavy = ev.kind !== 'swarmer' && ev.kind !== 'spitter';
         this.decals.add('blood', ev.x, ev.y, (ev.x * 0.37 + ev.y * 0.11) % (Math.PI * 2), ev.kind === 'brute' || ev.kind === 'juggernaut' || ev.kind === 'breacher' ? 1.5 : 1);
+        if (ev.killerId === this.localPlayerId) {
+          this.hitMarkerTimer = heavy ? 0.24 : 0.18;
+          this.hitMarkerMax = this.hitMarkerTimer;
+          this.hitMarkerKind = heavy ? 'heavy' : 'kill';
+          const kp = this.killPops[this.killPopCursor];
+          this.killPopCursor = (this.killPopCursor + 1) % MAX_KILL_POPS;
+          kp.active = true;
+          kp.x = ev.x;
+          kp.y = ev.y;
+          kp.age = 0;
+          kp.maxAge = heavy ? 0.28 : 0.2;
+          kp.heavy = heavy;
+        }
       } else if (ev.type === 'player_hit') {
         this.decals.add('blood', ev.x, ev.y, ev.x % 6.28, 0.55);
-        if (ev.playerId === this.localPlayerId) this.addShake(2.4);
+        if (ev.playerId === this.localPlayerId) {
+          this.addShake(2.4);
+          this.damagePulse = Math.min(1, this.damagePulse + 0.55 + Math.min(0.45, ev.damage / 45));
+        }
       } else if (ev.type === 'wave_clear' || ev.type === 'wave_start') {
         if (ev.type === 'wave_clear') this.decals.clear();
       } else if (ev.type === 'enemy_shot') {
@@ -461,7 +514,7 @@ export class CutawayRenderer {
           maxAge: 1.0,
         });
       } else if (ev.type === 'barricade_built') {
-        this.spawnParticles(ev.x, ev.y, ev.tier > 1 ? 'metal' : 'wood', 6, -Math.PI / 2);
+        this.spawnParticles(ev.x, ev.y, ev.tier > 1 ? 'metal' : 'wood', 9, -Math.PI / 2);
         this.texts.push({
           x: ev.x,
           y: ev.y - 14,
@@ -521,7 +574,7 @@ export class CutawayRenderer {
         this.decals.add('glass', ev.x - 10, ev.y + 4, (ev.x * 0.13) % 6.28, 0.9);
         this.decals.add('glass', ev.x + 12, ev.y - 5, (ev.y * 0.19) % 6.28, 0.8);
       } else if (ev.type === 'window_barricaded') {
-        this.spawnParticles(ev.x, ev.y, ev.tier === 2 ? 'metal' : 'wood', 7, -Math.PI / 2);
+        this.spawnParticles(ev.x, ev.y, ev.tier === 2 ? 'metal' : 'wood', 9, -Math.PI / 2);
         this.texts.push({
           x: ev.x,
           y: ev.y - 14,
@@ -764,6 +817,15 @@ export class CutawayRenderer {
       pt.vy *= 0.9;
     }
 
+    for (let i = 0; i < MAX_KILL_POPS; i++) {
+      const kp = this.killPops[i];
+      if (!kp.active) continue;
+      kp.age += dtSec;
+      if (kp.age >= kp.maxAge) kp.active = false;
+    }
+    if (this.damagePulse > 0) this.damagePulse = Math.max(0, this.damagePulse - dtSec * 2.6);
+    if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dtSec);
+
     this.localPlayerId = localPlayerId;
     this.updateCamera(viewportW, viewportH, snap, interpolator, localPlayerId, nowMs, dtSec);
     const alpha = interpolator.getRenderAlpha(nowMs);
@@ -893,12 +955,24 @@ export class CutawayRenderer {
       this.drawGeneratorBeacon(ctx, snap, nowMs);
       this.actors.drawEnemyHealthBars(ctx, snap, interpolator);
       this.actors.drawNameplates(ctx, snap);
+      for (let i = 0; i < MAX_KILL_POPS; i++) {
+        const kp = this.killPops[i];
+        if (kp.active) drawWorldKillPop(ctx, kp.x, kp.y, kp.age / kp.maxAge, kp.heavy);
+      }
       this.drawFloatingTexts(ctx);
       this.drawAimSightline(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.actors.prune(snap);
       ctx.restore();
 
-      // 4. Screen-space reticle, backed directional chevrons & minimap
+      // 4. Screen-space damage vignette, reticle + reload arc, backed directional chevrons & minimap
+      const localPl = snap.players.find((p) => p.id === localPlayerId);
+      const lowHpHeartbeat = localPl && (localPl.status === 'downed' || (localPl.status === 'alive' && localPl.hp / localPl.maxHp <= 0.3))
+        ? 0.24 + 0.16 * (0.5 + 0.5 * Math.sin(nowMs * 0.0075))
+        : 0;
+      const vignetteIntensity = Math.min(1, Math.max(this.damagePulse, lowHpHeartbeat));
+      if (vignetteIntensity > 0.01) {
+        drawDamageVignette(ctx, viewportW, viewportH, vignetteIntensity);
+      }
       this.drawAimReticle(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.drawTacticalPings(ctx, nowMs);
       this.drawEdgeChevrons(ctx, viewportW, viewportH, snap, interpolator, localPlayerId, alpha, nowMs);
@@ -1754,15 +1828,22 @@ export class CutawayRenderer {
   }
 
   private drawFloatingTexts(ctx: CanvasRenderingContext2D): void {
-    ctx.font = '700 12px monospace';
+    ctx.font = '800 12px monospace';
     ctx.textAlign = 'center';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(10, 12, 14, 0.88)';
     for (const ft of this.texts) {
       const a = Math.max(0, 1 - ft.age / ft.maxAge);
+      const pop = ft.age < 0.14 ? 1 + 0.22 * (1 - ft.age / 0.14) : 1;
+      ctx.save();
       ctx.globalAlpha = a;
-      ctx.fillStyle = 'rgba(10, 12, 16, 0.78)';
-      ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+      ctx.translate(ft.x, ft.y);
+      if (pop > 1.005) ctx.scale(pop, pop);
+      ctx.strokeText(ft.text, 0, 0);
       ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, ft.x, ft.y);
+      ctx.fillText(ft.text, 0, 0);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
@@ -1881,6 +1962,25 @@ export class CutawayRenderer {
     ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+
+    // Hit / kill marker ticks around reticle
+    if (this.hitMarkerTimer > 0) {
+      drawHitMarker(ctx, rx, ry, this.hitMarkerTimer / this.hitMarkerMax, this.hitMarkerKind);
+    }
+
+    // Minimal radial reload progress arc around reticle (PC) or operator (touch)
+    if (local.reloadTimer > 0) {
+      const activeSlot = getActiveWeaponSlot(local);
+      const reloadSec = Math.max(0.1, WEAPONS[activeSlot.weaponId].reloadSec);
+      const progress = 1 - local.reloadTimer / reloadSec;
+      if (this.cursorActive) {
+        drawReloadArc(ctx, rx, ry, 16, progress);
+      } else {
+        const pos = interpolator.getInterpolatedPlayerPos(local, localPlayerId);
+        const sp = this.worldToScreen(pos.x, pos.y);
+        drawReloadArc(ctx, sp.x + this.shakeX, sp.y + this.shakeY, 22, progress);
+      }
+    }
   }
 
   /**

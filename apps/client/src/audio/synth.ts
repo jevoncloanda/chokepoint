@@ -62,11 +62,56 @@ export class TacticalAudio {
   private generatorHumTimer = 0;
   private tensionTimer = 0;
   private prepWarningPlayed = false;
+  private unlockListenersInstalled = false;
+  private lastDryFireMs = -1000;
+
+  installUnlockListeners(): void {
+    if (this.unlockListenersInstalled) return;
+    this.unlockListenersInstalled = true;
+    const onGesture = () => this.unlock();
+    window.addEventListener('pointerdown', onGesture, { capture: true, passive: true });
+    window.addEventListener('touchend', onGesture, { capture: true, passive: true });
+    window.addEventListener('click', onGesture, { capture: true, passive: true });
+    window.addEventListener('keydown', onGesture, { capture: true, passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || !this.ctx) return;
+      const state = this.ctx.state as AudioContextState | 'interrupted';
+      if (state === 'suspended' || state === 'interrupted') {
+        this.configureAudioSession();
+        void this.ctx.resume().catch(() => {});
+      }
+    });
+  }
+
+  private configureAudioSession(): void {
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession && nav.audioSession.type !== 'playback') {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignore unsupported or restricted audioSession environments.
+    }
+  }
+
+  private primeSilentBuffer(ctx: AudioContext): void {
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore if context is not yet ready.
+    }
+  }
 
   unlock(): void {
+    this.configureAudioSession();
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+      const state = this.ctx.state as AudioContextState | 'interrupted';
+      if (state === 'suspended' || state === 'interrupted') {
+        void this.ctx.resume().catch(() => {});
+        this.primeSilentBuffer(this.ctx);
       }
       return;
     }
@@ -105,6 +150,11 @@ export class TacticalAudio {
     this.ctx = ctx;
     this.masterGain = gain;
     this.noiseBuffer = buffer;
+    const state = ctx.state as AudioContextState | 'interrupted';
+    if (state === 'suspended' || state === 'interrupted') {
+      void ctx.resume().catch(() => {});
+    }
+    this.primeSilentBuffer(ctx);
   }
 
   setMuted(muted: boolean): void {
@@ -203,12 +253,70 @@ export class TacticalAudio {
     this.playToneSweep(1060, 860, 0.08, 'sine', 0.09, 0.066);
   }
 
-  playEvents(events: readonly SimEvent[], localPlayerId: string, listener?: { x: number; y: number }): void {
+  /** Soft, fatigue-free UI interaction cues routed through the master limiter & mute toggle. */
+  playUiClick(variant: 'tap' | 'confirm' | 'toggle' | 'switch' = 'tap'): void {
+    this.unlock();
+    if (!this.live || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const uiTone = (f0: number, f1: number, dur: number, type: OscillatorType, gain: number, delay = 0) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + delay;
+      const osc = this.ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, f1), t + dur);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(Math.max(0.0001, gain), t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + dur + 0.01);
+    };
+    if (variant === 'confirm') {
+      uiTone(520, 680, 0.042, 'triangle', 0.065);
+      uiTone(760, 860, 0.055, 'sine', 0.05, 0.036);
+    } else if (variant === 'toggle') {
+      uiTone(400, 250, 0.036, 'triangle', 0.055);
+    } else if (variant === 'switch') {
+      uiTone(880, 560, 0.028, 'triangle', 0.055);
+      uiTone(2100, 1500, 0.016, 'sine', 0.028, 0.008);
+    } else {
+      uiTone(560, 340, 0.024, 'triangle', 0.05);
+    }
+  }
+
+  /** Crisp dry-fire metallic striker click when pulling the trigger on an empty magazine. */
+  playDryFire(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastDryFireMs < 210) return;
+    this.lastDryFireMs = nowMs;
+    if (!this.live || !this.ctx) return;
+    this.noiseVoice(this.ctx.currentTime, Math.random() * 0.4, 'bandpass', 3200, 4.2, 0.14, 0.018);
+    this.playToneSweep(860, 420, 0.028, 'square', 0.09);
+  }
+
+  /** Faint metallic follower tick on the final 2-3 rounds of a magazine. */
+  private playLowAmmoTick(remainingMag: number): void {
+    if (!this.ctx) return;
+    const urgency = remainingMag <= 1 ? 1.0 : remainingMag === 2 ? 0.8 : 0.6;
+    const t = this.ctx.currentTime + 0.024;
+    this.noiseVoice(t, Math.random() * 0.4, 'bandpass', 3600, 5, 0.08 * urgency, 0.02);
+    this.playToneSweep(2350 + (3 - remainingMag) * 180, 1650, 0.032, 'triangle', 0.075 * urgency, 0.024);
+  }
+
+  playEvents(
+    events: readonly SimEvent[],
+    localPlayerId: string,
+    listener?: { x: number; y: number },
+    localMagAfterShot?: number,
+  ): void {
     if (!this.live) return;
 
     let shotsPlayed = 0;
     let hitsPlayed = 0;
     let lastShooter = '';
+    let lowAmmoTicked = false;
 
     for (const ev of events) {
       switch (ev.type) {
@@ -219,6 +327,15 @@ export class TacticalAudio {
           if (shotsPlayed < 3) {
             this.playGunshot(ev.weaponId, ev.playerId === localPlayerId ? 1.0 : 0.5);
             shotsPlayed += 1;
+          }
+          if (
+            !lowAmmoTicked &&
+            ev.playerId === localPlayerId &&
+            localMagAfterShot !== undefined &&
+            localMagAfterShot <= 3
+          ) {
+            lowAmmoTicked = true;
+            this.playLowAmmoTick(localMagAfterShot);
           }
           break;
         case 'enemy_shot':

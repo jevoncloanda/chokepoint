@@ -18,6 +18,7 @@ export interface LobbyCallbacks {
   onRoomConfigChange: (mapId: MapId, gameMode: GameMode, botCount?: number) => void;
   onStartHostedMatch: () => void;
   onCancelLobby: () => void;
+  onUiTap?: () => void;
 }
 
 const BOT_SETTING = 'chokepoint_ai_squad';
@@ -192,9 +193,13 @@ export class LobbyView {
     this.botSelect = this.el.querySelector<HTMLSelectElement>('[data-testid="ai-squad"]')!;
     this.hostBotSelect = this.el.querySelector<HTMLSelectElement>('[data-testid="host-ai-squad"]')!;
     this.botSelect.value = this.hostBotSelect.value = String(loadBotCount());
-    this.botSelect.addEventListener('change', () => this.saveBotCount(this.botSelect.value));
+    this.botSelect.addEventListener('change', () => {
+      this.saveBotCount(this.botSelect.value);
+      this.callbacks.onUiTap?.();
+    });
     this.hostBotSelect.addEventListener('change', () => {
       this.saveBotCount(this.hostBotSelect.value);
+      this.callbacks.onUiTap?.();
       this.callbacks.onRoomConfigChange(this.selectedMap, this.selectedMode, Number(this.hostBotSelect.value));
     });
 
@@ -202,22 +207,26 @@ export class LobbyView {
     this.el.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.setSelection(btn.dataset.map as MapId, this.selectedMode);
+        this.callbacks.onUiTap?.();
       });
     });
     this.el.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.setSelection(this.selectedMap, btn.dataset.mode as GameMode);
+        this.callbacks.onUiTap?.();
       });
     });
     this.el.querySelectorAll<HTMLButtonElement>('[data-host-map]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.setSelection(btn.dataset.hostMap as MapId, this.selectedMode);
+        this.callbacks.onUiTap?.();
         this.callbacks.onRoomConfigChange(this.selectedMap, this.selectedMode);
       });
     });
     this.el.querySelectorAll<HTMLButtonElement>('[data-host-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.setSelection(this.selectedMap, btn.dataset.hostMode as GameMode);
+        this.callbacks.onUiTap?.();
         this.callbacks.onRoomConfigChange(this.selectedMap, this.selectedMode);
       });
     });
@@ -291,16 +300,24 @@ export class LobbyView {
     this.selectedMap = mapId;
     this.selectedMode = gameMode;
     this.el.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((b) => {
-      b.classList.toggle('is-active', b.dataset.map === mapId);
+      const active = b.dataset.map === mapId;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
     this.el.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
-      b.classList.toggle('is-active', b.dataset.mode === gameMode);
+      const active = b.dataset.mode === gameMode;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
     this.el.querySelectorAll<HTMLButtonElement>('[data-host-map]').forEach((b) => {
-      b.classList.toggle('is-active', b.dataset.hostMap === mapId);
+      const active = b.dataset.hostMap === mapId;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
     this.el.querySelectorAll<HTMLButtonElement>('[data-host-mode]').forEach((b) => {
-      b.classList.toggle('is-active', b.dataset.hostMode === gameMode);
+      const active = b.dataset.hostMode === gameMode;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
     this.refreshBestBadges();
   }

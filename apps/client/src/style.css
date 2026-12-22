@@ -5,6 +5,8 @@
   --panel-elev: #1d201c;
   --panel-border: #3a3830;
   --panel-border-hi: #545044;
+  --bevel-hi: rgba(216, 210, 197, 0.09);
+  --bevel-lo: rgba(0, 0, 0, 0.58);
   --bone: #d8d2c5;
   --ash: #908b7e;
   --crimson: #9b2c2c;
@@ -73,20 +75,72 @@ body,
 .screen-vignette.is-low-hp {
   background: radial-gradient(
     ellipse at 50% 50%,
-    rgba(0, 0, 0, 0) 42%,
-    rgba(110, 18, 18, 0.34) 76%,
-    rgba(72, 10, 10, 0.78) 100%
+    rgba(0, 0, 0, 0) 52%,
+    rgba(115, 20, 20, 0.24) 80%,
+    rgba(76, 10, 10, 0.58) 100%
   );
-  animation: bloodPulse 1.35s ease-in-out infinite;
+  animation: bloodPulse 1.25s ease-in-out infinite;
 }
 
 @keyframes bloodPulse {
   0%,
   100% {
-    opacity: 0.72;
+    opacity: 0.65;
   }
   50% {
     opacity: 1;
+  }
+}
+
+@keyframes uiFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cardRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bannerDrop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes toastPop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes lowAmmoPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
   }
 }
 
@@ -116,7 +170,11 @@ body,
   border-top: 3px solid var(--crimson);
   border-radius: 3px;
   padding: 16px 18px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.65), 0 14px 36px rgba(0, 0, 0, 0.75);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.65),
+    0 14px 36px rgba(0, 0, 0, 0.75);
+  animation: cardRise 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .lobby-header {
@@ -160,10 +218,15 @@ body,
   border-radius: 2px;
   padding: 2px;
   gap: 2px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
 }
 
 .seg-btn {
-  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ash);
   font-family: inherit;
@@ -173,11 +236,23 @@ body,
   padding: 6px 9px;
   border-radius: 2px;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 80ms ease;
+}
+
+.seg-btn:hover:not(.is-active) {
+  color: var(--bone);
+  background: rgba(216, 210, 197, 0.05);
+}
+
+.seg-btn:active {
+  transform: scale(0.97);
 }
 
 .seg-btn.is-active {
   background: var(--crimson);
+  border-color: rgba(216, 210, 197, 0.18);
   color: var(--bone);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .checkpoint-banner {
@@ -244,7 +319,10 @@ input[type='password']:focus {
   flex-direction: column;
   gap: 9px;
   min-width: 0;
-  box-shadow: inset 0 1px 0 rgba(216, 210, 197, 0.04);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo),
+    0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 .primary-card {
@@ -269,6 +347,7 @@ input[type='password']:focus {
   background: rgba(155, 44, 44, 0.22);
   border: 1px solid rgba(155, 44, 44, 0.6);
   color: var(--bone);
+  font-variant-numeric: tabular-nums;
 }
 
 .card-sub,
@@ -305,6 +384,14 @@ input[type='password']:focus {
   color: var(--bone);
   background: #222520;
   text-transform: uppercase;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+}
+
+.btn:active {
+  transform: scale(0.98);
 }
 
 .btn.is-loading {
@@ -372,6 +459,10 @@ input[type='password']:focus {
   border: 1px solid var(--panel-border);
   border-radius: 2px;
   padding: 13px;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo);
+  animation: cardRise 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .waiting-top {
@@ -462,6 +553,10 @@ input[type='password']:focus {
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    0 6px 18px rgba(0, 0, 0, 0.6);
+  animation: toastPop 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
   z-index: 55;
 }
 
@@ -493,7 +588,7 @@ input[type='password']:focus {
 }
 
 .squad-pill {
-  background: var(--grunge), rgba(16, 18, 16, 0.9);
+  background: var(--grunge), rgba(16, 18, 16, 0.92);
   border: 1px solid var(--panel-border);
   border-left: 2px solid var(--panel-border-hi);
   border-radius: 2px;
@@ -503,6 +598,9 @@ input[type='password']:focus {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo);
 }
 
 .squad-pill.is-local {
@@ -559,6 +657,12 @@ input[type='password']:focus {
   border: 1px solid var(--tungsten);
   color: var(--tungsten-bright);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo),
+    0 2px 8px rgba(0, 0, 0, 0.45);
+  transition: border-color 180ms ease, color 180ms ease, background-color 180ms ease;
 }
 
 .phase-pill.is-wave {
@@ -600,6 +704,10 @@ input[type='password']:focus {
   border-radius: 2px;
   background: var(--grunge), rgba(16, 18, 16, 0.96);
   border: 1px solid var(--panel-border);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    0 6px 16px rgba(0, 0, 0, 0.55);
+  animation: uiFadeIn 120ms ease-out both;
   z-index: 5;
 }
 
@@ -616,6 +724,8 @@ input[type='password']:focus {
   border: 1px solid var(--panel-border);
   color: var(--ash);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 1px 0 var(--bevel-hi);
 }
 
 .hud-btn {
@@ -631,21 +741,40 @@ input[type='password']:focus {
   letter-spacing: 0.08em;
   cursor: pointer;
   white-space: nowrap;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
 }
 
 .hud-btn:hover {
   border-color: var(--panel-border-hi);
 }
 
+.hud-btn:active {
+  transform: scale(0.96);
+}
+
 .ready-btn {
   border-color: var(--tungsten);
   color: var(--tungsten-bright);
+  font-variant-numeric: tabular-nums;
 }
 
 .ready-btn.is-active {
-  background: var(--crimson);
+  background: linear-gradient(180deg, rgba(62, 102, 65, 0.94), rgba(38, 66, 40, 0.96));
+  border-color: #7eb881;
+  color: #eef5ee;
+  box-shadow:
+    inset 0 1px 0 rgba(214, 244, 216, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(126, 184, 129, 0.28);
+}
+
+.ready-btn.is-outside {
+  background: rgba(124, 34, 34, 0.92);
   border-color: var(--crimson-bright);
-  color: var(--bone);
+  color: #f8d4d4;
 }
 
 /* Upper-band Boss HP Bar */
@@ -673,6 +802,7 @@ input[type='password']:focus {
   font-weight: 900;
   letter-spacing: 0.14em;
   color: #e6a8a8;
+  font-variant-numeric: tabular-nums;
 }
 
 .boss-bar-track {
@@ -695,7 +825,7 @@ input[type='password']:focus {
   left: 0;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   background: var(--grunge), rgba(16, 18, 16, 0.95);
   border: 1px solid var(--tungsten);
   border-radius: 2px;
@@ -708,6 +838,11 @@ input[type='password']:focus {
   color: var(--bone);
   max-width: calc(100% - 24px - var(--safe-l) - var(--safe-r));
   width: max-content;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo),
+    0 4px 12px rgba(0, 0, 0, 0.55);
+  transition: opacity 110ms ease, border-color 120ms ease;
   z-index: 2;
 }
 
@@ -719,6 +854,8 @@ input[type='password']:focus {
 
 .prompt-icon {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
   color: var(--tungsten-bright);
 }
@@ -727,6 +864,7 @@ input[type='password']:focus {
   flex: 0 0 auto;
   color: var(--tungsten-bright);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .prompt-text {
@@ -746,7 +884,9 @@ input[type='password']:focus {
   width: 20px;
   height: 20px;
   border-radius: 2px;
-  background: var(--tungsten);
+  background: linear-gradient(180deg, var(--tungsten-bright), var(--tungsten));
+  border: 1px solid rgba(255, 240, 200, 0.32);
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.34);
   color: #101210;
   font-size: 11px;
   font-weight: 900;
@@ -788,6 +928,11 @@ input[type='password']:focus {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo),
+    0 2px 6px rgba(0, 0, 0, 0.4);
+  transition: border-color 120ms ease, background-color 120ms ease, transform 80ms ease;
 }
 
 button.slot-chip {
@@ -798,10 +943,27 @@ button.slot-chip {
   cursor: pointer;
 }
 
+button.slot-chip:active {
+  transform: scale(0.97);
+}
+
 .slot-chip.active {
   border-color: var(--tungsten);
   border-bottom: 2px solid var(--crimson-bright);
-  background: var(--grunge), rgba(26, 28, 24, 0.96);
+  background: var(--grunge), rgba(26, 29, 24, 0.97);
+  box-shadow:
+    inset 0 1px 0 rgba(207, 160, 78, 0.28),
+    inset 0 -1px 0 var(--bevel-lo),
+    0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.slot-chip.active .slot-key {
+  color: var(--tungsten-bright);
+}
+
+.slot-chip.is-dry-flash {
+  border-color: var(--crimson-bright);
+  background: var(--grunge), rgba(74, 18, 18, 0.94);
 }
 
 .slot-chip.stim-active,
@@ -825,11 +987,24 @@ button.slot-chip {
   font-weight: 800;
   color: var(--bone);
   overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 .slot-val small {
   color: var(--tungsten-bright);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  transition: color 120ms ease;
+}
+
+.slot-val small.is-low-ammo {
+  color: #f59e0b;
+  animation: lowAmmoPulse 1.05s ease-in-out infinite;
+}
+
+.slot-val small.is-empty-ammo {
+  color: #f87171;
+  animation: lowAmmoPulse 0.7s ease-in-out infinite;
 }
 
 /* Reserve the combined width of the utility buttons, including touch targets. */
@@ -855,6 +1030,7 @@ button.slot-chip {
   font-size: 11px;
   font-weight: 800;
   line-height: 1.1;
+  font-variant-numeric: tabular-nums;
   color: var(--bone);
   background: rgba(8, 9, 8, 0.72);
   border: 1px solid #3a3d36;
@@ -862,6 +1038,11 @@ button.slot-chip {
   pointer-events: auto;
   touch-action: manipulation;
   cursor: pointer;
+  transition: border-color 110ms ease, background-color 110ms ease, opacity 120ms ease, transform 80ms ease;
+}
+
+.util-chip:active {
+  transform: scale(0.95);
 }
 
 .util-chip .control-icon {
@@ -876,8 +1057,10 @@ button.slot-chip {
 
 .util-chip.is-active {
   border-color: var(--tungsten-bright);
-  background: rgba(30, 32, 26, 0.96);
-  box-shadow: inset 0 -2px 0 var(--crimson-bright);
+  background: rgba(34, 36, 28, 0.98);
+  box-shadow:
+    inset 0 1px 0 rgba(207, 160, 78, 0.36),
+    inset 0 -2px 0 var(--crimson-bright);
 }
 
 .util-chip.is-live {
@@ -904,6 +1087,7 @@ button.slot-chip {
   letter-spacing: 0.14em;
   white-space: nowrap;
   pointer-events: none;
+  animation: bannerDrop 160ms ease-out both;
   z-index: 2;
 }
 
@@ -925,6 +1109,7 @@ button.slot-chip {
   align-items: center;
   justify-content: center;
   pointer-events: auto;
+  animation: uiFadeIn 160ms ease-out both;
   z-index: 40;
 }
 
@@ -940,7 +1125,11 @@ button.slot-chip {
   display: flex;
   flex-direction: column;
   gap: 11px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.78);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    inset 0 -1px 0 var(--bevel-lo),
+    0 16px 40px rgba(0, 0, 0, 0.78);
+  animation: cardRise 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .gameover-overlay.is-victory .gameover-card {
@@ -1007,6 +1196,7 @@ button.slot-chip {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  box-shadow: inset 0 1px 0 var(--bevel-hi);
 }
 
 .stat-k {
@@ -1021,6 +1211,7 @@ button.slot-chip {
   font-weight: 900;
   letter-spacing: 0.08em;
   color: var(--bone);
+  font-variant-numeric: tabular-nums;
 }
 
 .postrun-actions {
@@ -1476,7 +1667,7 @@ button.slot-chip {
 
 .map-best {
   display: inline-block;
-  margin-left: 5px;
+  margin-left: 2px;
   padding: 1px 4px;
   border-radius: 2px;
   background: rgba(184, 137, 58, 0.22);
@@ -1485,6 +1676,7 @@ button.slot-chip {
   font-size: 0.85em;
   font-weight: 900;
   letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
   vertical-align: middle;
 }
 
@@ -1534,6 +1726,7 @@ button.slot-chip {
   letter-spacing: 0.2em;
   white-space: nowrap;
   pointer-events: none;
+  animation: bannerDrop 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
   z-index: 2;
 }
 
@@ -1628,7 +1821,31 @@ button.slot-chip {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .touch-chip.is-reloading .control-icon { animation: none; }
+  .touch-chip.is-reloading .control-icon,
+  .screen-vignette.is-low-hp,
+  .slot-val small.is-low-ammo,
+  .slot-val small.is-empty-ammo,
+  .lobby-shell,
+  .lobby-waiting,
+  .copy-toast,
+  .exposure-pill,
+  .night-banner,
+  .gameover-overlay,
+  .gameover-card,
+  #tactical-ping-choices {
+    animation: none !important;
+  }
+
+  .btn,
+  .seg-btn,
+  .hud-btn,
+  .slot-chip,
+  .util-chip,
+  .phase-pill,
+  .interact-prompt,
+  .screen-vignette {
+    transition: none !important;
+  }
 }
 
 .hud-btn,
@@ -1683,7 +1900,12 @@ button.slot-chip,
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--panel-border);
+  border-radius: 2px;
   background: rgba(16, 18, 16, 0.96);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-hi),
+    0 6px 16px rgba(0, 0, 0, 0.55);
+  animation: uiFadeIn 120ms ease-out both;
 }
 @media (pointer: coarse) {
   .tactical-ping-menu .hud-btn { min-height: 40px; }
