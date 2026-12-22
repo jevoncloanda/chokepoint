@@ -37,9 +37,10 @@ export interface LocomotionBody {
   dashDirY: number;
 }
 
-export function playerMoveSpeed(status: PlayerStatus, weaponId: WeaponId, stimTimer: number): number {
+export function playerMoveSpeed(status: PlayerStatus, weaponId: WeaponId, stimTimer: number, firing = false): number {
   if (status === 'downed') return PLAYER_DOWNED_SPEED;
-  const weaponWeight = WEAPONS[weaponId].moveSpeedMul;
+  const def = WEAPONS[weaponId];
+  const weaponWeight = firing && def.firingMoveSpeedMul !== undefined ? def.firingMoveSpeedMul : def.moveSpeedMul;
   const stimMul = stimTimer > 0 ? 1.32 : 1.0;
   return PLAYER_SPEED * weaponWeight * stimMul;
 }

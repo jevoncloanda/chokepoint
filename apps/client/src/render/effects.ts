@@ -456,3 +456,47 @@ export function drawWorldKillPop(
   ctx.stroke();
   ctx.restore();
 }
+
+/**
+ * Faint dashed parabolic trajectory arc + blast-radius landing ring for Frag Grenade aim & flight.
+ * No canvas blur filters, zero allocations.
+ */
+export function drawFragTrajectory(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  blastRadius: number,
+  cancelled: boolean,
+): void {
+  const dist = Math.hypot(tx - sx, ty - sy);
+  const arcLift = Math.min(54, Math.max(14, dist * 0.16));
+  const mx = (sx + tx) * 0.5;
+  const my = (sy + ty) * 0.5 - arcLift;
+
+  ctx.save();
+  ctx.setLineDash([6, 5]);
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = cancelled ? 'rgba(148, 163, 184, 0.36)' : 'rgba(208, 170, 96, 0.62)';
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.quadraticCurveTo(mx, my, tx, ty);
+  ctx.stroke();
+
+  ctx.setLineDash([8, 6]);
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = cancelled ? 'rgba(148, 163, 184, 0.28)' : 'rgba(197, 48, 48, 0.58)';
+  ctx.fillStyle = cancelled ? 'rgba(148, 163, 184, 0.05)' : 'rgba(158, 58, 47, 0.12)';
+  ctx.beginPath();
+  ctx.arc(tx, ty, blastRadius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.setLineDash([]);
+  ctx.fillStyle = cancelled ? 'rgba(148, 163, 184, 0.55)' : '#e7e1d6';
+  ctx.beginPath();
+  ctx.arc(tx, ty, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}

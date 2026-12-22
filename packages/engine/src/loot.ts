@@ -1,5 +1,13 @@
-import { addUtilityCharges, createWeaponSlot, PRIMARY_WEAPONS, WEAPONS } from './combat.js';
-import { clamp, distSq, resolveEntityCollisions } from './map.js';
+import {
+  addUtilityCharges,
+  createWeaponSlot,
+  getWeaponEffectiveMagSize,
+  getWeaponTier,
+  LEGENDARY_WEAPONS,
+  STANDARD_PRIMARY_WEAPONS,
+  WEAPONS,
+} from './combat.js';
+import { clamp, distSq, isInsideCompound, resolveEntityCollisions } from './map.js';
 import { Rng } from './rng.js';
 import {
   AUTO_PICKUP_RADIUS,
@@ -21,9 +29,9 @@ export const CONTAINER_PROMPTS: Record<LootContainerKind, string> = {
   supply_crate: 'Open Supply Crate',
 };
 
-const PATROL_WEAPONS = ['glock17', 'mp5', 'm870'] as const;
-const FIELD_WEAPONS = ['m870', 'mp5', 'ak47'] as const;
-const HEAVY_WEAPONS = ['m24', 'm249'] as const;
+const PATROL_WEAPONS = ['glock17', 'mp5', 'm870', 'vector'] as const;
+const FIELD_WEAPONS = ['m870', 'mp5', 'ak47', 'm4a1', 'vector'] as const;
+const HEAVY_WEAPONS = ['m24', 'm249', 'aa12'] as const;
 const FIELD_UTILITIES: readonly UtilityType[] = ['frag', 'stim', 'medkit'];
 
 export function spawnContainersForPrep(state: GameState, map: MapDef): void {
@@ -77,10 +85,17 @@ export function openContainer(
 
   switch (container.kind) {
     case 'weapon_case': {
+      const outer = !map.training && !isInsideCompound(container.x, container.y, map);
+      const legendaryOdds = outer ? Math.min(0.22, 0.07 + (state.wave - 1) * 0.025) : 0;
       const heavyOdds = Math.min(0.62, 0.14 + (state.wave - 1) * 0.055);
-      const weaponId = map.training ? 'mp5'
-        : rng.next() < heavyOdds ? rng.pick(HEAVY_WEAPONS) : rng.pick(FIELD_WEAPONS);
-      dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId }, { kind: 'ammo', amount: rng.int(26, 46) });
+      const weaponId = map.training
+        ? 'mp5'
+        : outer && rng.next() < legendaryOdds
+          ? rng.pick(LEGENDARY_WEAPONS)
+          : rng.next() < heavyOdds
+            ? rng.pick(HEAVY_WEAPONS)
+            : rng.pick(FIELD_WEAPONS);
+      dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId, weaponTier: 1 }, { kind: 'ammo', amount: rng.int(26, 46) });
       break;
     }
     case 'med_cabinet':
@@ -103,7 +118,7 @@ export function openContainer(
     case 'supply_crate':
       dropsToSpawn.push({ kind: 'salvage', amount: rng.int(14, 28) }, { kind: 'ammo', amount: rng.int(16, 34) });
       if (rng.next() < 0.52) dropsToSpawn.push({ kind: 'utility', amount: 1, utilityType: rng.pick(FIELD_UTILITIES) });
-      else if (rng.next() < 0.24) dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId: rng.pick(PRIMARY_WEAPONS) });
+      else if (rng.next() < 0.24) dropsToSpawn.push({ kind: 'weapon', amount: 1, weaponId: rng.pick(STANDARD_PRIMARY_WEAPONS), weaponTier: 1 });
       break;
   }
 
@@ -181,13 +196,16 @@ export function pickupInteractiveDrop(
 
   if (drop.kind === 'weapon' && drop.weaponId) {
     const weapon = WEAPONS[drop.weaponId];
+    const dropTier = drop.weaponTier === 2 || drop.weaponTier === 3 ? drop.weaponTier : 1;
     if (weapon.slot === 'sidearm') {
-      if (player.sidearm.mag >= weapon.magSize) return false;
-      player.sidearm = createWeaponSlot(drop.weaponId);
+      const sideCap = getWeaponEffectiveMagSize(player.sidearm);
+      const sideTier = getWeaponTier(player.sidearm);
+      if (player.sidearm.mag >= sideCap && dropTier <= sideTier) return false;
+      player.sidearm = createWeaponSlot(drop.weaponId, Math.max(sideTier, dropTier) as 1 | 2 | 3);
       if (player.activeSlot === 'sidearm') player.reloadTimer = 0;
     } else {
       const previous = player.primary;
-      player.primary = createWeaponSlot(drop.weaponId);
+      player.primary = createWeaponSlot(drop.weaponId, dropTier);
       player.activeSlot = 'primary';
       player.reloadTimer = 0;
       if (previous) {
@@ -198,6 +216,7 @@ export function pickupInteractiveDrop(
           y: drop.y,
           amount: 1,
           weaponId: previous.weaponId,
+          weaponTier: getWeaponTier(previous),
         });
       }
     }

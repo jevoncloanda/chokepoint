@@ -4,12 +4,13 @@ import {
   CONTAINER_PROMPTS,
   DAWN_DURATION_SEC,
   DEFAULT_MAP,
+  FRAG_BLAST_RADIUS,
   GENERATOR_WARNING_SEC,
   getActiveWeaponSlot,
   getMapById,
+  getWeaponEffectiveReloadSec,
   getWorkbenchUpgradeCost,
   MARKSMAN_LOCK_SEC,
-  WEAPONS,
   WORKLAMP_LIGHT_RADIUS,
   type EnemyKind,
   type LootContainerKind,
@@ -27,6 +28,7 @@ import {
   ambientLampFlicker,
   drawDamageVignette,
   drawExteriorNightParticles,
+  drawFragTrajectory,
   drawHitMarker,
   drawLampDust,
   drawOrganicAcidGlobule,
@@ -58,9 +60,14 @@ const SHAKE_BY_WEAPON: Record<WeaponId, number> = {
   glock17: 1.2,
   mp5: 0.9,
   ak47: 1.8,
+  m4a1: 1.4,
+  vector: 0.75,
+  aa12: 2.7,
   m870: 3.6,
   m24: 3.2,
   m249: 1.4,
+  m82a1: 4.8,
+  mk48: 1.8,
 };
 const CONTAINER_ART: Record<LootContainerKind, { w: number; h: number; corner: number; scale: number; body: string; dot: string }> = {
   weapon_case: { w: 60, h: 23, corner: 3, scale: 0.84, body: '#46533b', dot: '#d77852' },
@@ -186,6 +193,7 @@ export class CutawayRenderer {
   private cursorScreenX = 0;
   private cursorScreenY = 0;
   private cursorActive = false;
+  private fragPreview: { sx: number; sy: number; tx: number; ty: number; cancelled: boolean } | null = null;
 
   private tracers: TracerFx[] = [];
   private explosions: ExplosionFx[] = [];
@@ -394,7 +402,7 @@ export class CutawayRenderer {
         this.generatorWarningUntil = 0;
         this.generatorDamageUntil = 0;
       } else if (ev.type === 'shot') {
-        const dur = ev.weaponId === 'm24' ? 0.17 : ev.weaponId === 'm870' ? 0.11 : 0.095;
+        const dur = ev.weaponId === 'm82a1' ? 0.24 : ev.weaponId === 'm24' ? 0.17 : ev.weaponId === 'm870' || ev.weaponId === 'aa12' ? 0.11 : 0.095;
         // Anchor the tracer & flash to the drawn barrel tip (visual only; hits stay engine-side).
         let x1 = ev.x1;
         let y1 = ev.y1;
@@ -628,6 +636,10 @@ export class CutawayRenderer {
     this.cursorScreenX = x;
     this.cursorScreenY = y;
     this.cursorActive = active;
+  }
+
+  setFragPreview(preview: { sx: number; sy: number; tx: number; ty: number; cancelled: boolean } | null): void {
+    this.fragPreview = preview;
   }
 
   setDevicePixelRatio(dpr: number): void {
@@ -902,7 +914,7 @@ export class CutawayRenderer {
       this.drawWorkbenchOverlay(ctx, snap);
       this.drawGenerator(ctx, snap, nowMs);
       this.drawContainers(ctx, snap, localPlayerId, halfW, halfH);
-      this.drawDrops(ctx, snap, halfW, halfH);
+      this.drawDrops(ctx, snap, halfW, halfH, nowMs);
       this.actors.drawEnemies(ctx, snap, interpolator, dtSec, nowMs);
       this.actors.drawPlayers(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.drawProjectiles(ctx, snap, nowMs);
@@ -962,6 +974,17 @@ export class CutawayRenderer {
         if (kp.active) drawWorldKillPop(ctx, kp.x, kp.y, kp.age / kp.maxAge, kp.heavy);
       }
       this.drawFloatingTexts(ctx);
+      if (this.fragPreview) {
+        drawFragTrajectory(
+          ctx,
+          this.fragPreview.sx,
+          this.fragPreview.sy,
+          this.fragPreview.tx,
+          this.fragPreview.ty,
+          FRAG_BLAST_RADIUS,
+          this.fragPreview.cancelled,
+        );
+      }
       this.drawAimSightline(ctx, snap, interpolator, localPlayerId, localAimAngle);
       this.actors.prune(snap);
       ctx.restore();
@@ -1607,10 +1630,10 @@ export class CutawayRenderer {
     }
   }
 
-  private drawDrops(ctx: CanvasRenderingContext2D, snap: Snapshot, halfW: number, halfH: number): void {
+  private drawDrops(ctx: CanvasRenderingContext2D, snap: Snapshot, halfW: number, halfH: number, nowMs: number): void {
     for (const drop of snap.drops) {
       if (Math.abs(drop.x - this.camX) > halfW + 40 || Math.abs(drop.y - this.camY) > halfH + 24) continue;
-      this.floorPickups.draw(ctx, drop);
+      this.floorPickups.draw(ctx, drop, nowMs);
     }
   }
 
@@ -1681,12 +1704,30 @@ export class CutawayRenderer {
         ctx.lineWidth = 1.5;
         ctx.stroke();
       } else {
-        ctx.fillStyle = '#1f2937';
+        // Frag grenade: draw subtle landing ring + ground shadow + parabolic arc lift
+        const maxTtl = pr.maxTtl ?? 1.05;
+        const frac = Math.max(0, Math.min(1, 1 - pr.ttl / Math.max(0.05, maxTtl)));
+        const lift = Math.sin(frac * Math.PI) * 28;
+        if (pr.targetX !== undefined && pr.targetY !== undefined) {
+          ctx.save();
+          ctx.setLineDash([6, 5]);
+          ctx.strokeStyle = 'rgba(197, 48, 48, 0.42)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(pr.targetX, pr.targetY, FRAG_BLAST_RADIUS * (0.28 + 0.72 * frac), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.fillStyle = 'rgba(8, 10, 12, 0.44)';
         ctx.beginPath();
-        ctx.arc(pr.x, pr.y, pr.radius, 0, Math.PI * 2);
+        ctx.ellipse(pr.x, pr.y + 3, pr.radius * 0.9, pr.radius * 0.55, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 2;
+        ctx.fillStyle = '#2e3826';
+        ctx.beginPath();
+        ctx.arc(pr.x, pr.y - lift, pr.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#d0aa60';
+        ctx.lineWidth = 1.8;
         ctx.stroke();
       }
     }
@@ -1709,16 +1750,19 @@ export class CutawayRenderer {
       } else if (tr.enemyKind === 'juggernaut') {
         headWidth = 3.6;
         coreColor = `rgba(251, 146, 60, ${a.toFixed(2)})`;
+      } else if (tr.weaponId === 'm82a1') {
+        headWidth = 5.4;
+        coreColor = `rgba(255, 240, 196, ${a.toFixed(2)})`;
       } else if (tr.weaponId === 'm24') {
         headWidth = 4.2;
         coreColor = `rgba(255, 251, 235, ${a.toFixed(2)})`;
-      } else if (tr.weaponId === 'm249') {
-        headWidth = 3.2;
+      } else if (tr.weaponId === 'm249' || tr.weaponId === 'mk48') {
+        headWidth = 3.4;
         coreColor = `rgba(251, 191, 36, ${a.toFixed(2)})`;
-      } else if (tr.weaponId === 'm870') {
+      } else if (tr.weaponId === 'm870' || tr.weaponId === 'aa12') {
         headWidth = 2.8;
         coreColor = `rgba(253, 186, 116, ${a.toFixed(2)})`;
-      } else if (tr.weaponId === 'mp5') {
+      } else if (tr.weaponId === 'mp5' || tr.weaponId === 'vector') {
         headWidth = 1.9;
         coreColor = `rgba(254, 240, 138, ${a.toFixed(2)})`;
       } else if (tr.hit) {
@@ -1726,7 +1770,7 @@ export class CutawayRenderer {
       }
 
       // Tapered wedge polygon (thick bright head, fine tail)
-      const tailStart = tr.weaponId === 'm24' ? 0 : Math.min(len * 0.25, 36);
+      const tailStart = tr.weaponId === 'm24' || tr.weaponId === 'm82a1' ? 0 : Math.min(len * 0.25, 36);
       const nx = -Math.sin(angle);
       const ny = Math.cos(angle);
       const tx1 = tr.x1 + Math.cos(angle) * tailStart;
@@ -1747,7 +1791,7 @@ export class CutawayRenderer {
         ctx.translate(tr.x1, tr.y1);
         ctx.rotate(angle);
         ctx.fillStyle = 'rgba(253, 224, 71, 0.92)';
-        if (tr.weaponId === 'm870') {
+        if (tr.weaponId === 'm870' || tr.weaponId === 'aa12') {
           // Broad flaring shotgun blast
           ctx.beginPath();
           ctx.moveTo(0, 0);
@@ -1756,15 +1800,16 @@ export class CutawayRenderer {
           ctx.lineTo(22, 11);
           ctx.closePath();
           ctx.fill();
-        } else if (tr.weaponId === 'm24') {
-          // Long narrow DMR lance
+        } else if (tr.weaponId === 'm24' || tr.weaponId === 'm82a1') {
+          // Long narrow DMR / anti-materiel lance
+          const lance = tr.weaponId === 'm82a1' ? 36 : 28;
           ctx.beginPath();
-          ctx.moveTo(0, -3);
-          ctx.lineTo(28, 0);
-          ctx.lineTo(0, 3);
+          ctx.moveTo(0, -4);
+          ctx.lineTo(lance, 0);
+          ctx.lineTo(0, 4);
           ctx.closePath();
           ctx.fill();
-        } else if (tr.weaponId === 'm249' || tr.weaponId === 'ak47') {
+        } else if (tr.weaponId === 'm249' || tr.weaponId === 'mk48' || tr.weaponId === 'ak47' || tr.weaponId === 'm4a1') {
           // Heavy multi-prong rifle/LMG flash
           ctx.beginPath();
           ctx.moveTo(0, -5);
@@ -1973,7 +2018,7 @@ export class CutawayRenderer {
     // Minimal radial reload progress arc around reticle (PC) or operator (touch)
     if (local.reloadTimer > 0) {
       const activeSlot = getActiveWeaponSlot(local);
-      const reloadSec = Math.max(0.1, WEAPONS[activeSlot.weaponId].reloadSec);
+      const reloadSec = Math.max(0.1, getWeaponEffectiveReloadSec(activeSlot));
       const progress = 1 - local.reloadTimer / reloadSec;
       if (this.cursorActive) {
         drawReloadArc(ctx, rx, ry, 16, progress);

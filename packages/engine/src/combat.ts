@@ -1,7 +1,11 @@
-import { closedDoorHitT, distSq, raycastWalls, rayCircleT, rayRectT } from './map.js';
+import { clamp, closedDoorHitT, distSq, raycastWalls, rayCircleT, rayRectT, resolveEntityCollisions } from './map.js';
 import { Rng } from './rng.js';
 import {
   EnemyState,
+  FRAG_BLAST_RADIUS,
+  FRAG_DEFAULT_RANGE,
+  FRAG_MAX_RANGE,
+  FRAG_MIN_RANGE,
   GameState,
   MapDef,
   PLAYER_MAX_HP,
@@ -13,9 +17,12 @@ import {
   UTILITY_ORDER,
   UtilityCounts,
   UtilityType,
+  WEAPON_UPGRADE_T2_COST,
+  WEAPON_UPGRADE_T3_COST,
   WeaponDef,
   WeaponId,
   WeaponSlotState,
+  WeaponTier,
 } from './types.js';
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
@@ -83,6 +90,54 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     pierce: 1,
     moveSpeedMul: 0.96,
   },
+  m4a1: {
+    id: 'm4a1',
+    name: 'M4A1',
+    slot: 'primary',
+    damage: 34,
+    pellets: 1,
+    spreadRad: 0.024,
+    fireIntervalSec: 0.125,
+    magSize: 30,
+    reloadSec: 1.6,
+    range: 780,
+    unlimitedReserve: false,
+    automatic: true,
+    pierce: 1,
+    moveSpeedMul: 0.98,
+  },
+  vector: {
+    id: 'vector',
+    name: 'Vector',
+    slot: 'primary',
+    damage: 18,
+    pellets: 1,
+    spreadRad: 0.072,
+    fireIntervalSec: 0.068,
+    magSize: 32,
+    reloadSec: 1.25,
+    range: 490,
+    unlimitedReserve: false,
+    automatic: true,
+    pierce: 1,
+    moveSpeedMul: 1.0,
+  },
+  aa12: {
+    id: 'aa12',
+    name: 'AA-12',
+    slot: 'primary',
+    damage: 16,
+    pellets: 5,
+    spreadRad: 0.26,
+    fireIntervalSec: 0.28,
+    magSize: 12,
+    reloadSec: 2.15,
+    range: 390,
+    unlimitedReserve: false,
+    automatic: true,
+    pierce: 1,
+    moveSpeedMul: 0.93,
+  },
   m24: {
     id: 'm24',
     name: 'M24 DMR',
@@ -115,15 +170,90 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     pierce: 1,
     moveSpeedMul: 0.84,
   },
+  m82a1: {
+    id: 'm82a1',
+    name: 'M82A1',
+    slot: 'primary',
+    damage: 175,
+    pellets: 1,
+    spreadRad: 0.006,
+    fireIntervalSec: 0.82,
+    magSize: 6,
+    reloadSec: 2.35,
+    range: 1120,
+    unlimitedReserve: false,
+    automatic: false,
+    pierce: 5,
+    moveSpeedMul: 0.88,
+    rarity: 'legendary',
+    knockback: 46,
+  },
+  mk48: {
+    id: 'mk48',
+    name: 'Mk48',
+    slot: 'primary',
+    damage: 34,
+    pellets: 1,
+    spreadRad: 0.075,
+    fireIntervalSec: 0.08,
+    magSize: 120,
+    reloadSec: 3.1,
+    range: 740,
+    unlimitedReserve: false,
+    automatic: true,
+    pierce: 1,
+    moveSpeedMul: 0.84,
+    firingMoveSpeedMul: 0.72,
+    rarity: 'legendary',
+  },
 };
 
-export const PRIMARY_WEAPONS: readonly WeaponId[] = ['m870', 'mp5', 'ak47', 'm24', 'm249'];
+export const STANDARD_PRIMARY_WEAPONS: readonly WeaponId[] = [
+  'm870',
+  'mp5',
+  'ak47',
+  'm4a1',
+  'vector',
+  'aa12',
+  'm24',
+  'm249',
+];
+export const LEGENDARY_WEAPONS: readonly WeaponId[] = ['m82a1', 'mk48'];
+export const PRIMARY_WEAPONS: readonly WeaponId[] = [...STANDARD_PRIMARY_WEAPONS, ...LEGENDARY_WEAPONS];
 
-export function createWeaponSlot(weaponId: WeaponId): WeaponSlotState {
-  return {
-    weaponId,
-    mag: WEAPONS[weaponId].magSize,
-  };
+export function isLegendaryWeapon(weaponId: WeaponId): boolean {
+  return WEAPONS[weaponId].rarity === 'legendary';
+}
+
+export function getWeaponTier(slot: WeaponSlotState): WeaponTier {
+  return slot.tier === 2 || slot.tier === 3 ? slot.tier : 1;
+}
+
+export function getWeaponEffectiveDamage(slot: WeaponSlotState): number {
+  const tier = getWeaponTier(slot);
+  return Math.round(WEAPONS[slot.weaponId].damage * (1 + (tier - 1) * 0.2));
+}
+
+export function getWeaponEffectiveMagSize(slot: WeaponSlotState): number {
+  const tier = getWeaponTier(slot);
+  return Math.round(WEAPONS[slot.weaponId].magSize * (1 + (tier - 1) * 0.15));
+}
+
+export function getWeaponEffectiveReloadSec(slot: WeaponSlotState): number {
+  const tier = getWeaponTier(slot);
+  return Math.round(WEAPONS[slot.weaponId].reloadSec * (1 - (tier - 1) * 0.1) * 100) / 100;
+}
+
+export function getWeaponUpgradeCost(tier: WeaponTier): number | null {
+  if (tier === 1) return WEAPON_UPGRADE_T2_COST;
+  if (tier === 2) return WEAPON_UPGRADE_T3_COST;
+  return null;
+}
+
+export function createWeaponSlot(weaponId: WeaponId, tier: WeaponTier = 1): WeaponSlotState {
+  const slot: WeaponSlotState = { weaponId, mag: 0, tier };
+  slot.mag = getWeaponEffectiveMagSize(slot);
+  return slot;
 }
 
 export function getActiveWeaponSlot(player: PlayerState): WeaponSlotState {
@@ -140,10 +270,11 @@ export function startReload(player: PlayerState, events: SimEvent[]): boolean {
   if (player.status === 'dead' || player.reloadTimer > 0) return false;
   const slot = getActiveWeaponSlot(player);
   const def = WEAPONS[slot.weaponId];
-  if (slot.mag >= def.magSize) return false;
+  const magCap = getWeaponEffectiveMagSize(slot);
+  if (slot.mag >= magCap) return false;
   if (!def.unlimitedReserve && player.ammo <= 0) return false;
 
-  player.reloadTimer = def.reloadSec;
+  player.reloadTimer = getWeaponEffectiveReloadSec(slot);
   events.push({ type: 'reload_start', playerId: player.id, weaponId: def.id });
   return true;
 }
@@ -157,11 +288,12 @@ export function updateReload(player: PlayerState, dt: number, events: SimEvent[]
 
   const slot = getActiveWeaponSlot(player);
   const def = WEAPONS[slot.weaponId];
-  const needed = def.magSize - slot.mag;
+  const magCap = getWeaponEffectiveMagSize(slot);
+  const needed = magCap - slot.mag;
   if (needed <= 0) return;
 
   if (def.unlimitedReserve) {
-    slot.mag = def.magSize;
+    slot.mag = magCap;
   } else {
     const take = Math.min(needed, player.ammo);
     slot.mag += take;
@@ -321,6 +453,20 @@ export function killEnemyAtIndex(
   if (enemy.kind === 'bomber') {
     triggerExplosion(state, enemy.x, enemy.y, 135, 84, enemy.id, events, true);
   }
+
+  // Wave 5+ Boss / HVT kills drop a rare found-only Legendary weapon.
+  if (state.wave >= 5 && (enemy.isBoss || enemy.kind === 'juggernaut' || enemy.kind === 'breacher')) {
+    const pickIdx = (state.seed + state.wave + state.nextEntitySeq) % LEGENDARY_WEAPONS.length;
+    state.drops.push({
+      id: `drop_${state.nextEntitySeq++}`,
+      kind: 'weapon',
+      x: enemy.x,
+      y: enemy.y,
+      amount: 1,
+      weaponId: LEGENDARY_WEAPONS[pickIdx],
+      weaponTier: 1,
+    });
+  }
 }
 
 export function isFrontalShieldHit(
@@ -444,15 +590,22 @@ export function fireWeapon(
       const hitX = startX + (endX - startX) * hit.t;
       const hitY = startY + (endY - startY) * hit.t;
 
-      let dmg = def.damage;
+      const baseDamage = getWeaponEffectiveDamage(slot);
+      let dmg = baseDamage;
       let blockedByShield = false;
       if (enemy.kind === 'shielder' && isFrontalShieldHit(enemy.angle, dirX, dirY)) {
-        dmg = Math.max(1, Math.round(def.damage * 0.3));
+        dmg = Math.max(1, Math.round(baseDamage * 0.3));
         blockedByShield = true;
       }
 
       anyEnemyHit = true;
       applyDamageToEnemy(state, enemy, dmg);
+      if (def.knockback && !blockedByShield && enemy.hp > 0) {
+        const kbPos = { x: enemy.x + dirX * def.knockback, y: enemy.y + dirY * def.knockback };
+        resolveEntityCollisions(kbPos, enemy.radius, map, state.barricades, true, state.interiorDoors);
+        enemy.x = kbPos.x;
+        enemy.y = kbPos.y;
+      }
       if (blockedByShield) {
         lastSurface = 'metal';
         events.push({ type: 'shield_block', enemyId: enemy.id, x: hitX, y: hitY });
@@ -485,7 +638,7 @@ export function fireWeapon(
       if (barrel && barrel.built && barrel.hp > 0) {
         endX = startX + (endX - startX) * barrelT;
         endY = startY + (endY - startY) * barrelT;
-        barrel.hp -= def.damage;
+        barrel.hp -= getWeaponEffectiveDamage(slot);
         events.push({
           type: 'shot',
           playerId: player.id,
@@ -573,7 +726,9 @@ export function selectActiveUtility(player: PlayerState, type: UtilityType): boo
 export function usePlayerUtility(
   state: GameState,
   player: PlayerState,
-  events: SimEvent[]
+  events: SimEvent[],
+  map?: MapDef,
+  throwTarget?: { x: number; y: number }
 ): boolean {
   if (player.status !== 'alive') return false;
   fallbackActiveUtility(player);
@@ -611,19 +766,54 @@ export function usePlayerUtility(
 
   player.utilities.frag -= 1;
   fallbackActiveUtility(player);
-  const speed = 390;
+
+  let angle = player.aimAngle;
+  let desiredDist = FRAG_DEFAULT_RANGE;
+  if (throwTarget && Number.isFinite(throwTarget.x) && Number.isFinite(throwTarget.y)) {
+    const dx = throwTarget.x - player.x;
+    const dy = throwTarget.y - player.y;
+    const rawDist = Math.hypot(dx, dy);
+    if (rawDist > 1) {
+      angle = Math.atan2(dy, dx);
+      desiredDist = clamp(rawDist, FRAG_MIN_RANGE, FRAG_MAX_RANGE);
+    }
+  }
+
+  const startX = player.x + Math.cos(angle) * 18;
+  const startY = player.y + Math.sin(angle) * 18;
+  let landX = player.x + Math.cos(angle) * desiredDist;
+  let landY = player.y + Math.sin(angle) * desiredDist;
+  if (map) {
+    const wallHit = raycastWalls(player.x, player.y, landX, landY, map, state);
+    if (wallHit.hit) {
+      landX = wallHit.x;
+      landY = wallHit.y;
+    }
+  }
+
+  const flightDist = Math.max(16, Math.hypot(landX - startX, landY - startY));
+  const ttl = Math.round(clamp(0.28 + flightDist / 560, 0.32, 1.05) * 100) / 100;
+  const vx = (landX - startX) / ttl;
+  const vy = (landY - startY) / ttl;
   const id = `proj_${state.nextEntitySeq++}`;
   state.projectiles.push({
     id,
     kind: 'frag',
     ownerId: player.id,
-    x: player.x + Math.cos(player.aimAngle) * 18,
-    y: player.y + Math.sin(player.aimAngle) * 18,
-    vx: Math.cos(player.aimAngle) * speed,
-    vy: Math.sin(player.aimAngle) * speed,
+    x: startX,
+    y: startY,
+    vx,
+    vy,
     radius: 7,
     damage: 145,
-    ttl: 1.05,
+    ttl,
+    maxTtl: ttl,
+    startX,
+    startY,
+    targetX: landX,
+    targetY: landY,
   });
   return true;
 }
+
+export { FRAG_BLAST_RADIUS };

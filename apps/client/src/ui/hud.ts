@@ -3,7 +3,10 @@ import {
   findBestInteractPrompt,
   getActiveWeaponSlot,
   getMapById,
+  getWeaponEffectiveMagSize,
+  getWeaponTier,
   isInsideCompound,
+  isLegendaryWeapon,
   MAX_PLAYERS,
   EXPOSURE_WARN_SEC,
   NIGHT_TWIST_LABELS,
@@ -20,7 +23,7 @@ import {
 import { recordCompletedRun } from '../storage/records';
 import { PostRunMenuView } from './menus';
 
-import { icon, type IconName } from './icons';
+import { icon, weaponIcon, type IconName } from './icons';
 
 export const UTILITY_NAMES: Record<UtilityType, string> = { medkit: 'Medkit', frag: 'Frag', stim: 'Stim' };
 import { placePopup, type Box } from './popup-position';
@@ -56,7 +59,15 @@ export class HudView {
   private minimapAnchor: { top: number; right: number } | null = null;
   private indicatorInsets: { left: number; right: number; top: number; bottom: number } | null = null;
   private cameraBand: { headerBottom: number; dockTop: number } | null = null;
-  private readonly loadoutSlots: Array<{ chip: HTMLElement; name: HTMLElement; detail: HTMLElement | null }>;
+  private readonly loadoutSlots: Array<{
+    chip: HTMLElement;
+    name: HTMLElement;
+    detail: HTMLElement | null;
+    iconWrap: HTMLElement | null;
+    tierPip: HTMLElement | null;
+  }>;
+  private readonly ammoVal: HTMLElement;
+  private readonly salvageVal: HTMLElement;
   private readonly loadoutStatus: HTMLElement;
   private readonly utilityChips: Array<{ type: UtilityType; chip: HTMLButtonElement; count: HTMLElement }>;
   private readonly exposurePill: HTMLElement;
@@ -159,12 +170,12 @@ export class HudView {
       </button>
       <div class="loadout-bar" data-testid="loadout-bar">
         <button type="button" class="slot-chip" data-swap aria-pressed="false">
-          <span class="slot-key">PRI</span>
-          <span class="slot-val"><span></span> <small></small></span>
+          <span class="slot-head"><span class="slot-key">PRI</span><span class="tier-pip" hidden>T1</span></span>
+          <span class="slot-val"><span class="weapon-icon-wrap" hidden></span><span class="weapon-name"></span> <small></small></span>
         </button>
         <button type="button" class="slot-chip" data-swap aria-pressed="true">
-          <span class="slot-key">SIDE</span>
-          <span class="slot-val"><span>G17</span> <small></small></span>
+          <span class="slot-head"><span class="slot-key">SIDE</span><span class="tier-pip">T1</span></span>
+          <span class="slot-val"><span class="weapon-icon-wrap" data-weapon="glock17">${weaponIcon('glock17')}</span><span class="weapon-name">G17</span> <small></small></span>
         </button>
         <div class="slot-chip util-group" data-testid="util-dock">
           <span class="slot-key">UTIL</span>
@@ -175,7 +186,7 @@ export class HudView {
         </div>
         <div class="slot-chip resource-chip">
           <span class="slot-key">RES</span>
-          <span class="slot-val"><span></span></span>
+          <span class="slot-val res-vals"><span class="res-item" title="Reserve Ammo">${icon('ammo')}<b data-res="ammo">0</b></span><span class="res-item" title="Salvage">${icon('salvage')}<b data-res="salvage">0</b></span></span>
         </div>
       </div>
     `;
@@ -206,9 +217,13 @@ export class HudView {
     this.exposurePill = this.el.querySelector<HTMLElement>('[data-testid="exposure-pill"]')!;
     this.loadoutSlots = [...this.loadoutEl.querySelectorAll<HTMLElement>('.slot-chip')].map((chip) => ({
       chip,
-      name: chip.querySelector<HTMLElement>('.slot-val > span')!,
+      name: chip.querySelector<HTMLElement>('.weapon-name') ?? chip.querySelector<HTMLElement>('.slot-val > span')!,
       detail: chip.querySelector<HTMLElement>('.slot-val > small'),
+      iconWrap: chip.querySelector<HTMLElement>('.weapon-icon-wrap'),
+      tierPip: chip.querySelector<HTMLElement>('.tier-pip'),
     }));
+    this.ammoVal = this.loadoutEl.querySelector<HTMLElement>('[data-res="ammo"]')!;
+    this.salvageVal = this.loadoutEl.querySelector<HTMLElement>('[data-res="salvage"]')!;
     this.loadoutStatus = this.loadoutEl.querySelector<HTMLElement>('.resource-chip .slot-key')!;
     this.topBar = this.el.querySelector<HTMLElement>('.hud-top')!;
     const invalidateLayout = () => {
@@ -608,24 +623,50 @@ export class HudView {
       const activeDef = WEAPONS[activeSlot.weaponId];
       const primaryDef = localPlayer.primary ? WEAPONS[localPlayer.primary.weaponId] : null;
       const primaryName = primaryDef ? primaryDef.name : 'EMPTY';
+      const primaryMagCap = localPlayer.primary ? getWeaponEffectiveMagSize(localPlayer.primary) : 0;
       const primaryMag = localPlayer.primary && primaryDef
-        ? `${localPlayer.primary.mag}/${primaryDef.magSize}`
+        ? `${localPlayer.primary.mag}/${primaryMagCap}`
         : '--';
-      const sidearmMagSize = WEAPONS.glock17.magSize;
+      const sidearmMagSize = getWeaponEffectiveMagSize(localPlayer.sidearm);
       const sidearmMag = `${localPlayer.sidearm.mag}/${sidearmMagSize}`;
       const primaryActive = localPlayer.activeSlot === 'primary' && Boolean(localPlayer.primary);
       const status = localPlayer.reloadTimer > 0
         ? `RELOADING ${activeDef.name}`
         : localPlayer.stimTimer > 0 ? `STIM ${localPlayer.stimTimer.toFixed(1)}s` : '';
-      const [primary, sidearm, utility, resources] = this.loadoutSlots;
+      const [primary, sidearm, utility] = this.loadoutSlots;
       setText(primary.name, primaryName);
       setText(primary.detail!, primaryMag);
       setText(sidearm.detail!, `${sidearmMag} ∞`);
-      setText(resources.name, `AMMO ${localPlayer.ammo} · SALV ${localPlayer.salvage}`);
+      setText(this.ammoVal, String(localPlayer.ammo));
+      setText(this.salvageVal, String(localPlayer.salvage));
       setText(this.loadoutStatus, status || 'RES');
+
+      if (primary.iconWrap) {
+        if (localPlayer.primary) {
+          primary.iconWrap.hidden = false;
+          if (primary.iconWrap.dataset.weapon !== localPlayer.primary.weaponId) {
+            primary.iconWrap.dataset.weapon = localPlayer.primary.weaponId;
+            primary.iconWrap.innerHTML = weaponIcon(localPlayer.primary.weaponId);
+          }
+        } else {
+          primary.iconWrap.hidden = true;
+          primary.iconWrap.dataset.weapon = '';
+          primary.iconWrap.textContent = '';
+        }
+      }
+      if (primary.tierPip) {
+        primary.tierPip.hidden = !localPlayer.primary;
+        if (localPlayer.primary) setText(primary.tierPip, `T${getWeaponTier(localPlayer.primary)}`);
+      }
+      primary.chip.classList.toggle('is-legendary', Boolean(localPlayer.primary && isLegendaryWeapon(localPlayer.primary.weaponId)));
+
+      if (sidearm.tierPip) {
+        setText(sidearm.tierPip, `T${getWeaponTier(localPlayer.sidearm)}`);
+      }
+
       const priLow = Boolean(
-        localPlayer.primary && primaryDef && localPlayer.primary.mag > 0 &&
-        localPlayer.primary.mag <= Math.ceil(primaryDef.magSize * 0.25)
+        localPlayer.primary && primaryMagCap > 0 && localPlayer.primary.mag > 0 &&
+        localPlayer.primary.mag <= Math.ceil(primaryMagCap * 0.25)
       );
       const priEmpty = Boolean(localPlayer.primary && localPlayer.primary.mag === 0);
       primary.detail!.classList.toggle('is-low-ammo', priLow);

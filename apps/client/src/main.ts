@@ -1,4 +1,4 @@
-import { DEFAULT_MAP, DT, getActiveWeaponSlot, getMapById, type GameMode, type InteractPrompt, type MapId, type Snapshot } from '@chokepoint/engine';
+import { DEFAULT_MAP, DT, getActiveWeaponSlot, getMapById, raycastWalls, type GameMode, type InteractPrompt, type MapId, type Snapshot } from '@chokepoint/engine';
 import { TacticalAudio } from './audio/synth';
 import { LocalSoloTransport } from './net/local-solo';
 import { loadCheckpointLocal, type NetTransport } from './net/transport';
@@ -405,7 +405,11 @@ class ChokepointApp {
     const map = getMapById(snap?.mapId);
 
     // Aim is resolved every render frame against the drawn player & camera (1:1 with the cursor).
-    const sampled = this.input.sampleInput(this.lastAimAngle, snap?.phase ?? 'prep');
+    const sampled = this.input.sampleInput(
+      this.lastAimAngle,
+      snap?.phase ?? 'prep',
+      localPlayer ? { x: localPlayer.x, y: localPlayer.y } : undefined,
+    );
     if (sampled.fire && localPlayer && localPlayer.status === 'alive' && localPlayer.reloadTimer <= 0) {
       const activeMag = getActiveWeaponSlot(localPlayer).mag;
       if (activeMag === 0) {
@@ -459,6 +463,22 @@ class ChokepointApp {
         localPlayer.x >= zone.x && localPlayer.x < zone.x + zone.w &&
         localPlayer.y >= zone.y && localPlayer.y < zone.y + zone.h,
       );
+      if (localPlayer && this.input.touch.fragAim.active) {
+        const { angle, distance, cancelled } = this.input.touch.fragAim;
+        const pos = this.interpolator.getInterpolatedPlayerPos(localPlayer, localId);
+        const rawTx = pos.x + Math.cos(angle) * distance;
+        const rawTy = pos.y + Math.sin(angle) * distance;
+        const hit = raycastWalls(pos.x, pos.y, rawTx, rawTy, map);
+        this.renderer.setFragPreview({
+          sx: pos.x + Math.cos(angle) * 18,
+          sy: pos.y + Math.sin(angle) * 18,
+          tx: hit.hit ? hit.x : rawTx,
+          ty: hit.hit ? hit.y : rawTy,
+          cancelled,
+        });
+      } else {
+        this.renderer.setFragPreview(null);
+      }
       this.audio.tick(snap, localId, dtSec, indoors);
       this.input.syncUtility(localPlayer);
       prompt = this.hud.update(snap, localId, this.input.displayedUtility(localPlayer));

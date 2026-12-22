@@ -1042,6 +1042,68 @@ button.slot-chip:active {
   background: var(--grunge), rgba(74, 18, 18, 0.94);
 }
 
+.slot-chip.is-legendary {
+  border-color: var(--brass);
+  background: var(--grunge), linear-gradient(180deg, rgba(38, 32, 20, 0.95), rgba(20, 20, 16, 0.96));
+}
+
+.slot-chip.is-legendary .weapon-name,
+.slot-chip.is-legendary .weapon-icon {
+  color: var(--brass-hi);
+}
+
+.slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.tier-pip {
+  font-size: 8.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: var(--brass);
+  font-variant-numeric: tabular-nums;
+}
+
+.weapon-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-right: 3px;
+  vertical-align: middle;
+}
+
+.weapon-icon {
+  display: block;
+  width: 22px;
+  height: 10px;
+  color: var(--bone);
+  opacity: 0.9;
+}
+
+.res-vals {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.res-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.res-item .control-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--tungsten-bright);
+  flex: none;
+}
+
 .slot-chip.stim-active,
 .stim-chip {
   border-color: var(--stim);
@@ -1570,6 +1632,16 @@ button.slot-chip:active {
     font-size: 14px;
   }
 
+  .weapon-icon {
+    width: 30px;
+    height: 13px;
+  }
+
+  .res-item .control-icon {
+    width: 15px;
+    height: 15px;
+  }
+
   .reload-chip,
   .stim-chip {
     font-size: 13px;
@@ -1943,6 +2015,21 @@ button.slot-chip:active {
 .touch-chip.is-reloading .control-icon {
   color: var(--tungsten-bright);
   animation: reload-spin 0.9s linear infinite;
+}
+
+.touch-chip.is-frag-armed {
+  border-color: var(--brass);
+  box-shadow: inset 0 0 0 1px rgba(184, 146, 74, 0.32);
+}
+
+.touch-chip.is-frag-aiming {
+  border-color: var(--brass-hi);
+  background: rgba(184, 146, 74, 0.24);
+}
+
+.touch-chip.is-frag-cancel {
+  border-color: var(--ink-muted);
+  background: rgba(60, 62, 58, 0.45);
 }
 
 @keyframes reload-spin {

@@ -29,6 +29,8 @@ export interface TouchInputState {
   interactTap: boolean;
   interactCancel: boolean;
   pressed: NonNullable<PlayerInput['pressed']>;
+  fragAim: { active: boolean; cancelled: boolean; angle: number; distance: number };
+  pendingThrow?: { angle: number; distance: number };
 }
 
 /**
@@ -52,6 +54,8 @@ export class InputManager {
   private desiredUtility: UtilityType | null = null;
   private syncedActiveUtility: UtilityType | null = null;
   private syncedCounts: Readonly<Record<UtilityType, number>> | null = null;
+  private mouseWorldX: number | null = null;
+  private mouseWorldY: number | null = null;
 
   readonly touch: TouchInputState = {
     moveX: 0,
@@ -66,6 +70,7 @@ export class InputManager {
     interactTap: false,
     interactCancel: false,
     pressed: {},
+    fragAim: { active: false, cancelled: false, angle: -Math.PI / 2, distance: 220 },
   };
 
   private canvas: HTMLCanvasElement;
@@ -186,6 +191,11 @@ export class InputManager {
     this.touch.interactTap = false;
     this.touch.interactCancel = false;
     this.touch.pressed = {};
+    this.touch.fragAim.active = false;
+    this.touch.fragAim.cancelled = false;
+    this.touch.pendingThrow = undefined;
+    this.mouseWorldX = null;
+    this.mouseWorldY = null;
     this.pendingSwapPulse = false;
     this.desiredUtility = null;
     this.syncedActiveUtility = null;
@@ -285,6 +295,8 @@ export class InputManager {
     // Project a real mouse pointer through the same camera transform used to draw the player.
     if (!this.isTouchMode() && this.hasMouseAim && !this.touch.aimActive) {
       const world = screenToWorld(this.mouseScreenX, this.mouseScreenY);
+      this.mouseWorldX = world.x;
+      this.mouseWorldY = world.y;
       const dx = world.x - playerWorldX;
       const dy = world.y - playerWorldY;
       if (dx * dx + dy * dy > 4) {
@@ -303,7 +315,11 @@ export class InputManager {
     };
   }
 
-  sampleInput(aimAngle: number, phase: GamePhase = 'prep'): PlayerInput {
+  sampleInput(
+    aimAngle: number,
+    phase: GamePhase = 'prep',
+    playerPos?: { x: number; y: number }
+  ): PlayerInput {
     const inp = createNeutralInput(this.seq++);
 
     let kx = 0;
@@ -345,10 +361,29 @@ export class InputManager {
 
     if (this.touch.interactTap) inp.interactTap = true;
     if (this.touch.interactCancel) inp.interactCancel = true;
+    if (this.touch.pendingThrow && playerPos) {
+      inp.throwTargetX = playerPos.x + Math.cos(this.touch.pendingThrow.angle) * this.touch.pendingThrow.distance;
+      inp.throwTargetY = playerPos.y + Math.sin(this.touch.pendingThrow.angle) * this.touch.pendingThrow.distance;
+      this.touch.pendingThrow = undefined;
+    } else if (
+      (inp.useUtility || this.touch.pressed.useUtility) &&
+      !this.isTouchMode() &&
+      this.hasMouseAim &&
+      this.mouseWorldX !== null &&
+      this.mouseWorldY !== null
+    ) {
+      inp.throwTargetX = this.mouseWorldX;
+      inp.throwTargetY = this.mouseWorldY;
+    }
     if (Object.keys(this.touch.pressed).length) inp.pressed = this.touch.pressed;
     this.touch.interactTap = false;
     this.touch.interactCancel = false;
     this.touch.pressed = {};
+    this.touch.fragAim.active = false;
+    this.touch.fragAim.cancelled = false;
+    this.touch.pendingThrow = undefined;
+    this.mouseWorldX = null;
+    this.mouseWorldY = null;
     this.pendingSwapPulse = false;
 
     return inp;

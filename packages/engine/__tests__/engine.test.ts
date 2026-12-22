@@ -76,6 +76,19 @@ import {
   STANDARD_MAX_WAVE,
   stepSimulation,
   WEAPONS,
+  FRAG_MAX_RANGE,
+  FRAG_MIN_RANGE,
+  getWeaponEffectiveDamage,
+  getWeaponEffectiveMagSize,
+  getWeaponEffectiveReloadSec,
+  getWeaponTier,
+  getWorkbenchCraftWeapon,
+  isLegendaryWeapon,
+  LEGENDARY_WEAPONS,
+  STANDARD_PRIMARY_WEAPONS,
+  upgradeEquippedWeapon,
+  WEAPON_UPGRADE_T2_COST,
+  WEAPON_UPGRADE_T3_COST,
   WINDOW_CRAWL_SEC,
   WINDOW_HOLD_SEC,
   WINDOW_STEEL_COST,
@@ -367,7 +380,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
         } else if (kind === 'patrol_trunk') {
           expect(ammo?.amount).toBeGreaterThan(0);
           expect(salvage?.amount).toBeGreaterThan(0);
-          if (weapon) expect(['glock17', 'm870', 'mp5']).toContain(weapon);
+          if (weapon) expect(['glock17', 'm870', 'mp5', 'vector']).toContain(weapon);
           if (utility) expect(utility).toBe('frag');
         } else if (kind === 'tool_cache') {
           expect(state.drops).toHaveLength(1);
@@ -380,7 +393,7 @@ describe('CHOKEPOINT pure co-op engine', () => {
       }
       if (kind === 'weapon_case') expect(seen).toEqual(new Set(PRIMARY_WEAPONS));
       if (kind === 'med_cabinet') expect(seen).toEqual(new Set(['medkit', 'stim']));
-      if (kind === 'patrol_trunk') expect(seen).toEqual(new Set(['glock17', 'm870', 'mp5', 'frag']));
+      if (kind === 'patrol_trunk') expect(seen).toEqual(new Set(['glock17', 'm870', 'mp5', 'vector', 'frag']));
       if (kind === 'supply_crate') {
         expect(seen.has('frag')).toBe(true);
         expect(PRIMARY_WEAPONS.some((weapon) => seen.has(weapon))).toBe(true);
@@ -2586,5 +2599,180 @@ describe('Slow-burn night pacing, mystery status, dawn fade and outdoor danger',
     };
     expect(run(true)).toBeLessThan(-60);
     expect(run(false)).toBeGreaterThan(0);
+  });
+});
+
+describe('Expanded arsenal, Legendaries, bench weapon upgrades, and target-point Frag throws', () => {
+  it('fires, reloads, and damages with all 5 new weapons, pierces with M82A1, and keeps Legendaries found-only', () => {
+    const map = getMapById('safehouse');
+    const state = createGameState({ seed: 91, players: [{ id: 'p1', name: 'Lead' }], mapId: 'safehouse' });
+    const p = state.players.p1;
+    p.ammo = 400;
+    p.x = map.compoundBounds.x + 220;
+    p.y = map.compoundBounds.y + 220;
+
+    for (const weaponId of ['m4a1', 'vector', 'aa12', 'm82a1', 'mk48'] as const) {
+      p.primary = createWeaponSlot(weaponId);
+      p.activeSlot = 'primary';
+      p.fireCooldown = 0;
+      p.reloadTimer = 0;
+      state.enemies = [
+        {
+          id: `e_${weaponId}`,
+          kind: 'brute',
+          x: p.x + 120,
+          y: p.y,
+          vx: 0,
+          vy: 0,
+          angle: Math.PI,
+          hp: 500,
+          maxHp: 500,
+          radius: 18,
+          speed: 70,
+          attackCooldown: 0,
+          slowTimer: 0,
+        },
+      ];
+      const beforeMag = p.primary.mag;
+      const events = stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), fire: true, aimAngle: 0 } });
+      expect(events.some((e) => e.type === 'shot' && e.weaponId === weaponId)).toBe(true);
+      expect(p.primary.mag).toBe(beforeMag - 1);
+      expect(state.enemies[0].hp).toBeLessThan(500);
+
+      // Reload back to full magazine
+      stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), reload: true, aimAngle: 0 } });
+      expect(p.reloadTimer).toBeGreaterThan(0);
+      for (let t = 0; t < 80 && p.reloadTimer > 0; t++) stepSimulation(state, {});
+      expect(p.primary.mag).toBe(WEAPONS[weaponId].magSize);
+    }
+
+    // M82A1 pierces multiple zombies in a line and applies knockback
+    p.primary = createWeaponSlot('m82a1');
+    p.activeSlot = 'primary';
+    p.fireCooldown = 0;
+    state.enemies = [0, 1, 2].map((i) => ({
+      id: `line_${i}`,
+      kind: 'brute',
+      x: p.x + 110 + i * 55,
+      y: p.y,
+      vx: 0,
+      vy: 0,
+      angle: Math.PI,
+      hp: 300,
+      maxHp: 300,
+      radius: 18,
+      speed: 70,
+      attackCooldown: 0,
+      slowTimer: 0,
+    }));
+    const startXs = state.enemies.map((e) => e.x);
+    stepSimulation(state, { p1: { ...createNeutralInput(state.tick + 1), fire: true, aimAngle: 0 } });
+    for (let i = 0; i < 3; i++) {
+      expect(state.enemies[i].hp).toBe(300 - WEAPONS.m82a1.damage);
+      expect(state.enemies[i].x).toBeGreaterThan(startXs[i]);
+    }
+
+    // Mk48 holds a massive 120-round magazine and Legendaries are tagged & excluded from Bench crafting
+    expect(WEAPONS.mk48.magSize).toBe(120);
+    expect(isLegendaryWeapon('m82a1')).toBe(true);
+    expect(isLegendaryWeapon('mk48')).toBe(true);
+    expect(isLegendaryWeapon('m4a1')).toBe(false);
+    for (const tier of [1, 2, 3] as const) {
+      for (let idx = 0; idx < 12; idx++) {
+        const crafted = getWorkbenchCraftWeapon(tier, idx);
+        if (crafted) expect(LEGENDARY_WEAPONS).not.toContain(crafted);
+      }
+    }
+    expect(STANDARD_PRIMARY_WEAPONS).toEqual(expect.arrayContaining(['m4a1', 'vector', 'aa12']));
+  });
+
+  it('upgrades equipped weapons T1 -> T2 -> T3 at the bench, boosts stats, caps at T3, and round-trips checkpoints', () => {
+    const state = createGameState({ seed: 42, players: [{ id: 'p1', name: 'Lead' }], mapId: 'safehouse' });
+    const p = state.players.p1;
+    p.primary = createWeaponSlot('m4a1');
+    p.activeSlot = 'primary';
+    p.salvage = 200;
+    state.workbenchTier = 2;
+
+    const baseDmg = getWeaponEffectiveDamage(p.primary);
+    const baseMag = getWeaponEffectiveMagSize(p.primary);
+    const baseReload = getWeaponEffectiveReloadSec(p.primary);
+    expect(getWeaponTier(p.primary)).toBe(1);
+
+    // T1 -> T2
+    expect(upgradeEquippedWeapon(state, p, [])).toBe(true);
+    expect(p.salvage).toBe(200 - WEAPON_UPGRADE_T2_COST);
+    expect(getWeaponTier(p.primary)).toBe(2);
+    expect(getWeaponEffectiveDamage(p.primary)).toBeGreaterThan(baseDmg);
+    expect(getWeaponEffectiveMagSize(p.primary)).toBeGreaterThan(baseMag);
+    expect(getWeaponEffectiveReloadSec(p.primary)).toBeLessThan(baseReload);
+
+    // T2 -> T3
+    const t2Dmg = getWeaponEffectiveDamage(p.primary);
+    expect(upgradeEquippedWeapon(state, p, [])).toBe(true);
+    expect(p.salvage).toBe(200 - WEAPON_UPGRADE_T2_COST - WEAPON_UPGRADE_T3_COST);
+    expect(getWeaponTier(p.primary)).toBe(3);
+    expect(getWeaponEffectiveDamage(p.primary)).toBeGreaterThan(t2Dmg);
+
+    // Caps cleanly at T3
+    expect(upgradeEquippedWeapon(state, p, [])).toBe(false);
+    expect(getWeaponTier(p.primary)).toBe(3);
+
+    // Checkpoint round-trip preserves tier, and legacy checkpoints without tier default to 1
+    const restored = restoreCheckpoint(serializeCheckpoint(state));
+    expect(getWeaponTier(restored.players.p1.primary!)).toBe(3);
+    const legacy = JSON.parse(serializeCheckpoint(state));
+    delete legacy.players[0].primary.tier;
+    delete legacy.players[0].sidearm.tier;
+    const restoredLegacy = restoreCheckpoint(legacy);
+    expect(getWeaponTier(restoredLegacy.players.p1.primary!)).toBe(1);
+    expect(getWeaponTier(restoredLegacy.players.p1.sidearm)).toBe(1);
+  });
+
+  it('lands Frag Grenades at short, mid, and clamped max target distances instead of a single fixed distance', () => {
+    const map = getMapById('safehouse');
+    const measureThrow = (targetDist: number) => {
+      const state = createGameState({ seed: 55, players: [{ id: 'p1', name: 'Lead' }], mapId: 'safehouse' });
+      const p = state.players.p1;
+      // Place in open road space clear of compound walls
+      p.x = 600;
+      p.y = 600;
+      p.utilities = { medkit: 0, frag: 1, stim: 0 };
+      p.activeUtility = 'frag';
+      const inp = createNeutralInput(1);
+      inp.useUtility = true;
+      inp.aimAngle = 0;
+      inp.throwTargetX = p.x + targetDist;
+      inp.throwTargetY = p.y;
+      stepSimulation(state, { p1: inp }, map);
+      const frag = state.projectiles.find((pr) => pr.kind === 'frag')!;
+      expect(frag).toBeDefined();
+      let blastX = frag.x;
+      let blastY = frag.y;
+      for (let t = 0; t < 40; t++) {
+        const evs = stepSimulation(state, {}, map);
+        const ex = evs.find((e) => e.type === 'explosion');
+        if (ex && ex.type === 'explosion') {
+          blastX = ex.x;
+          blastY = ex.y;
+          break;
+        }
+      }
+      return Math.hypot(blastX - p.x, blastY - p.y);
+    };
+
+    const shortDist = measureThrow(100);
+    const midDist = measureThrow(240);
+    const clampedMaxDist = measureThrow(700);
+    const clampedMinDist = measureThrow(15);
+
+    expect(shortDist).toBeGreaterThanOrEqual(85);
+    expect(shortDist).toBeLessThanOrEqual(118);
+    expect(midDist).toBeGreaterThanOrEqual(220);
+    expect(midDist).toBeLessThanOrEqual(260);
+    expect(clampedMaxDist).toBeGreaterThanOrEqual(FRAG_MAX_RANGE - 25);
+    expect(clampedMaxDist).toBeLessThanOrEqual(FRAG_MAX_RANGE + 25);
+    expect(clampedMinDist).toBeGreaterThanOrEqual(FRAG_MIN_RANGE - 15);
+    expect(clampedMinDist).toBeLessThanOrEqual(FRAG_MIN_RANGE + 20);
   });
 });
