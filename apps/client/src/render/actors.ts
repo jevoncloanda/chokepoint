@@ -39,9 +39,14 @@ const RECOIL_KICK: Record<WeaponId, number> = {
   glock17: 2.6,
   mp5: 2.2,
   ak47: 3.8,
+  m4a1: 3.1,
+  vector: 1.9,
+  aa12: 5.2,
   m870: 6.5,
   m24: 6,
   m249: 3.2,
+  m82a1: 8.5,
+  mk48: 3.8,
 };
 
 interface PlayerAnim {

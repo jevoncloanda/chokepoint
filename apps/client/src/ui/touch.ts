@@ -1,10 +1,20 @@
-import { DASH_COOLDOWN_SEC, type InteractPrompt, type PlayerState, type UtilityType } from '@chokepoint/engine';
+import {
+  DASH_COOLDOWN_SEC,
+  FRAG_DEFAULT_RANGE,
+  FRAG_MAX_RANGE,
+  FRAG_MIN_RANGE,
+  type InteractPrompt,
+  type PlayerState,
+  type UtilityType,
+} from '@chokepoint/engine';
 import { bindPress, type TouchInputState } from './input';
 import { icon, type IconName } from './icons';
 
 const STICK_MAX_RADIUS = 52;
 const AUTO_FIRE_THRESHOLD = 0.7;
 const INTERACT_SLOP_PX = 16;
+const FRAG_DRAG_DEADZONE_PX = 14;
+const FRAG_DRAG_MAX_PX = 76;
 
 /**
  * Mobile Landscape touch layer:
@@ -36,6 +46,8 @@ export class TouchControlsView {
   private useCost: HTMLElement;
   private useRing: HTMLElement;
   private cancelInteract: (() => void) | null = null;
+  private activeUtility: UtilityType | undefined;
+  private activeUtilityCount = 0;
 
   private movePointerId: number | null = null;
   private moveOriginX = 0;
@@ -125,7 +137,7 @@ export class TouchControlsView {
     this.bindInteractControl(this.useBtn);
     bindPress(this.dashBtn, () => this.press('dash'));
     bindPress(this.reloadBtn, () => this.press('reload'));
-    bindPress(this.utilityBtn, () => this.press('useUtility'));
+    this.bindUtilityControl(this.utilityBtn);
 
     window.addEventListener('resize', () => this.setVisible(this.visible));
   }
@@ -204,6 +216,112 @@ export class TouchControlsView {
     this.touchState.pressed[action] = true;
   }
 
+  /**
+   * Instant pointerdown tap for Medkit/Stim; dedicated mini analog aim-stick when Frag is armed.
+   * Drag direction + magnitude maps cleanly to throw angle and distance (60–420 units);
+   * dragging back near center cancels safely; quick tap throws a mid-range lob along current facing.
+   */
+  private bindUtilityControl(button: HTMLButtonElement): void {
+    let fragPointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let hasDragged = false;
+    let lastTouch = -Infinity;
+
+    const resetFrag = () => {
+      const captured = fragPointerId;
+      fragPointerId = null;
+      hasDragged = false;
+      this.touchState.fragAim.active = false;
+      this.touchState.fragAim.cancelled = false;
+      button.classList.remove('pressed', 'is-frag-aiming', 'is-frag-cancel');
+      if (captured !== null && button.hasPointerCapture(captured)) {
+        button.releasePointerCapture(captured);
+      }
+    };
+
+    button.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'mouse') {
+        lastTouch = -Infinity;
+        return;
+      }
+      if (event.button !== 0 || button.disabled) return;
+      event.preventDefault();
+      this.onUserGesture();
+      lastTouch = event.timeStamp;
+
+      if (this.activeUtility === 'frag' && this.activeUtilityCount > 0) {
+        if (fragPointerId !== null) return;
+        fragPointerId = event.pointerId;
+        startX = event.clientX;
+        startY = event.clientY;
+        hasDragged = false;
+        this.touchState.fragAim.active = true;
+        this.touchState.fragAim.cancelled = false;
+        this.touchState.fragAim.angle = this.touchState.aimAngle;
+        this.touchState.fragAim.distance = FRAG_DEFAULT_RANGE;
+        button.classList.add('pressed', 'is-frag-aiming');
+        try {
+          button.setPointerCapture(event.pointerId);
+        } catch {
+          // Synthetic pointers still release via window listeners.
+        }
+        return;
+      }
+
+      this.press('useUtility');
+    });
+
+    window.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== fragPointerId) return;
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      const d = Math.hypot(dx, dy);
+      if (d > FRAG_DRAG_DEADZONE_PX) {
+        hasDragged = true;
+        const frac = Math.min(1, (d - FRAG_DRAG_DEADZONE_PX) / (FRAG_DRAG_MAX_PX - FRAG_DRAG_DEADZONE_PX));
+        this.touchState.fragAim.cancelled = false;
+        this.touchState.fragAim.angle = Math.atan2(dy, dx);
+        this.touchState.fragAim.distance = FRAG_MIN_RANGE + frac * (FRAG_MAX_RANGE - FRAG_MIN_RANGE);
+        button.classList.remove('is-frag-cancel');
+      } else if (hasDragged) {
+        this.touchState.fragAim.cancelled = true;
+        button.classList.add('is-frag-cancel');
+      }
+    });
+
+    window.addEventListener('pointerup', (event) => {
+      if (event.pointerId !== fragPointerId) return;
+      lastTouch = event.timeStamp;
+      const cancelled = this.touchState.fragAim.cancelled;
+      const dragged = hasDragged;
+      const angle = this.touchState.fragAim.angle;
+      const distance = this.touchState.fragAim.distance;
+      resetFrag();
+      if (cancelled) return;
+      if (dragged) {
+        this.touchState.pendingThrow = { angle, distance };
+      } else {
+        this.touchState.pendingThrow = { angle: this.touchState.aimAngle, distance: FRAG_DEFAULT_RANGE };
+      }
+      this.press('useUtility');
+    });
+
+    const cancel = (event: PointerEvent) => {
+      if (event.pointerId === fragPointerId) resetFrag();
+    };
+    window.addEventListener('pointercancel', cancel);
+    button.addEventListener('lostpointercapture', cancel);
+    window.addEventListener('blur', () => {
+      if (fragPointerId !== null) resetFrag();
+    });
+    button.addEventListener('click', (event) => {
+      if (event.detail === 0 || event.timeStamp - lastTouch > 500) {
+        this.press('useUtility');
+      }
+    });
+  }
+
   update(
     player: PlayerState | undefined, prompt: InteractPrompt | null, action: IconName, activeUtility?: UtilityType,
   ): void {
@@ -220,9 +338,12 @@ export class TouchControlsView {
     // The UTIL pad fires the active pocket; its icon and count follow a chip tap immediately.
     const utility = activeUtility ?? player?.activeUtility;
     const count = utility && player ? player.utilities[utility] : 0;
+    this.activeUtility = utility;
+    this.activeUtilityCount = count;
     const utilityLabel = utility === 'medkit' ? 'Medkit' : utility === 'frag' ? 'Frag grenade' : 'Stim';
     this.updateIcon(this.utilityBtn, '.touch-util-icon', utility && count > 0 ? utility : 'hand',
       utility && count > 0 ? `Use ${utilityLabel} (×${count})` : 'No utility equipped');
+    this.utilityBtn.classList.toggle('is-frag-armed', utility === 'frag' && count > 0);
     this.utilityCount.hidden = !utility || count === 0;
     const countText = `×${count}`;
     if (!this.utilityCount.hidden && this.utilityCount.textContent !== countText) this.utilityCount.textContent = countText;

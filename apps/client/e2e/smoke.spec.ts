@@ -1386,8 +1386,9 @@ test('Callsigns stay consistent across Solo runs and saved custom names survive 
 });
 
 test('Polished HUD and Post-Run Breakdown keep tabular-nums and zero overflow across viewports', async ({ browser, baseURL }) => {
-  const { createGameState, serializeCheckpoint } = await import('../../../packages/engine/dist/index.js');
+  const { createGameState, createWeaponSlot, serializeCheckpoint } = await import('../../../packages/engine/dist/index.js');
   const state = createGameState({ seed: 31, players: [{ id: 'lead', name: 'Lead' }] });
+  state.players.lead.primary = createWeaponSlot('m4a1', 2);
   state.players.lead.sidearm.mag = 3;
   const checkpoint = serializeCheckpoint(state);
 
@@ -1411,6 +1412,12 @@ test('Polished HUD and Post-Run Breakdown keep tabular-nums and zero overflow ac
 
       const hudMetrics = await page.evaluate(() => {
         const numeric = (sel: string) => getComputedStyle(document.querySelector(sel)!).fontVariantNumeric;
+        const svgNonEmpty = (sel: string) => {
+          const el = document.querySelector(sel);
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
         return {
           phase: numeric('[data-testid="phase-pill"]'),
           slotVal: numeric('[data-testid="loadout-bar"] .resource-chip .slot-val'),
@@ -1418,6 +1425,11 @@ test('Polished HUD and Post-Run Breakdown keep tabular-nums and zero overflow ac
           ready: numeric('[data-testid="btn-ready"]'),
           sideLow: document.querySelector('[data-testid="loadout-bar"] button[data-swap]:nth-child(2) .slot-val small')!
             .classList.contains('is-low-ammo'),
+          priIcon: svgNonEmpty('[data-testid="loadout-bar"] svg[data-weapon-icon="m4a1"]'),
+          sideIcon: svgNonEmpty('[data-testid="loadout-bar"] svg[data-weapon-icon="glock17"]'),
+          ammoIcon: svgNonEmpty('[data-testid="loadout-bar"] svg[data-icon="ammo"]'),
+          salvageIcon: svgNonEmpty('[data-testid="loadout-bar"] svg[data-icon="salvage"]'),
+          utilIcons: ['medkit', 'frag', 'stim'].every((u) => svgNonEmpty(`[data-testid="util-${u}"] svg[data-icon="${u}"]`)),
         };
       });
       expect(hudMetrics.phase).toContain('tabular-nums');
@@ -1425,6 +1437,11 @@ test('Polished HUD and Post-Run Breakdown keep tabular-nums and zero overflow ac
       expect(hudMetrics.sideAmmo).toContain('tabular-nums');
       expect(hudMetrics.ready).toContain('tabular-nums');
       expect(hudMetrics.sideLow).toBe(true);
+      expect(hudMetrics.priIcon).toBe(true);
+      expect(hudMetrics.sideIcon).toBe(true);
+      expect(hudMetrics.ammoIcon).toBe(true);
+      expect(hudMetrics.salvageIcon).toBe(true);
+      expect(hudMetrics.utilIcons).toBe(true);
       await assertHudNoOverlap(page);
       await assertNoOverflow(page);
 

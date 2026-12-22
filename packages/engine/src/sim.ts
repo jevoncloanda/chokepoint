@@ -16,6 +16,8 @@ import {
   fallbackActiveUtility,
   fireWeapon,
   getActiveWeaponSlot,
+  getWeaponEffectiveMagSize,
+  getWeaponTier,
   isUtilityType,
   selectActiveUtility,
   startReload,
@@ -60,6 +62,7 @@ import {
   DT,
   EnemyTempo,
   EXPOSURE_AMBUSH_SEC,
+  FRAG_BLAST_RADIUS,
   GameMode,
   GENERATOR_WAVE_BONUS,
   GameState,
@@ -336,7 +339,7 @@ function updateProjectiles(
       const hitY = wallHit.hit ? wallHit.y : nextY;
       state.projectiles.splice(i, 1);
       if (proj.kind === 'frag') {
-        triggerExplosion(state, hitX, hitY, 165, proj.damage, proj.ownerId, events, false);
+        triggerExplosion(state, hitX, hitY, FRAG_BLAST_RADIUS, proj.damage, proj.ownerId, events, false);
       } else if (proj.kind === 'acid') {
         events.push({ type: 'acid_splat', x: hitX, y: hitY });
       }
@@ -799,7 +802,15 @@ export function stepSimulation(
     if (p.status === 'alive' && isUtilityType(selected)) selectActiveUtility(p, selected);
 
     if (justUseUtility && p.status === 'alive') {
-      usePlayerUtility(state, p, events);
+      const throwTarget =
+        raw &&
+        typeof raw.throwTargetX === 'number' &&
+        typeof raw.throwTargetY === 'number' &&
+        Number.isFinite(raw.throwTargetX) &&
+        Number.isFinite(raw.throwTargetY)
+          ? { x: raw.throwTargetX, y: raw.throwTargetY }
+          : undefined;
+      usePlayerUtility(state, p, events, resolvedMap, throwTarget);
     }
 
     if (justReady && state.phase === 'prep' && p.status === 'alive' &&
@@ -817,7 +828,7 @@ export function stepSimulation(
 
     const startX = p.x;
     const startY = p.y;
-    const maxSpeed = playerMoveSpeed(p.status, getActiveWeaponSlot(p).weaponId, p.stimTimer);
+    const maxSpeed = playerMoveSpeed(p.status, getActiveWeaponSlot(p).weaponId, p.stimTimer, fire && p.reloadTimer <= 0);
     if (
       applyPlayerLocomotion(p, mx, my, justDash, p.aimAngle, p.status, maxSpeed, resolvedMap,
         state.barricades, state.interiorDoors)
@@ -1106,8 +1117,18 @@ export function restoreCheckpoint(
       p.colorIndex = -1;
     }
     if (!saved) continue;
-    p.primary = saved.primary ? { ...saved.primary } : null;
-    p.sidearm = { ...saved.sidearm };
+    p.primary = saved.primary
+      ? {
+          weaponId: saved.primary.weaponId,
+          tier: getWeaponTier(saved.primary),
+          mag: clamp(saved.primary.mag, 0, getWeaponEffectiveMagSize(saved.primary)),
+        }
+      : null;
+    p.sidearm = {
+      weaponId: saved.sidearm.weaponId,
+      tier: getWeaponTier(saved.sidearm),
+      mag: clamp(saved.sidearm.mag, 0, getWeaponEffectiveMagSize(saved.sidearm)),
+    };
     p.activeSlot = p.primary ? 'primary' : 'sidearm';
     p.utilities = createUtilityPockets();
     if (saved.utilities && typeof saved.utilities === 'object') {

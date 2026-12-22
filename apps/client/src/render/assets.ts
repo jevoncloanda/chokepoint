@@ -35,7 +35,7 @@ const ENEMY_TINTS: Partial<Record<EnemyKind, { color: string; alpha: number }>> 
 
 export function weaponFamily(weaponId: WeaponId): WeaponFamily {
   if (weaponId === 'glock17') return 'handgun';
-  if (weaponId === 'm870') return 'shotgun';
+  if (weaponId === 'm870' || weaponId === 'aa12') return 'shotgun';
   return 'rifle';
 }
 

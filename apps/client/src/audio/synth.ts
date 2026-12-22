@@ -32,10 +32,20 @@ const GUNS: Record<WeaponId, GunProfile> = {
   mp5: { crackHz: 4200, crackGain: 0.22, crackDur: 0.014, bodyHz: 1900, bodyQ: 1.2, bodyGain: 0.24, bodyDur: 0.05, thumpHz: 240, thumpGain: 0.16, thumpDur: 0.045, tailHz: 2000, tailGain: 0.05, tailDur: 0.12, jitter: 0.07 },
   // Punchy AK-47
   ak47: { crackHz: 3000, crackGain: 0.34, crackDur: 0.02, bodyHz: 1050, bodyQ: 0.9, bodyGain: 0.44, bodyDur: 0.11, thumpHz: 150, thumpGain: 0.42, thumpDur: 0.1, tailHz: 1100, tailGain: 0.13, tailDur: 0.32, jitter: 0.05 },
+  // Crisp M4A1 carbine
+  m4a1: { crackHz: 3450, crackGain: 0.31, crackDur: 0.018, bodyHz: 1320, bodyQ: 1.0, bodyGain: 0.38, bodyDur: 0.095, thumpHz: 175, thumpGain: 0.34, thumpDur: 0.085, tailHz: 1350, tailGain: 0.11, tailDur: 0.28, jitter: 0.05 },
+  // High-RPM Vector SMG
+  vector: { crackHz: 4600, crackGain: 0.2, crackDur: 0.012, bodyHz: 2150, bodyQ: 1.3, bodyGain: 0.22, bodyDur: 0.042, thumpHz: 260, thumpGain: 0.14, thumpDur: 0.04, tailHz: 2200, tailGain: 0.045, tailDur: 0.1, jitter: 0.08 },
+  // Heavy auto-shotgun AA-12
+  aa12: { crackHz: 2400, crackGain: 0.28, crackDur: 0.022, bodyHz: 720, bodyQ: 0.75, bodyGain: 0.48, bodyDur: 0.16, thumpHz: 130, thumpGain: 0.54, thumpDur: 0.17, tailHz: 780, tailGain: 0.16, tailDur: 0.4, jitter: 0.04 },
   // Sharp M24 crack: strongest transient, rolling echo
   m24: { crackHz: 5200, crackGain: 0.5, crackDur: 0.022, bodyHz: 900, bodyQ: 0.8, bodyGain: 0.5, bodyDur: 0.14, thumpHz: 95, thumpGain: 0.5, thumpDur: 0.18, tailHz: 900, tailGain: 0.24, tailDur: 0.8, jitter: 0.02 },
   // Rapid M249 rattle: mid body, tight decay
   m249: { crackHz: 3300, crackGain: 0.26, crackDur: 0.016, bodyHz: 1150, bodyQ: 1.0, bodyGain: 0.36, bodyDur: 0.075, thumpHz: 160, thumpGain: 0.3, thumpDur: 0.07, tailHz: 1200, tailGain: 0.09, tailDur: 0.22, jitter: 0.08 },
+  // Legendary .50 BMG M82A1 thunderclap
+  m82a1: { crackHz: 5600, crackGain: 0.56, crackDur: 0.028, bodyHz: 740, bodyQ: 0.65, bodyGain: 0.62, bodyDur: 0.22, thumpHz: 76, thumpGain: 0.68, thumpDur: 0.28, tailHz: 780, tailGain: 0.32, tailDur: 1.05, jitter: 0.015 },
+  // Legendary 7.62 Mk48 heavy LMG
+  mk48: { crackHz: 3100, crackGain: 0.3, crackDur: 0.018, bodyHz: 980, bodyQ: 0.9, bodyGain: 0.42, bodyDur: 0.095, thumpHz: 138, thumpGain: 0.38, thumpDur: 0.09, tailHz: 1050, tailGain: 0.12, tailDur: 0.28, jitter: 0.07 },
 };
 
 const MASTER_GAIN = 0.42;
@@ -322,7 +332,7 @@ export class TacticalAudio {
       switch (ev.type) {
         case 'shot':
           // Shotgun pellets arrive as several shot events from one trigger pull.
-          if (ev.weaponId === 'm870' && lastShooter === ev.playerId) break;
+          if ((ev.weaponId === 'm870' || ev.weaponId === 'aa12') && lastShooter === ev.playerId) break;
           lastShooter = ev.playerId;
           if (shotsPlayed < 3) {
             this.playGunshot(ev.weaponId, ev.playerId === localPlayerId ? 1.0 : 0.5);

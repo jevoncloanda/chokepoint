@@ -52,6 +52,12 @@ export const BENCH_T2_WEAPON_COST = 45;
 export const BENCH_T3_WEAPON_COST = 70;
 export const WORKBENCH_T2_COST = 60;
 export const WORKBENCH_T3_COST = 110;
+export const WEAPON_UPGRADE_T2_COST = 40;
+export const WEAPON_UPGRADE_T3_COST = 75;
+export const FRAG_MIN_RANGE = 60;
+export const FRAG_MAX_RANGE = 420;
+export const FRAG_DEFAULT_RANGE = 220;
+export const FRAG_BLAST_RADIUS = 165;
 
 /** Every utility type has its own pocket, each capped at this many charges. */
 export const UTILITY_CAP = 3;
@@ -116,7 +122,20 @@ export type EnemyAnimState = 'move' | 'attack' | 'bash' | 'crawl' | 'spit';
 export type DeployableKind = 'bear_trap' | 'sandbag' | 'tripwire';
 export type InteriorDoorStatus = 'closed' | 'open' | 'broken';
 export type GameMode = 'standard' | 'marathon';
-export type WeaponId = 'glock17' | 'm870' | 'mp5' | 'ak47' | 'm24' | 'm249';
+export type WeaponId =
+  | 'glock17'
+  | 'm870'
+  | 'mp5'
+  | 'ak47'
+  | 'm4a1'
+  | 'vector'
+  | 'aa12'
+  | 'm24'
+  | 'm249'
+  | 'm82a1'
+  | 'mk48';
+export type WeaponRarity = 'standard' | 'legendary';
+export type WeaponTier = 1 | 2 | 3;
 export type UtilityType = 'medkit' | 'frag' | 'stim';
 export type UtilityCounts = Record<UtilityType, number>;
 export type EnemyKind =
@@ -157,11 +176,16 @@ export interface WeaponDef {
   automatic: boolean;
   pierce: number;
   moveSpeedMul: number;
+  rarity?: WeaponRarity;
+  knockback?: number;
+  firingMoveSpeedMul?: number;
 }
 
 export interface WeaponSlotState {
   weaponId: WeaponId;
   mag: number;
+  /** Upgrade tier 1..3 (defaults to 1 when omitted in legacy checkpoints). */
+  tier?: WeaponTier;
 }
 
 export interface PlayerInput {
@@ -182,6 +206,9 @@ export interface PlayerInput {
   pressed?: Partial<Record<'reload' | 'dash' | 'swap' | 'useUtility' | 'ready', boolean>>;
   /** Makes this utility pocket active (applied before `useUtility` on the same tick). */
   selectUtility?: UtilityType;
+  /** Optional world-space target coordinates for thrown utilities (Frag Grenade). */
+  throwTargetX?: number;
+  throwTargetY?: number;
 }
 
 export function createNeutralInput(seq = 0): PlayerInput {
@@ -245,7 +272,7 @@ export interface PlayerState {
   interactHeldSec: number;
   interactCommitted: boolean;
   interactTargetId: string | null;
-  interactTargetKind: 'container' | 'revive' | 'barricade' | 'window' | 'generator' | null;
+  interactTargetKind: 'container' | 'revive' | 'barricade' | 'window' | 'generator' | 'bench' | null;
   ready: boolean;
   lastProcessedSeq: number;
   kills: number;
@@ -317,6 +344,11 @@ export interface ProjectileState {
   radius: number;
   damage: number;
   ttl: number;
+  maxTtl?: number;
+  startX?: number;
+  startY?: number;
+  targetX?: number;
+  targetY?: number;
 }
 
 export interface DoorwayBarricadeState {
@@ -428,6 +460,7 @@ export interface FloorDropState {
   y: number;
   amount: number;
   weaponId?: WeaponId;
+  weaponTier?: WeaponTier;
   utilityType?: UtilityType;
 }
 

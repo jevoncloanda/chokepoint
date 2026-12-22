@@ -1,4 +1,15 @@
-import { addUtilityCharges, applyDamageToEnemy, createWeaponSlot, killEnemyAtIndex, utilityPocketFull, WEAPONS } from './combat.js';
+import {
+  addUtilityCharges,
+  applyDamageToEnemy,
+  createWeaponSlot,
+  getActiveWeaponSlot,
+  getWeaponEffectiveMagSize,
+  getWeaponTier,
+  getWeaponUpgradeCost,
+  killEnemyAtIndex,
+  utilityPocketFull,
+  WEAPONS,
+} from './combat.js';
 import { DEPLOYABLES, isDeployable } from './deployables.js';
 import { CONTAINER_PROMPTS, openContainer, pickupInteractiveDrop } from './loot.js';
 import { circleIntersectsRect, clamp, dist, distSq, getGeneratorMaxHp } from './map.js';
@@ -37,6 +48,7 @@ import {
   REVIVE_DURATION_SEC,
   SimEvent,
   WeaponId,
+  WeaponTier,
   WINDOW_HOLD_SEC,
   WINDOW_STEEL_COST,
   WINDOW_STEEL_HP,
@@ -51,8 +63,80 @@ import {
   WOOD_BREAKER_MULTIPLIER,
 } from './types.js';
 
-const T2_CRAFT_WEAPONS: readonly WeaponId[] = ['m870', 'mp5', 'ak47'];
-const T3_CRAFT_WEAPONS: readonly WeaponId[] = ['m24', 'm249'];
+const T2_CRAFT_WEAPONS: readonly WeaponId[] = ['m870', 'mp5', 'ak47', 'm4a1', 'vector'];
+const T3_CRAFT_WEAPONS: readonly WeaponId[] = ['m24', 'm249', 'aa12'];
+
+/**
+ * Upgrade the player's currently equipped weapon (Primary or Sidearm) by one tier (T1 -> T2 -> T3).
+ * T1 -> T2 is available from Workbench T1+; T2 -> T3 unlocks at Workbench T2+.
+ */
+export function upgradeEquippedWeapon(
+  state: GameState,
+  player: PlayerState,
+  events: SimEvent[],
+  x = player.x,
+  y = player.y,
+): boolean {
+  if (player.status !== 'alive') return false;
+  const slot = getActiveWeaponSlot(player);
+  const currentTier = getWeaponTier(slot);
+  if (currentTier >= 3) return false;
+  if (currentTier === 2 && state.workbenchTier < 2) return false;
+  const cost = getWeaponUpgradeCost(currentTier);
+  if (cost === null || player.salvage < cost) return false;
+
+  player.salvage -= cost;
+  slot.tier = (currentTier + 1) as WeaponTier;
+  slot.mag = getWeaponEffectiveMagSize(slot);
+  player.reloadTimer = 0;
+  events.push({
+    type: 'pickup',
+    playerId: player.id,
+    kind: 'weapon',
+    label: `${WEAPONS[slot.weaponId].name} T${slot.tier}`,
+    x,
+    y,
+  });
+  return true;
+}
+
+function craftArmoryWeapon(
+  state: GameState,
+  player: PlayerState,
+  st: { x: number; y: number },
+  events: SimEvent[],
+): boolean {
+  const weaponId = getWorkbenchCraftWeapon(state.workbenchTier, state.workbenchCraftIdx);
+  if (!weaponId) return false;
+  const cost = state.workbenchTier >= 3 ? BENCH_T3_WEAPON_COST : BENCH_T2_WEAPON_COST;
+  if (player.salvage < cost) return false;
+  player.salvage -= cost;
+  const previous = player.primary;
+  player.primary = createWeaponSlot(weaponId, 1);
+  player.activeSlot = 'primary';
+  player.reloadTimer = 0;
+  state.workbenchCraftIdx += 1;
+  if (previous) {
+    state.drops.push({
+      id: `drop_${state.nextEntitySeq++}`,
+      kind: 'weapon',
+      x: st.x,
+      y: st.y + 26,
+      amount: 1,
+      weaponId: previous.weaponId,
+      weaponTier: getWeaponTier(previous),
+    });
+  }
+  events.push({
+    type: 'pickup',
+    playerId: player.id,
+    kind: 'weapon',
+    label: WEAPONS[weaponId].name,
+    x: st.x,
+    y: st.y,
+  });
+  return true;
+}
 
 export function getBarricadeMaxHp(bench: WorkbenchTier, tier: BarricadeTier = 1): number {
   return Math.round(BARRICADE_MAX_HP * tier * (bench === 3 ? BARRICADE_T3_HP_MUL : 1));
@@ -502,23 +586,55 @@ export function findBestInteractPrompt(
     } else if (st.kind === 'armory') {
       bestBenchDist = d;
       const weaponId = getWorkbenchCraftWeapon(state.workbenchTier, state.workbenchCraftIdx);
+      const activeSlot = getActiveWeaponSlot(player);
+      const currentTier = getWeaponTier(activeSlot);
+      const nextWeaponTier: 2 | 3 | null = currentTier === 1 ? 2 : currentTier === 2 ? 3 : null;
+      const canUpgradeWeapon = nextWeaponTier === 2 || (nextWeaponTier === 3 && state.workbenchTier >= 2);
+      const upgradeCost = nextWeaponTier ? getWeaponUpgradeCost(currentTier) : null;
+
       if (!weaponId) {
-        bestBenchPrompt = {
-          kind: 'bench',
-          targetId: st.id,
-          label: 'Weapon Rack · Needs Bench T2',
-          cost: BENCH_T2_WEAPON_COST,
-          affordable: false,
-        };
+        if (canUpgradeWeapon && upgradeCost !== null && nextWeaponTier) {
+          bestBenchPrompt = {
+            kind: 'bench',
+            targetId: st.id,
+            label: `Upgrade ${WEAPONS[activeSlot.weaponId].name} T${nextWeaponTier} (${upgradeCost})`,
+            cost: upgradeCost,
+            affordable: player.salvage >= upgradeCost,
+            upgradeTier: nextWeaponTier,
+          };
+        } else {
+          bestBenchPrompt = {
+            kind: 'bench',
+            targetId: st.id,
+            label: 'Weapon Rack · Needs Bench T2',
+            cost: BENCH_T2_WEAPON_COST,
+            affordable: false,
+          };
+        }
       } else {
-        const cost = state.workbenchTier >= 3 ? BENCH_T3_WEAPON_COST : BENCH_T2_WEAPON_COST;
-        bestBenchPrompt = {
-          kind: 'bench',
-          targetId: st.id,
-          label: `Craft ${WEAPONS[weaponId].name} (${cost})`,
-          cost,
-          affordable: player.salvage >= cost,
-        };
+        const craftCost = state.workbenchTier >= 3 ? BENCH_T3_WEAPON_COST : BENCH_T2_WEAPON_COST;
+        if (canUpgradeWeapon && upgradeCost !== null && nextWeaponTier) {
+          const isHolding = player.interactTargetKind === 'bench' && player.interactTargetId === st.id;
+          bestBenchPrompt = {
+            kind: 'bench',
+            targetId: st.id,
+            label: `Craft ${WEAPONS[weaponId].name} (${craftCost}) · Hold: Upgrade T${nextWeaponTier} (${upgradeCost})`,
+            touchLabel: `Tap: Craft ${WEAPONS[weaponId].name} · Hold: Upgrade T${nextWeaponTier} (${upgradeCost})`,
+            cost: craftCost,
+            affordable: player.salvage >= craftCost,
+            upgradeTier: nextWeaponTier,
+            dualTapHold: true,
+            progress: isHolding ? player.interactProgress : undefined,
+          };
+        } else {
+          bestBenchPrompt = {
+            kind: 'bench',
+            targetId: st.id,
+            label: `Craft ${WEAPONS[weaponId].name} (${craftCost})`,
+            cost: craftCost,
+            affordable: player.salvage >= craftCost,
+          };
+        }
       }
     } else if (st.kind === 'ordnance') {
       if (state.workbenchTier < 2) {
@@ -646,6 +762,11 @@ export function processPlayerInteract(
       if (door && distToRect(player.x, player.y, door.x, door.y, door.w, door.h) <= INTERACT_RADIUS + 18) {
         toggleBarricadeDoor(state, player, door, map, events);
       }
+    } else if (canTap && player.interactTargetKind === 'bench' && (!targetId || targetId === activeTarget)) {
+      const st = map.supplyStations.find((it) => it.id === activeTarget && it.kind === 'armory');
+      if (st && !isPowerOut(state) && dist(player.x, player.y, st.x, st.y) <= INTERACT_RADIUS) {
+        craftArmoryWeapon(state, player, st, events);
+      }
     }
     fastTap = canTap && release === 'tap' && activeTarget === null;
     // Release any active container/revive progress held by this player
@@ -682,7 +803,7 @@ export function processPlayerInteract(
 
   if (
     (player.interactTargetKind === 'barricade' || player.interactTargetKind === 'window' ||
-      player.interactTargetKind === 'generator') &&
+      player.interactTargetKind === 'generator' || player.interactTargetKind === 'bench') &&
     (prompt.targetId !== player.interactTargetId || prompt.kind !== player.interactTargetKind)
   ) {
     player.interactProgress = 0;
@@ -855,6 +976,35 @@ export function processPlayerInteract(
     return;
   }
 
+  // Dual tap-to-craft / hold-to-upgrade on Armory when Workbench T2+ and equipped weapon < T3
+  if (prompt.kind === 'bench' && prompt.dualTapHold) {
+    const st = map.supplyStations.find((it) => it.id === prompt.targetId && it.kind === 'armory');
+    if (!st || isPowerOut(state)) return;
+    if (fastTap) {
+      craftArmoryWeapon(state, player, st, events);
+      return;
+    }
+    if (!justPressedInteract && player.interactTargetId !== st.id) return;
+    if (player.interactTargetId !== st.id) player.interactHeldSec = -dt;
+    player.interactTargetId = st.id;
+    player.interactTargetKind = 'bench';
+    const slot = getActiveWeaponSlot(player);
+    const upgradeCost = getWeaponUpgradeCost(getWeaponTier(slot));
+    if (upgradeCost === null || player.salvage < upgradeCost) {
+      player.interactProgress = 0;
+      player.interactHeldSec = -dt;
+      return;
+    }
+    if (!advanceFortificationHold(player, BARRICADE_BUILD_HOLD_SEC, dt)) return;
+    upgradeEquippedWeapon(state, player, events, st.x, st.y);
+    player.interactCommitted = true;
+    player.interactProgress = 0;
+    player.interactHeldSec = 0;
+    player.interactTargetId = null;
+    player.interactTargetKind = null;
+    return;
+  }
+
   // Instant edge-triggered interactions: Drops, Traps, Worklamps, Supply Bench, Interior Doors
   if (!justPressedInteract && !fastTap) return;
   player.interactCommitted = !fastTap;
@@ -1001,33 +1151,11 @@ export function processPlayerInteract(
       }
     } else if (st.kind === 'armory') {
       const weaponId = getWorkbenchCraftWeapon(state.workbenchTier, state.workbenchCraftIdx);
-      if (!weaponId) return;
-      const cost = state.workbenchTier >= 3 ? BENCH_T3_WEAPON_COST : BENCH_T2_WEAPON_COST;
-      if (player.salvage < cost) return;
-      player.salvage -= cost;
-      const previous = player.primary;
-      player.primary = createWeaponSlot(weaponId);
-      player.activeSlot = 'primary';
-      player.reloadTimer = 0;
-      state.workbenchCraftIdx += 1;
-      if (previous) {
-        state.drops.push({
-          id: `drop_${state.nextEntitySeq++}`,
-          kind: 'weapon',
-          x: st.x,
-          y: st.y + 26,
-          amount: 1,
-          weaponId: previous.weaponId,
-        });
+      if (!weaponId) {
+        upgradeEquippedWeapon(state, player, events, st.x, st.y);
+      } else {
+        craftArmoryWeapon(state, player, st, events);
       }
-      events.push({
-        type: 'pickup',
-        playerId: player.id,
-        kind: 'weapon',
-        label: WEAPONS[weaponId].name,
-        x: st.x,
-        y: st.y,
-      });
     } else if (st.kind === 'ordnance') {
       if (state.workbenchTier < 2 || player.salvage < BENCH_FRAG_COST) return;
       if (utilityPocketFull(player, 'frag')) return;

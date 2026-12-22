@@ -1,11 +1,23 @@
-import type { FloorDropState, WeaponId } from '@chokepoint/engine';
+import { isLegendaryWeapon, type FloorDropState, type WeaponId } from '@chokepoint/engine';
 
 const W = 76;
 const H = 42;
 const SCALE = 2;
 const COLUMNS = 4;
 const INK = '#101210';
-const WEAPON_CELL: Record<WeaponId, number> = { glock17: 5, m870: 6, mp5: 7, ak47: 8, m24: 9, m249: 10 };
+const WEAPON_CELL: Record<WeaponId, number> = {
+  glock17: 5,
+  m870: 6,
+  mp5: 7,
+  ak47: 8,
+  m24: 9,
+  m249: 10,
+  m4a1: 11,
+  vector: 12,
+  aa12: 13,
+  m82a1: 14,
+  mk48: 15,
+};
 
 function shape(ctx: CanvasRenderingContext2D, path: string, color: string): void {
   const outline = new Path2D(path);
@@ -90,36 +102,48 @@ function paintSupply(ctx: CanvasRenderingContext2D, cell: number): void {
 }
 
 const GUNS = [
-  { path: 'M-14 -5 H15 V1 H2 L-3 11 H-11 L-8 1 H-14 Z', rail: 24, accent: '#777a6d' },
-  { path: 'M-33 5 L-29 -4 H28 V-2 H34 V2 H-4 L-9 5 L-15 3 L-30 10 Z', rail: 49, accent: '#98714f' },
-  { path: 'M-26 1 L-21 -4 H15 V-2 H24 V1 H8 L10 11 H5 L1 3 H-6 L-10 8 H-15 L-12 2 L-26 6 Z', rail: 42, accent: '#787c70' },
-  { path: 'M-32 4 L-27 -5 H18 V-3 H32 V1 H14 L11 8 L6 13 L1 10 L6 4 H-8 L-12 9 H-18 L-15 3 L-31 10 Z', rail: 53, accent: '#ad7851' },
-  { path: 'M-33 6 L-27 -4 H23 V-2 H35 V2 H19 L15 6 H-3 L-8 9 H-15 L-10 4 L-32 11 Z', rail: 56, accent: '#838b7d' },
-  { path: 'M-34 6 L-28 -6 H19 V-3 H35 V2 H20 L25 8 H20 L16 5 H10 V13 H0 V5 H-7 L-12 10 H-18 L-13 4 L-33 11 Z', rail: 54, accent: '#9c8b5a' },
+  { path: 'M-14 -5 H15 V1 H2 L-3 11 H-11 L-8 1 H-14 Z', rail: 24, accent: '#777a6d', legendary: false },
+  { path: 'M-33 5 L-29 -4 H28 V-2 H34 V2 H-4 L-9 5 L-15 3 L-30 10 Z', rail: 49, accent: '#98714f', legendary: false },
+  { path: 'M-26 1 L-21 -4 H15 V-2 H24 V1 H8 L10 11 H5 L1 3 H-6 L-10 8 H-15 L-12 2 L-26 6 Z', rail: 42, accent: '#787c70', legendary: false },
+  { path: 'M-32 4 L-27 -5 H18 V-3 H32 V1 H14 L11 8 L6 13 L1 10 L6 4 H-8 L-12 9 H-18 L-15 3 L-31 10 Z', rail: 53, accent: '#ad7851', legendary: false },
+  { path: 'M-33 6 L-27 -4 H23 V-2 H35 V2 H19 L15 6 H-3 L-8 9 H-15 L-10 4 L-32 11 Z', rail: 56, accent: '#838b7d', legendary: false },
+  { path: 'M-34 6 L-28 -6 H19 V-3 H35 V2 H20 L25 8 H20 L16 5 H10 V13 H0 V5 H-7 L-12 10 H-18 L-13 4 L-33 11 Z', rail: 54, accent: '#9c8b5a', legendary: false },
+  // M4A1 Carbine
+  { path: 'M-31 3 L-26 -5 H16 V-3 H31 V1 H13 V3 H7 L5 11 H0 L-2 3 H-9 L-12 9 H-17 L-15 2 L-31 7 Z', rail: 50, accent: '#8b9286', legendary: false },
+  // Vector Rapid SMG
+  { path: 'M-24 2 L-20 -6 H14 V-3 H23 V1 H10 L7 12 H1 L3 4 H-6 L-9 10 H-14 L-12 3 L-24 6 Z', rail: 38, accent: '#8c8f84', legendary: false },
+  // AA-12 Auto-Shotgun
+  { path: 'M-31 4 L-27 -6 H22 V-3 H32 V2 H14 V6 H6 V12 H-4 V5 H-11 L-14 10 H-20 L-18 4 L-31 8 Z', rail: 51, accent: '#7f847c', legendary: false },
+  // M82A1 Legendary Anti-Materiel Sniper
+  { path: 'M-35 5 L-30 -5 H22 V-3 H35 V-5 H37 V3 H35 V1 H21 L18 5 H5 V11 H-4 V4 H-14 L-18 9 H-24 L-21 4 L-35 9 Z', rail: 60, accent: '#d0aa60', legendary: true },
+  // Mk48 Legendary Heavy LMG
+  { path: 'M-34 5 L-29 -6 H20 V-3 H36 V2 H22 L26 7 H21 L16 4 H11 V13 H-2 V5 H-10 L-14 10 H-20 L-16 4 L-34 9 Z', rail: 56, accent: '#d0aa60', legendary: true },
 ] as const;
 
 function paintGun(ctx: CanvasRenderingContext2D, variant: number): void {
   const gun = GUNS[variant];
   shadow(ctx, variant === 0 ? 17 : 34, 10);
-  ctx.strokeStyle = '#b8a26b62';
+  ctx.strokeStyle = gun.legendary ? 'rgba(208, 170, 96, 0.72)' : '#b8a26b62';
+  ctx.lineWidth = gun.legendary ? 2 : 1.4;
   ctx.beginPath();
   ctx.ellipse(0, 3, variant === 0 ? 21 : 35, 13, 0, 0, Math.PI * 2);
   ctx.stroke();
+  ctx.lineWidth = 1.4;
   ctx.strokeStyle = INK;
   ctx.rotate(-0.15);
-  shape(ctx, gun.path, '#41483f');
+  shape(ctx, gun.path, gun.legendary ? '#4a4332' : '#41483f');
   ctx.fillStyle = gun.accent;
   ctx.fillRect(variant === 0 ? -12 : -27, -3.2, gun.rail, 1.3);
   if (variant === 1 || variant === 3) {
     ctx.fillRect(variant === 1 ? 2 : 8, -3, 14, 4);
     ctx.fillRect(-28, 0, 12, 3);
   }
-  if (variant === 4) shape(ctx, 'M-10 -8 H11 V-5 H-10 Z', '#626d64');
-  if (variant === 5) {
-    ctx.fillStyle = '#aaa077';
+  if (variant === 4 || variant === 9) shape(ctx, 'M-10 -8 H11 V-5 H-10 Z', variant === 9 ? '#8a7342' : '#626d64');
+  if (variant === 5 || variant === 10) {
+    ctx.fillStyle = variant === 10 ? '#d0aa60' : '#aaa077';
     ctx.fillRect(2, 5, 6, 4);
   }
-  ctx.fillStyle = '#9d9f89';
+  ctx.fillStyle = gun.legendary ? '#e7d29b' : '#9d9f89';
   ctx.fillRect(variant === 0 ? 9 : 15, -4, 2, 2);
 }
 
@@ -129,13 +153,13 @@ export class FloorPickupPainter {
 
   constructor() {
     this.atlas.width = W * COLUMNS * SCALE;
-    this.atlas.height = H * 3 * SCALE;
+    this.atlas.height = H * 4 * SCALE;
     const ctx = this.atlas.getContext('2d');
     if (!ctx) return;
     ctx.scale(SCALE, SCALE);
     ctx.lineWidth = 1.4;
     ctx.lineJoin = 'round';
-    for (let cell = 0; cell < 11; cell++) {
+    for (let cell = 0; cell < 16; cell++) {
       ctx.save();
       ctx.translate((cell % COLUMNS + 0.5) * W, (Math.floor(cell / COLUMNS) + 0.5) * H);
       ctx.strokeStyle = INK;
@@ -145,7 +169,17 @@ export class FloorPickupPainter {
     }
   }
 
-  draw(ctx: CanvasRenderingContext2D, item: FloorDropState): void {
+  draw(ctx: CanvasRenderingContext2D, item: FloorDropState, nowMs = 0): void {
+    if (item.kind === 'weapon' && item.weaponId && isLegendaryWeapon(item.weaponId)) {
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.005);
+      ctx.save();
+      ctx.strokeStyle = `rgba(208, 170, 96, ${(0.36 + pulse * 0.34).toFixed(2)})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.ellipse(item.x, item.y + 3, 38 + pulse * 4, 15 + pulse * 2, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     const cell = item.kind === 'salvage' ? 2 : item.kind === 'ammo' ? 1
       : item.kind === 'weapon' ? WEAPON_CELL[item.weaponId ?? 'glock17']
       : item.utilityType === 'stim' ? 4 : item.utilityType === 'frag' ? 3 : 0;

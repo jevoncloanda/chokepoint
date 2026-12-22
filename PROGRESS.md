@@ -1,5 +1,29 @@
 # CHOKEPOINT — Implementation Progress
 
+## Expanded Arsenal, Found-Only Legendaries, Bench Weapon Upgrades, Analog `UTIL` Frag Throws & Icon HUD (`feat/weapons-upgrades-util-analog-icons`)
+
+- **5 New Primary Weapons (3 Standard + 2 Found-Only Legendaries):**
+
+| Weapon | Rarity | Pool | Damage | Mag | Reload | Notes |
+|---|---|---|---:|---:|---:|---|
+| `M4A1` | Standard | Weapon Case, Supply Crate, Bench T2 | 34 | 30 | 1.60s | Tighter spread (`0.024 rad`) than AK-47 |
+| `Vector` | Standard | Patrol Trunk, Weapon Case, Bench T2 | 18 | 32 | 1.25s | High-RPM CQB hose (`0.068s` interval) |
+| `AA-12` | Standard | Weapon Case, Supply Crate, Bench T3 | 16×5 | 12 | 2.15s | Sustained automatic breach shotgun |
+| `M82A1` | Legendary | Outer Weapon Cases & Wave 5+ Boss/HVT drops only | 175 | 6 | 2.35s | Pierces 5 targets with heavy knockback (`46`) and supersonic tracer |
+| `Mk48` | Legendary | Outer Weapon Cases & Wave 5+ Boss/HVT drops only | 34 | 120 | 3.10s | Massive suppressive LMG; slight move-speed penalty while firing (`0.72×`) |
+
+- **Bench Weapon Upgrades (`T1 → T2 → T3`):**
+  - Upgrade equipped Primary or Sidearm at the Weapon Rack: **T1 → T2 (`40 Salvage`, Bench T1+)** and **T2 → T3 (`75 Salvage`, Bench T2+)**; at Bench T2+, Tap crafts the next weapon while Hold (`0.62s`) upgrades the currently active weapon.
+  - Each tier grants **+20% damage**, **+15% magazine capacity**, and **−10% reload time** (`T3` caps at `1.4×` dmg, `1.3×` mag, `0.8×` reload). Tiers persist across floor swaps, co-op snapshots, and checkpoints (legacy saves without `tier` default to `1`).
+- **Crosshair (PC) & Analog `UTIL` Button (Mobile) Frag Grenade Throws:**
+  - Frag throws now target a world point clamped to `60–420` units (stopping cleanly on solid walls) with parabolic flight time proportional to distance (`0.32–1.05s`).
+  - **PC:** Lands at the cursor/crosshair position.
+  - **Mobile:** Medkit and Stim keep instant `pointerdown` taps; when Frag is selected, pressing and dragging the `UTIL` pad aims angle and distance (`60–420` units) with a dashed parabolic arc and blast-radius landing ring, releasing throws, dragging back near center cancels safely, and a quick tap lobs `220` units along current facing.
+- **Icon + Text HUD Overhaul (`ui/icons.ts`, `ui/hud.ts`, `style.css`):**
+  - Added side-profile inline SVG silhouettes for all 11 weapons, `T1`/`T2`/`T3` brass tier pips, weathered brass/gold Legendary card accents and floor beacon rings, compact bullet-stack (`ammo`) and scrap (`salvage`) SVG icons in `RES`, and a subtle drag-ring indicator on the mobile `UTIL` pad when Frag is armed — preserving strict `UTIL` chip containment (5 px gaps) and zero overlap across `1280×720`, `844×390`, and `390×844`.
+
+Verification passed with `npm run typecheck`, `npm test` (69/69), `npm run build` (`apps/client/dist`: 51 files, 765,207 bytes), `ENGINE_PURE_OK`, `RENDERER_CLEAN_OK`, and `npm run test:e2e` (26/26 Playwright specs without screenshots).
+
 ## Sparse Atmospheric Title Screen Redesign (`feat/menu-de-slop-overhaul`)
 
 - **Full-Bleed Editorial Layout (`ui/lobby.ts`, `style.css`, `main.ts`, `render/canvas-renderer.ts`):**
