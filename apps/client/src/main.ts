@@ -176,6 +176,9 @@ class ChokepointApp {
         this.audio.playUiClick('toggle');
         this.leaveSession();
       },
+      onMapPreview: (mapId) => {
+        if (!this.inMatch) this.renderer.setMap(mapId);
+      },
       onUiTap: () => this.audio.playUiClick('tap'),
     });
 

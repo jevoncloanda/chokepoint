@@ -1,5 +1,15 @@
 # CHOKEPOINT — Implementation Progress
 
+## Sparse Atmospheric Title Screen Redesign (`feat/menu-de-slop-overhaul`)
+
+- **Full-Bleed Editorial Layout (`ui/lobby.ts`, `style.css`, `main.ts`, `render/canvas-renderer.ts`):**
+  - Replaced the boxed centered modal card, bright red top stripe, 50/50 split cards, and full-width red checkpoint banner with an open, left-aligned title stack floating over the live cutaway compound with a directional dark scrim so the lit compound remains visible on the right (and previews `Safehouse`, `Precinct`, and `Clinic` live as you switch tabs).
+  - Stripped developer/SaaS copy (`Offline 20 Hz simulation...`, `CO-OP SQUAD (HOST-AS-SERVER)`, `HOLD THE LINE · 1–6 CO-OP`, host tip, and sprawling controls paragraph) in favor of bare `CHOKEPOINT` typography, grounded `SOLO` / `CO-OP` / `PLAY` / `CONTINUE · W#` / `TRAINING` labels, and a collapsed `? CONTROLS` toggle.
+  - Shifted the title palette to weathered bone (`#e7e1d6`), ash (`#9a958b`), dried rust (`#9e3a2f` / `#b54538` on `PLAY` only), muted brass (`#b8924a` active underlines, checkpoint resume, and quiet monospace `W#` Best Wave tags), and translucent soot inputs (`rgba(15, 16, 15, 0.55)`).
+  - Kept zero-overflow fit and all existing functionality across `1280×720`, `844×390`, and `390×844`.
+
+Verification passed with `npm run typecheck`, `npm test` (66/66), `npm run build` (`apps/client/dist`: 51 files, 749,540 bytes), `ENGINE_PURE_OK`, `RENDERER_CLEAN_OK`, and `npm run test:e2e` (26/26 Playwright specs without screenshots).
+
 ## Tactical HUD Bevel Polish, Reload Arc, Combat Juice & Safari Audio Unlock
 
 - **Tactical HUD & Lobby Polish (`style.css`, `ui/hud.ts`, `ui/lobby.ts`, `ui/tactical-ping-menu.ts`):**

@@ -238,6 +238,8 @@ export class CutawayRenderer {
     const nextMap = getMapById(mapId);
     this.map = nextMap;
     this.chunks.setMap(nextMap);
+    this.camX = nextMap.playerSpawns[0].x;
+    this.camY = nextMap.playerSpawns[0].y;
     this.doorAngles.clear();
     this.impactShudder.clear();
     this.clearTacticalMarkers();
