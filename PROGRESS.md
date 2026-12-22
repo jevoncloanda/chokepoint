@@ -1,5 +1,12 @@
 # CHOKEPOINT — Implementation Progress
 
+## Utility chip containment
+
+- The mobile dock assigned a fractional width to `UTIL`, but its three 48 px touch buttons needed more space and spilled onto `RES`. The grid now sizes `UTIL` to the button row, with 5 px gaps and the slot padding inside the border. The portrait dock is slightly wider to leave room for `AMMO · SALV`.
+- The Playwright utility test checks that Medkit, Frag and Stim sit strictly inside `UTIL` and clear `SIDE` and `RES` at 844×390, 390×844 and 1280×720. It also checks clearance from the movement thumbstick and the touch pads.
+
+Typecheck, build, all 66 engine tests, and all 25 Playwright specs passed. Playwright ran without screenshots.
+
 ## Session-scoped default callsigns
 
 - CHOKEPOINT picks a short tactical callsign once per page load. Generated names are at most 12 characters and avoid the AI callsigns Voss, Keller, and Marek. The page keeps its pick through lobby transitions, retries, and subsequent Solo runs. Session storage remembers the previous pick so a full refresh can draw a different one. The page still works when browser storage is disabled.

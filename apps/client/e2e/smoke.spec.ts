@@ -1165,6 +1165,9 @@ test('Utility pockets: three chips in the centered dock switch the active pocket
       const loadout = page.getByTestId('loadout-bar');
       await expect(dock).toBeVisible();
       const bar = (await loadout.boundingBox())!;
+      const util = (await dock.boundingBox())!;
+      const resources = (await loadout.locator('.resource-chip').boundingBox())!;
+      const sidearm = (await loadout.getByRole('button', { name: /^SIDE/ }).boundingBox())!;
       expect(Math.abs(bar.x + bar.width / 2 - width / 2)).toBeLessThan(1);
       const chip = (type: string) => page.getByTestId(`util-${type}`);
       for (const [type, count] of [['medkit', '2'], ['frag', '3'], ['stim', '1']] as const) {
@@ -1172,8 +1175,12 @@ test('Utility pockets: three chips in the centered dock switch the active pocket
         await expect(chip(type)).toHaveText(count);
         await expect(chip(type).locator(`svg[data-icon="${type}"]`)).toBeVisible();
         const box = (await chip(type).boundingBox())!;
-        expect(box.x >= bar.x && box.x + box.width <= bar.x + bar.width + 0.5, `${type} inside the dock`).toBe(true);
-        expect(box.y >= bar.y && box.y + box.height <= bar.y + bar.height + 0.5, `${type} inside the dock`).toBe(true);
+        expect(box.x, `${type} clears the left UTIL border`).toBeGreaterThan(util.x);
+        expect(box.x + box.width, `${type} clears the right UTIL border`).toBeLessThan(util.x + util.width);
+        expect(box.y, `${type} clears the top UTIL border`).toBeGreaterThan(util.y);
+        expect(box.y + box.height, `${type} clears the bottom UTIL border`).toBeLessThan(util.y + util.height);
+        expect(box.x, `${type} clears SIDE`).toBeGreaterThan(sidearm.x + sidearm.width);
+        expect(box.x + box.width, `${type} clears RES`).toBeLessThan(resources.x);
       }
       await expect(chip('medkit')).toHaveClass(/is-active/);
       await assertHudNoOverlap(page);
@@ -1183,6 +1190,13 @@ test('Utility pockets: three chips in the centered dock switch the active pocket
         (window as unknown as { __chokepointDebug: { getSnapshot: () => { players: Array<{ activeUtility: string }> } } })
           .__chokepointDebug.getSnapshot().players[0].activeUtility));
       if (touch) {
+        const pads = (await page.getByTestId('touch-pads').boundingBox())!;
+        if (width > height) {
+          expect(bar.x).toBeGreaterThan(108);
+          expect(bar.x + bar.width + 10).toBeLessThanOrEqual(pads.x);
+        } else {
+          expect(bar.y + bar.height + 10).toBeLessThanOrEqual(pads.y);
+        }
         await chip('frag').tap();
         await expect(chip('frag')).toHaveClass(/is-active/);
         await expect(chip('medkit')).not.toHaveClass(/is-active/);
