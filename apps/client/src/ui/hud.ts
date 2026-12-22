@@ -32,6 +32,7 @@ export interface HudCallbacks {
   onToggleMute: () => boolean;
   onToggleShake: () => boolean;
   onToggleTension: () => boolean;
+  onUiTap?: () => void;
   onPlayAgain: () => void;
   onDeploySafehouse: () => void;
   onExitToLobby: () => void;
@@ -103,6 +104,7 @@ export class HudView {
   private runRecorded = false;
   private canPlayAgain = true;
   private vignetteEl: HTMLElement;
+  private dryFlashTimer: number | null = null;
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.el = document.createElement('div');
@@ -257,6 +259,7 @@ export class HudView {
       fxPanel.hidden = !fxPanel.hidden;
       this.fxBtn.setAttribute('aria-expanded', String(!fxPanel.hidden));
       this.promptLayout = null;
+      callbacks.onUiTap?.();
     });
     bindPress(this.shakeBtn, () => {
       this.setFxState(callbacks.onToggleShake(), null);
@@ -342,11 +345,31 @@ export class HudView {
     }
   }
 
+  /** Briefly flash the active weapon slot when the player clicks dry on an empty mag. */
+  triggerDryFireFlash(): void {
+    const activeChip = this.loadoutSlots[0].chip.classList.contains('active')
+      ? this.loadoutSlots[0].chip
+      : this.loadoutSlots[1].chip;
+    activeChip.classList.add('is-dry-flash');
+    if (this.dryFlashTimer !== null) window.clearTimeout(this.dryFlashTimer);
+    this.dryFlashTimer = window.setTimeout(() => {
+      this.loadoutSlots[0].chip.classList.remove('is-dry-flash');
+      this.loadoutSlots[1].chip.classList.remove('is-dry-flash');
+      this.dryFlashTimer = null;
+    }, 180);
+  }
+
   hide(): void {
     this.el.hidden = true;
     this.lastSnapshot = null;
     this.lastTwistWave = 0;
     this.runRecorded = false;
+    if (this.dryFlashTimer !== null) {
+      window.clearTimeout(this.dryFlashTimer);
+      this.dryFlashTimer = null;
+    }
+    this.loadoutSlots[0].chip.classList.remove('is-dry-flash');
+    this.loadoutSlots[1].chip.classList.remove('is-dry-flash');
     this.twistBanner.hidden = true;
     this.trainingBanner.hidden = true;
     this.exposurePill.hidden = true;
@@ -536,18 +559,24 @@ export class HudView {
     }
     this.squadSignature = squadSignature;
 
-    // 3. Early-Ready button during Prep (shows Ready X/Y [F])
+    // 3. Early-Ready button during Prep (shows Ready X/Y [F], shifts cleanly to Waiting/Armed)
     if (snap.phase === 'prep' && localPlayer && localPlayer.status === 'alive' &&
         (!map.training || snap.tutorialStep === 3)) {
       this.readyBtn.hidden = false;
       const inCompound = isInsideCompound(localPlayer.x, localPlayer.y, map);
       const keyTag = compact ? '' : ' [F]';
       if (localPlayer.ready && !inCompound) {
-        this.readyBtn.textContent = `ENTER BASE (${readyInsideCount}/${livingCount})`;
+        setText(this.readyBtn, `ENTER BASE (${readyInsideCount}/${livingCount})`);
+      } else if (localPlayer.ready && livingCount > 1) {
+        setText(this.readyBtn, `WAITING ${readyInsideCount}/${livingCount}${keyTag}`);
+      } else if (localPlayer.ready) {
+        setText(this.readyBtn, `READY ✓ ${readyInsideCount}/${livingCount}${keyTag}`);
       } else {
-        this.readyBtn.textContent = `READY ${readyInsideCount}/${livingCount}${keyTag}`;
+        setText(this.readyBtn, `READY ${readyInsideCount}/${livingCount}${keyTag}`);
       }
-      this.readyBtn.classList.toggle('is-active', localPlayer.ready);
+      this.readyBtn.classList.toggle('is-active', localPlayer.ready && inCompound);
+      this.readyBtn.classList.toggle('is-outside', localPlayer.ready && !inCompound);
+      this.readyBtn.setAttribute('aria-pressed', String(localPlayer.ready));
     } else {
       this.readyBtn.hidden = true;
     }
@@ -569,7 +598,7 @@ export class HudView {
     const lowHp = Boolean(
       localPlayer &&
         (localPlayer.status === 'downed' ||
-          (localPlayer.status === 'alive' && localPlayer.hp / localPlayer.maxHp < 0.35))
+          (localPlayer.status === 'alive' && localPlayer.hp / localPlayer.maxHp <= 0.3))
     );
     this.vignetteEl.classList.toggle('is-low-hp', lowHp);
 
@@ -577,11 +606,13 @@ export class HudView {
     if (localPlayer) {
       const activeSlot = getActiveWeaponSlot(localPlayer);
       const activeDef = WEAPONS[activeSlot.weaponId];
-      const primaryName = localPlayer.primary ? WEAPONS[localPlayer.primary.weaponId].name : 'EMPTY';
-      const primaryMag = localPlayer.primary
-        ? `${localPlayer.primary.mag}/${WEAPONS[localPlayer.primary.weaponId].magSize}`
+      const primaryDef = localPlayer.primary ? WEAPONS[localPlayer.primary.weaponId] : null;
+      const primaryName = primaryDef ? primaryDef.name : 'EMPTY';
+      const primaryMag = localPlayer.primary && primaryDef
+        ? `${localPlayer.primary.mag}/${primaryDef.magSize}`
         : '--';
-      const sidearmMag = `${localPlayer.sidearm.mag}/${WEAPONS.glock17.magSize}`;
+      const sidearmMagSize = WEAPONS.glock17.magSize;
+      const sidearmMag = `${localPlayer.sidearm.mag}/${sidearmMagSize}`;
       const primaryActive = localPlayer.activeSlot === 'primary' && Boolean(localPlayer.primary);
       const status = localPlayer.reloadTimer > 0
         ? `RELOADING ${activeDef.name}`
@@ -592,6 +623,17 @@ export class HudView {
       setText(sidearm.detail!, `${sidearmMag} ∞`);
       setText(resources.name, `AMMO ${localPlayer.ammo} · SALV ${localPlayer.salvage}`);
       setText(this.loadoutStatus, status || 'RES');
+      const priLow = Boolean(
+        localPlayer.primary && primaryDef && localPlayer.primary.mag > 0 &&
+        localPlayer.primary.mag <= Math.ceil(primaryDef.magSize * 0.25)
+      );
+      const priEmpty = Boolean(localPlayer.primary && localPlayer.primary.mag === 0);
+      primary.detail!.classList.toggle('is-low-ammo', priLow);
+      primary.detail!.classList.toggle('is-empty-ammo', priEmpty);
+      const sideLow = localPlayer.sidearm.mag > 0 && localPlayer.sidearm.mag <= Math.ceil(sidearmMagSize * 0.25);
+      const sideEmpty = localPlayer.sidearm.mag === 0;
+      sidearm.detail!.classList.toggle('is-low-ammo', sideLow);
+      sidearm.detail!.classList.toggle('is-empty-ammo', sideEmpty);
       for (const [slot, active] of [[primary, primaryActive], [sidearm, !primaryActive]] as const) {
         slot.chip.classList.toggle('active', active);
         if (slot.chip.getAttribute('aria-pressed') !== String(active)) {

@@ -1,4 +1,4 @@
-import { DEFAULT_MAP, DT, getMapById, type GameMode, type InteractPrompt, type MapId, type Snapshot } from '@chokepoint/engine';
+import { DEFAULT_MAP, DT, getActiveWeaponSlot, getMapById, type GameMode, type InteractPrompt, type MapId, type Snapshot } from '@chokepoint/engine';
 import { TacticalAudio } from './audio/synth';
 import { LocalSoloTransport } from './net/local-solo';
 import { loadCheckpointLocal, type NetTransport } from './net/transport';
@@ -69,6 +69,7 @@ class ChokepointApp {
   } | null = null;
   private lastFrameMs = performance.now();
   private lastAimAngle = -Math.PI / 2;
+  private lastDryFireFeedbackMs = -1000;
 
   constructor() {
     const appEl = document.getElementById('app')!;
@@ -80,34 +81,59 @@ class ChokepointApp {
     this.renderer = new CutawayRenderer(DEFAULT_MAP);
     this.interpolator = new SnapshotInterpolator();
     this.audio = new TacticalAudio();
+    this.audio.installUnlockListeners();
 
     const unlockAudio = () => this.audio.unlock();
     this.input = new InputManager(this.canvas, unlockAudio);
 
     this.hud = new HudView(appEl, {
-      onSwapWeapon: () => this.input.triggerWeaponSwap(),
-      onSelectUtility: (type) => this.input.chooseUtility(type),
-      onToggleReady: () => this.input.triggerReadyToggle(),
+      onSwapWeapon: () => {
+        this.audio.playUiClick('switch');
+        this.input.triggerWeaponSwap();
+      },
+      onSelectUtility: (type) => {
+        this.audio.playUiClick('switch');
+        this.input.chooseUtility(type);
+      },
+      onToggleReady: () => {
+        const snap = this.interpolator.getLatestSnapshot();
+        const local = snap?.players.find((p) => p.id === this.transport?.localPlayerId);
+        this.audio.playUiClick(local?.ready ? 'toggle' : 'confirm');
+        this.input.triggerReadyToggle();
+      },
       onToggleMute: () => {
         const next = !this.audio.isMuted();
         this.audio.setMuted(next);
+        if (!next) this.audio.playUiClick('toggle');
         return next;
       },
       onToggleShake: () => {
         const next = !this.renderer.isShakeEnabled();
         this.renderer.setShakeEnabled(next);
         saveFxPref('chokepoint_shake', next);
+        this.audio.playUiClick('toggle');
         return next;
       },
       onToggleTension: () => {
         const next = !this.audio.isTensionEnabled();
         this.audio.setTensionEnabled(next);
         saveFxPref('chokepoint_tension', next);
+        this.audio.playUiClick('toggle');
         return next;
       },
-      onPlayAgain: () => void this.playAgain(),
-      onDeploySafehouse: () => void this.startSolo(this.lastRunConfig?.playerName ?? this.lobby.getPlayerName(), 'safehouse', 'standard', false, 0),
-      onExitToLobby: () => this.leaveSession(),
+      onUiTap: () => this.audio.playUiClick('tap'),
+      onPlayAgain: () => {
+        this.audio.playUiClick('confirm');
+        void this.playAgain();
+      },
+      onDeploySafehouse: () => {
+        this.audio.playUiClick('confirm');
+        void this.startSolo(this.lastRunConfig?.playerName ?? this.lobby.getPlayerName(), 'safehouse', 'standard', false, 0);
+      },
+      onExitToLobby: () => {
+        this.audio.playUiClick('toggle');
+        this.leaveSession();
+      },
     });
 
     this.touch = new TouchControlsView(appEl, this.input.touch, unlockAudio);
@@ -121,6 +147,9 @@ class ChokepointApp {
     }, (kind, point) => {
       unlockAudio();
       this.transport?.sendTacticalPing?.({ kind, ...point });
+    }, () => {
+      unlockAudio();
+      this.audio.playUiClick('tap');
     });
     this.canvas.addEventListener('pointerdown', (event) => {
       if (event.button !== 1 || !this.inMatch || !this.transport?.sendTacticalPing) return;
@@ -139,8 +168,15 @@ class ChokepointApp {
       onRoomConfigChange: (mapId, gameMode, botCount) => {
         this.transport?.setRoomConfig?.(mapId, gameMode, botCount);
       },
-      onStartHostedMatch: () => this.transport?.startMatch?.(),
-      onCancelLobby: () => this.leaveSession(),
+      onStartHostedMatch: () => {
+        this.audio.playUiClick('confirm');
+        this.transport?.startMatch?.();
+      },
+      onCancelLobby: () => {
+        this.audio.playUiClick('toggle');
+        this.leaveSession();
+      },
+      onUiTap: () => this.audio.playUiClick('tap'),
     });
 
     const shakeOn = loadFxPref('chokepoint_shake');
@@ -246,7 +282,8 @@ class ChokepointApp {
       transport.onEvent((events) => {
         this.renderer.pushEvents(events);
         const listener = this.interpolator.getLatestSnapshot()?.players.find((p) => p.id === transport.localPlayerId);
-        this.audio.playEvents(events, transport.localPlayerId, listener);
+        const localMag = listener ? getActiveWeaponSlot(listener).mag : undefined;
+        this.audio.playEvents(events, transport.localPlayerId, listener, localMag);
       })
     );
 
@@ -366,6 +403,17 @@ class ChokepointApp {
 
     // Aim is resolved every render frame against the drawn player & camera (1:1 with the cursor).
     const sampled = this.input.sampleInput(this.lastAimAngle, snap?.phase ?? 'prep');
+    if (sampled.fire && localPlayer && localPlayer.status === 'alive' && localPlayer.reloadTimer <= 0) {
+      const activeMag = getActiveWeaponSlot(localPlayer).mag;
+      if (activeMag === 0) {
+        const now = performance.now();
+        if (now - this.lastDryFireFeedbackMs >= 220) {
+          this.lastDryFireFeedbackMs = now;
+          this.audio.playDryFire();
+          this.hud.triggerDryFireFlash();
+        }
+      }
+    }
     this.interpolator.recordLocalInput(sampled, localPlayer, map, performance.now());
     this.transport.sendInput(sampled);
   }

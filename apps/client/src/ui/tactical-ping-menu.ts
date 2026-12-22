@@ -9,7 +9,12 @@ export class TacticalPingMenu {
   private readonly choices = document.createElement('div');
   private target: Point | null = null;
 
-  constructor(root: HTMLElement, private readonly getTarget: (useCursor: boolean) => Point | null, send: (kind: PingKind, pos: Point) => void) {
+  constructor(
+    root: HTMLElement,
+    private readonly getTarget: (useCursor: boolean) => Point | null,
+    send: (kind: PingKind, pos: Point) => void,
+    private readonly onToggle?: (open: boolean) => void,
+  ) {
     this.el.className = 'tactical-ping-menu';
     this.el.hidden = true;
     this.toggle.type = 'button';
@@ -60,16 +65,19 @@ export class TacticalPingMenu {
 
   open(target: Point | null): void {
     if (this.el.hidden) return;
-    if (!this.choices.hidden) { this.close(); return; }
+    if (!this.choices.hidden) { this.close(true); return; }
     this.target = target ?? this.getTarget(false);
     if (!this.target) return;
     this.choices.hidden = false;
     this.toggle.setAttribute('aria-expanded', 'true');
+    this.onToggle?.(true);
   }
 
-  private close(): void {
+  private close(notify = false): void {
+    const wasOpen = !this.choices.hidden;
     this.target = null;
     this.choices.hidden = true;
     this.toggle.setAttribute('aria-expanded', 'false');
+    if (notify && wasOpen) this.onToggle?.(false);
   }
 }

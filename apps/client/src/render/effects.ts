@@ -327,3 +327,132 @@ export function drawWindowUnit(
 
   ctx.restore();
 }
+
+/**
+ * Tight, soft crimson edge vignette for instant damage hits & low-HP heartbeat.
+ * Stays clear of the center so combat readability on mobile screens is never obscured.
+ */
+export function drawDamageVignette(
+  ctx: CanvasRenderingContext2D,
+  viewportW: number,
+  viewportH: number,
+  intensity: number,
+): void {
+  if (intensity <= 0.01) return;
+  const cx = viewportW * 0.5;
+  const cy = viewportH * 0.5;
+  const inner = Math.min(viewportW, viewportH) * 0.36;
+  const outer = Math.hypot(cx, cy) * 1.08;
+  const peak = Math.min(0.42, intensity * 0.38);
+
+  ctx.save();
+  const grad = ctx.createRadialGradient(cx, cy, inner, cx, cy, outer);
+  grad.addColorStop(0, 'rgba(120, 16, 16, 0)');
+  grad.addColorStop(0.68, `rgba(120, 16, 16, ${(peak * 0.35).toFixed(3)})`);
+  grad.addColorStop(1, `rgba(92, 10, 10, ${peak.toFixed(3)})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, viewportW, viewportH);
+  ctx.restore();
+}
+
+/**
+ * Minimal radial reload progress arc drawn around the reticle (PC) or operator (touch).
+ */
+export function drawReloadArc(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  progress: number,
+): void {
+  const p = Math.max(0, Math.min(1, progress));
+  const start = -Math.PI * 0.5;
+  const end = start + Math.PI * 2 * p;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  // Subtle dark track ring
+  ctx.strokeStyle = 'rgba(10, 12, 14, 0.72)';
+  ctx.lineWidth = 3.4;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Muted groove
+  ctx.strokeStyle = 'rgba(216, 210, 197, 0.16)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Active tungsten progress arc
+  if (p > 0.01) {
+    ctx.strokeStyle = p > 0.85 ? '#fde047' : '#cfa04e';
+    ctx.lineWidth = 2.1;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, start, end);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Crisp 4-tick diagonal hit-marker around the reticle (hit / kill / heavy kill).
+ */
+export function drawHitMarker(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  alpha: number,
+  kind: 'hit' | 'kill' | 'heavy',
+): void {
+  if (alpha <= 0.02) return;
+  const inner = kind === 'heavy' ? 7 : 6;
+  const outer = kind === 'heavy' ? 14 : kind === 'kill' ? 12.5 : 10.5;
+  const expand = (1 - alpha) * 2.5;
+  const i = inner + expand;
+  const o = outer + expand;
+
+  ctx.save();
+  ctx.translate(Math.round(x) + 0.5, Math.round(y) + 0.5);
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = alpha;
+
+  // Dark backing for readability over bright flashes/floors
+  ctx.strokeStyle = 'rgba(8, 10, 12, 0.86)';
+  ctx.lineWidth = kind === 'heavy' ? 3.8 : 3.0;
+  ctx.beginPath();
+  ctx.moveTo(-o, -o); ctx.lineTo(-i, -i);
+  ctx.moveTo(o, -o); ctx.lineTo(i, -i);
+  ctx.moveTo(-o, o); ctx.lineTo(-i, i);
+  ctx.moveTo(o, o); ctx.lineTo(i, i);
+  ctx.stroke();
+
+  ctx.strokeStyle = kind === 'heavy' ? '#fbbf24' : kind === 'kill' ? '#f87171' : '#f8fafc';
+  ctx.lineWidth = kind === 'heavy' ? 2.1 : 1.6;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Brief world-space impact ring/cross pop on heavy or boss kills.
+ */
+export function drawWorldKillPop(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  progress: number,
+  heavy: boolean,
+): void {
+  const a = Math.max(0, 1 - progress);
+  if (a <= 0.02) return;
+  const r = (heavy ? 10 : 7) + progress * (heavy ? 14 : 9);
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = a * 0.85;
+  ctx.strokeStyle = heavy ? '#fbbf24' : '#f87171';
+  ctx.lineWidth = heavy ? 2.0 : 1.4;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}

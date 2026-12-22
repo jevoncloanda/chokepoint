@@ -1384,3 +1384,83 @@ test('Callsigns stay consistent across Solo runs and saved custom names survive 
   await page.reload();
   await expect(callsign).toHaveValue(custom);
 });
+
+test('Polished HUD and Post-Run Breakdown keep tabular-nums and zero overflow across viewports', async ({ browser, baseURL }) => {
+  const { createGameState, serializeCheckpoint } = await import('../../../packages/engine/dist/index.js');
+  const state = createGameState({ seed: 31, players: [{ id: 'lead', name: 'Lead' }] });
+  state.players.lead.sidearm.mag = 3;
+  const checkpoint = serializeCheckpoint(state);
+
+  for (const [width, height] of [[1280, 720], [844, 390], [390, 844]]) {
+    const touch = width < 1000;
+    const context = await browser.newContext({ baseURL, viewport: { width, height }, hasTouch: touch });
+    try {
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+      page.on('pageerror', (error) => errors.push(error.message));
+
+      await page.goto('/');
+      await page.evaluate((saved) => localStorage.setItem('chokepoint_wave_checkpoint_v1', saved), checkpoint);
+      await page.reload();
+      const resume = page.getByTestId('btn-resume-solo');
+      if (touch) await resume.tap();
+      else await resume.click();
+      await expect(page.getByTestId('hud-layer')).toBeVisible();
+      if (height > width) await page.getByTestId('btn-dismiss-rotate').tap();
+
+      const hudMetrics = await page.evaluate(() => {
+        const numeric = (sel: string) => getComputedStyle(document.querySelector(sel)!).fontVariantNumeric;
+        return {
+          phase: numeric('[data-testid="phase-pill"]'),
+          slotVal: numeric('[data-testid="loadout-bar"] .resource-chip .slot-val'),
+          sideAmmo: numeric('[data-testid="loadout-bar"] button[data-swap]:nth-child(2) .slot-val small'),
+          ready: numeric('[data-testid="btn-ready"]'),
+          sideLow: document.querySelector('[data-testid="loadout-bar"] button[data-swap]:nth-child(2) .slot-val small')!
+            .classList.contains('is-low-ammo'),
+        };
+      });
+      expect(hudMetrics.phase).toContain('tabular-nums');
+      expect(hudMetrics.slotVal).toContain('tabular-nums');
+      expect(hudMetrics.sideAmmo).toContain('tabular-nums');
+      expect(hudMetrics.ready).toContain('tabular-nums');
+      expect(hudMetrics.sideLow).toBe(true);
+      await assertHudNoOverlap(page);
+      await assertNoOverflow(page);
+
+      // Present the real Post-Run Breakdown card on the next animation frame and verify fit + tabular-nums.
+      await page.evaluate(() => {
+        const requestFrame = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (callback) => requestFrame((now) => {
+          const snap = window.__chokepointDebug?.getSnapshot();
+          if (!snap) { callback(now); return; }
+          const prevPhase = snap.phase;
+          snap.phase = 'gameover';
+          try {
+            callback(now);
+          } finally {
+            snap.phase = prevPhase;
+          }
+        });
+      });
+
+      const card = page.getByTestId('postrun-card');
+      await expect(card).toBeVisible();
+      const box = (await card.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
+      expect(box.y + box.height).toBeLessThanOrEqual(height + 1);
+      const statNumeric = await page.evaluate(() => ({
+        wave: getComputedStyle(document.querySelector('[data-testid="stat-wave"]')!).fontVariantNumeric,
+        kills: getComputedStyle(document.querySelector('[data-testid="stat-kills"]')!).fontVariantNumeric,
+      }));
+      expect(statNumeric.wave).toContain('tabular-nums');
+      expect(statNumeric.kills).toContain('tabular-nums');
+      await assertNoOverflow(page);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});

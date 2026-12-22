@@ -1,5 +1,23 @@
 # CHOKEPOINT — Implementation Progress
 
+## Tactical HUD Bevel Polish, Reload Arc, Combat Juice & Safari Audio Unlock
+
+- **Tactical HUD & Lobby Polish (`style.css`, `ui/hud.ts`, `ui/lobby.ts`, `ui/tactical-ping-menu.ts`):**
+  - Applied matte gunmetal bevel borders and inner hairlines across HUD pills, loadout slots (`PRI`, `SIDE`, `UTIL`, `RES`), `READY` button, lobby/staging cards, world interact prompts, and Post-Run Breakdown cards, with `font-variant-numeric: tabular-nums` on timers, ammo, salvage, Boss HP, Best Wave badges, and post-run stats so numbers never jitter horizontally.
+  - Added low-ammo (`<= 25%` magazine) pulse tint, empty-mag crimson state, brief dry-fire flash on the active weapon slot, clearer active-selection borders on armed weapons and utility chips, and a distinct `READY` → `WAITING` / armed border state shift during Prep.
+  - Added lightweight GPU-friendly `transform`/`opacity` micro-transitions for lobby cards, banners, toasts, ping choices, and the Post-Run Breakdown card entrance, respecting `prefers-reduced-motion`.
+  - Preserved strict `UTIL` chip containment (5 px gaps) and zero-overlap layouts across `1280×720`, `844×390`, and `390×844`.
+- **Canvas Readability & Combat Juice (`render/effects.ts`, `render/canvas-renderer.ts`):**
+  - Added a tight, soft crimson edge damage vignette pulse on local hits and low-HP (`<= 30%` / downed) heartbeat without obscuring center combat clarity.
+  - Added a minimal radial reload progress arc around the aim reticle on PC and around the operator on touch.
+  - Added crisp diagonal reticle hit/kill/heavy-kill markers, pooled world-space kill ring pops, outlined scale-pop floating pickup/fortification text, and richer barricade/window wood-chip bursts with zero `shadowBlur` and zero per-frame allocations.
+- **Audio Polish & Safari/iOS Unlock (`audio/synth.ts`, `main.ts`):**
+  - Added subtle limiter-routed UI clicks for map/mode selection, `READY`, weapon/utility switching, FX toggles, and tactical ping menu open/close.
+  - Added faint metallic low-ammo chamber ticks on the final 2–3 rounds and a throttled dry-fire striker click when empty.
+  - Hardened Safari/iOS Web Audio unlock with capture-phase gesture (`pointerdown`, `touchend`, `click`, `keydown`) and `visibilitychange` resume handling for both `'suspended'` and `'interrupted'` states, silent-buffer priming, and safe `navigator.audioSession.type = 'playback'` configuration.
+
+Verification passed with `npm run typecheck`, `npm test` (66/66), `npm run build` (`apps/client/dist`: 51 files, 747,329 bytes), `ENGINE_PURE_OK`, `RENDERER_CLEAN_OK`, and `npm run test:e2e` (26/26 Playwright specs without screenshots, including a new `tabular-nums` + Post-Run Breakdown zero-overflow check across `1280×720`, `844×390`, and `390×844`).
+
 ## Utility chip containment
 
 - The mobile dock assigned a fractional width to `UTIL`, but its three 48 px touch buttons needed more space and spilled onto `RES`. The grid now sizes `UTIL` to the button row, with 5 px gaps and the slot padding inside the border. The portrait dock is slightly wider to leave room for `AMMO · SALV`.
