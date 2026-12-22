@@ -773,7 +773,7 @@ input[type='password']:focus {
   bottom: calc(10px + var(--safe-b));
   transform: translateX(-50%);
   display: grid;
-  grid-template-columns: 1fr 0.85fr 0.85fr 1.4fr;
+  grid-template-columns: minmax(48px, 1fr) minmax(48px, 0.85fr) max-content minmax(0, 1.4fr);
   width: min(410px, calc(100% - 328px - var(--safe-l) - var(--safe-r)));
   gap: 5px;
   z-index: 2;
@@ -832,16 +832,20 @@ button.slot-chip {
   font-size: 11px;
 }
 
-/* Utility pockets: three compact icon + count chips sharing one dock slot */
+/* Reserve the combined width of the utility buttons, including touch targets. */
+.util-group {
+  min-width: max-content;
+  overflow: hidden;
+}
+
 .util-chips {
   display: flex;
-  gap: 3px;
-  min-width: 0;
+  align-items: center;
+  gap: 5px;
 }
 
 .util-chip {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1359,7 +1363,7 @@ button.slot-chip {
 
   .loadout-bar {
     bottom: calc(152px + var(--safe-b));
-    width: min(332px, calc(100% - 34px - var(--safe-l) - var(--safe-r)));
+    width: min(368px, calc(100% - 24px - var(--safe-l) - var(--safe-r)));
   }
 }
 
